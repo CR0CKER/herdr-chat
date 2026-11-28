@@ -1,0 +1,11 @@
+herdr-chat
+
+Licensed under the Apache License, Version 2.0 (LICENSE).
+
+A mod for the Herdr app (https://herdr.dev). It drives Claude Code (Anthropic) through its
+headless stream-json mode; Claude Code is not included and is used under its own terms. The
+design follows Orca's native chat (https://github.com/stablyai/orca, MIT), which was read as a
+reference; no code was copied. The tool-row icons are Herdr's own (Lucide, ISC), referenced from
+Herdr's install, not bundled.
+
+Claude is a trademark of Anthropic.

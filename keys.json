@@ -1,0 +1,5 @@
+{
+  "mod:herdr-chat": {
+    "shift-tab": "herdr-chat.mode"
+  }
+}

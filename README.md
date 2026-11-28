@@ -1,0 +1,68 @@
+# herdr-chat
+
+Claude Code as a chat in [Herdr](https://herdr.dev), in place of its terminal: your messages in
+bubbles, Claude's replies as rendered Markdown with code blocks, tool calls as compact rows you
+can open, permission requests as cards with Allow and Decline, and Stop. Switch any time between
+the chat and Claude Code's own terminal app: the conversation moves with you.
+
+Built with Claude Code 2.1.332 and Herdr 0.1.18 (herdr-core 0.1.22) on Linux.
+
+## How it works
+
+A chat tab holds this mod as its pane. Beside it, in the same tab but without a pane, a small
+bridge (`bridge.py`, Python standard library only) runs Claude Code headless in its stream-json
+mode, the same mode Anthropic's Agent SDK uses. The bridge writes what the chat shows to
+`~/.local/state/herdr-chat/<session>/` and reads your messages from an inbox folder there. Since
+its terminal has no pane, Herdr's own agent lists don't see it, so it also writes the chat's
+status and name to `status.json` there; layouts can show chats from it (Adwaita for Herdr lists
+them in the Agents list and the rail and puts a status dot on the tab). Details:
+[docs/protocol.md](docs/protocol.md).
+
+**Permission modes**: the composer's mode button (or Shift+Tab) switches between Ask first,
+Accept edits, Auto and Plan, as Claude Code's terminal app does; new chats start in the mode chosen
+last. In Plan mode, Claude's plan arrives as a card to approve or send back. Bypassing all
+permissions isn't offered: Claude Code allows it only for sessions started with
+`--dangerously-skip-permissions`.
+
+Switching to the terminal ends the bridge and runs `claude --resume <session>` in the tab;
+switching back closes that terminal (between turns) and resumes the session headless, with its
+transcript as the chat's history. One mode at a time per conversation.
+
+## Requirements
+
+- Herdr with herdr-core (`hc`) on this computer, `python3`, and Claude Code (`claude`) logged in.
+- Local spaces only for now (not spaces on other machines).
+
+## Install
+
+```sh
+scripts/install.sh            # copies mods/herdr-chat into ~/.config/herdr-app/mods
+scripts/install.sh --remove
+```
+
+Start a chat in the shown space, in the focused terminal's folder:
+
+```sh
+herdr-app do mod.open '{"name":"herdr-chat"}'
+```
+
+or bind it in `keys.json`, e.g. `"ctrl-shift-j": "mod.open:herdr-chat"`. Inside a chat,
+`herdr-chat.terminal` continues it in the terminal app. Layouts can offer more: Adwaita for Herdr
+adds "Chat with Claude" to the tab bar's + menu, Claude's icon on chat tabs, and a chat/terminal
+toggle for Claude Code tabs (`adwaita-tabs.chat`).
+
+## Limits
+
+- Claude Code's stream-json control messages are the SDK's wire format, not a published API;
+  a Claude Code update can change them (the protocol notes say what was checked, and when).
+- Switching a terminal to a chat picks the folder's most recently used Claude Code session when
+  the tab wasn't a chat before.
+- A chat's bridge has no pane, so Herdr's built-in layouts don't list chats as agents; layouts that
+  read `status.json` do (Adwaita for Herdr).
+- Closing a chat's tab doesn't end its bridge by itself; Adwaita for Herdr stops bridges whose tab
+  is gone. There is no list of past chats yet: their history stays in `~/.local/state/herdr-chat`
+  and in Claude Code's own sessions (`claude --resume`).
+
+## License
+
+Apache-2.0. See NOTICE.

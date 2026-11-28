@@ -1,0 +1,404 @@
+#!/usr/bin/env python3
+"""herdr-chat bridge: runs Claude Code headless for one chat and relays it.
+
+Started by the herdr-chat mod as a terminal in the chat's tab:
+
+    bridge.py --state <dir> --session <uuid> --cwd <dir> [--resume [--import]] [--mode <m>] [--model <m>]
+
+--import rebuilds the chat's history from Claude Code's own transcript first (a conversation that
+ran in the terminal app is opened as a chat).
+
+- Runs `claude -p` in stream-json mode (see docs/protocol.md) in --cwd.
+- Out: every line claude prints goes to <state>/events.jsonl (the raw log, for debugging); what the
+  mod shows goes to a compact view: <state>/view-NNNN.jsonl (finished messages, tool results,
+  permission requests, turn results; a new file every 256 KB, since mods read at most 1 MiB) and
+  <state>/live.json (the reply being streamed, rewritten at most every 60 ms).
+- In: sends each JSON file the mod drops into <state>/inbox/ to claude's stdin, oldest first.
+- Reports the chat's status to Herdr (OSC 7501), so the tab and the agent lists show it.
+- Prints a short status line on its own screen (what the tab's terminal shows).
+
+Standard library only. Ends when claude ends, or on SIGTERM/SIGHUP (it ends claude first).
+"""
+import argparse, json, os, re, signal, subprocess, sys, threading, time
+
+APP = "herdr-chat"
+STATUS = {"path": None, "state": "idle", "kind": None, "title": "Chat"}
+
+
+def write_status(**changes):
+    """<state>/status.json: the chat's status and name, for layouts' agent lists and tab dots (the
+    bridge's terminal is parked, so Herdr's own lists don't see it)."""
+    STATUS.update(changes)
+    if not STATUS["path"]:
+        return
+    tmp = STATUS["path"] + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump({"state": STATUS["state"], "kind": STATUS["kind"], "title": STATUS["title"],
+                   "pid": os.getpid(), "at": int(time.time() * 1000)}, f, ensure_ascii=False)
+    os.replace(tmp, STATUS["path"])
+CHUNK = 256 * 1024       # bytes per view file
+LIVE_EVERY = 0.06        # seconds between live.json writes
+TOOL_TEXT = 6000         # characters of a tool result kept for the view
+
+
+class View:
+    """The compact record the mod reads: view-NNNN.jsonl chunks plus live.json."""
+
+    def __init__(self, state):
+        self.state = state
+        names = sorted(n for n in os.listdir(state) if n.startswith("view-") and n.endswith(".jsonl"))
+        self.n = int(names[-1][5:9]) if names else 1
+        self.live = {}
+        self.live_at = 0.0
+        self.mode = None
+        self.lock = threading.Lock()
+
+    def add(self, record):
+        with self.lock:
+            path = os.path.join(self.state, f"view-{self.n:04d}.jsonl")
+            if os.path.exists(path) and os.path.getsize(path) > CHUNK:
+                self.n += 1
+                path = os.path.join(self.state, f"view-{self.n:04d}.jsonl")
+            record["at"] = int(time.time() * 1000)
+            with open(path, "a", encoding="utf-8") as f:
+                f.write(json.dumps(record, ensure_ascii=False) + "\n")
+
+    def write_live(self, force=False):
+        now = time.time()
+        if not force and now - self.live_at < LIVE_EVERY:
+            return
+        self.live_at = now
+        tmp = os.path.join(self.state, "live.json.tmp")
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(self.live, f, ensure_ascii=False)
+        os.replace(tmp, os.path.join(self.state, "live.json"))
+
+    def stream(self, ev):
+        """Folds a stream_event into the live message."""
+        e = ev.get("event", {})
+        t = e.get("type")
+        if t == "message_start":
+            self.live = {"id": e.get("message", {}).get("id"), "blocks": []}
+        elif t == "content_block_start":
+            b = e.get("content_block", {})
+            block = {"type": b.get("type")}
+            if b.get("type") == "tool_use":
+                block.update(id=b.get("id"), name=b.get("name"), input="")
+            else:
+                block["text"] = ""
+            self.live.setdefault("blocks", []).append(block)
+        elif t == "content_block_delta" and self.live.get("blocks"):
+            d, block = e.get("delta", {}), self.live["blocks"][-1]
+            if d.get("type") == "text_delta":
+                block["text"] = block.get("text", "") + d.get("text", "")
+            elif d.get("type") == "thinking_delta":
+                block["text"] = block.get("text", "") + d.get("thinking", "")
+            elif d.get("type") == "input_json_delta":
+                block["input"] = block.get("input", "") + d.get("partial_json", "")
+        else:
+            return
+        self.write_live(force=t in ("message_start", "content_block_start"))
+
+    def clear_live(self):
+        self.live = {}
+        self.write_live(force=True)
+
+
+def tool_text(content):
+    if isinstance(content, str):
+        text = content
+    else:
+        text = "\n".join(c.get("text", "") for c in content or [] if isinstance(c, dict) and c.get("type") == "text")
+    return text if len(text) <= TOOL_TEXT else text[:TOOL_TEXT] + f"\n… ({len(text) - TOOL_TEXT} more characters)"
+
+
+def compact(ev, view):
+    """Adds what the chat shows from one claude event to the view."""
+    t = ev.get("type")
+    if t == "system" and ev.get("subtype") == "init":
+        view.add({"k": "init", "session": ev.get("session_id"), "model": ev.get("model"), "cwd": ev.get("cwd"),
+                  "mode": ev.get("permissionMode"), "commands": ev.get("slash_commands") or [],
+                  "version": ev.get("claude_code_version")})
+    elif t == "system" and ev.get("subtype") == "status" and ev.get("permissionMode"):
+        # The permission mode, after a set_permission_mode (and at start).
+        if ev["permissionMode"] != view.mode:
+            view.mode = ev["permissionMode"]
+            view.add({"k": "mode", "mode": ev["permissionMode"]})
+    elif t == "control_response" and ev.get("response", {}).get("subtype") == "error":
+        view.add({"k": "bridge", "event": "error", "message": ev["response"].get("error") or "Claude Code refused a request"})
+    elif t == "stream_event":
+        view.stream(ev)
+    elif t == "assistant":
+        m = ev.get("message", {})
+        blocks = []
+        for b in m.get("content", []):
+            if b.get("type") == "text":
+                blocks.append({"type": "text", "text": b.get("text", "")})
+            elif b.get("type") == "thinking":
+                blocks.append({"type": "thinking", "text": b.get("thinking", "")})
+            elif b.get("type") == "tool_use":
+                blocks.append({"type": "tool_use", "id": b.get("id"), "name": b.get("name"), "input": b.get("input")})
+        view.add({"k": "assistant", "id": m.get("id"), "blocks": blocks, "parent": ev.get("parent_tool_use_id")})
+        if not ev.get("parent_tool_use_id"):
+            view.clear_live()
+    elif t == "user":
+        content = ev.get("message", {}).get("content")
+        if isinstance(content, str):
+            view.add({"k": "user", "text": content})
+            return
+        for c in content or []:
+            if c.get("type") == "tool_result":
+                view.add({"k": "tool_result", "id": c.get("tool_use_id"), "text": tool_text(c.get("content")),
+                          "error": bool(c.get("is_error")), "parent": ev.get("parent_tool_use_id")})
+            elif c.get("type") == "text" and not ev.get("isSynthetic"):
+                view.add({"k": "user", "text": c.get("text", "")})
+    elif t == "control_request" and ev.get("request", {}).get("subtype") == "can_use_tool":
+        r = ev["request"]
+        view.add({"k": "permission", "request": ev.get("request_id"), "tool": r.get("tool_name"),
+                  "title": r.get("title") or r.get("display_name"), "description": r.get("description"),
+                  "input": r.get("input"), "tool_use": r.get("tool_use_id"),
+                  "suggestions": r.get("permission_suggestions") or []})
+    elif t == "result":
+        view.clear_live()
+        view.add({"k": "result", "subtype": ev.get("subtype"), "error": bool(ev.get("is_error")),
+                  "reason": ev.get("terminal_reason"), "ms": ev.get("duration_ms"), "cost": ev.get("total_cost_usd")})
+
+
+def report(state, kind=None, msg=None):
+    """Herdr agent status: ESC ] 7501 ; state=… [:kind=…] :app=… [:msg=…] BEL."""
+    fields = [f"state={state}"]
+    if kind:
+        fields.append(f"kind={kind}")
+    fields.append(f"app={APP}")
+    if msg:
+        clean = "".join(c for c in msg if c.isprintable() and c not in ":\x07\x1b")[:120]
+        if clean:
+            fields.append(f"msg={clean}")
+    sys.stdout.write("\x1b]7501;" + ":".join(fields) + "\x07")
+    sys.stdout.flush()
+    write_status(state=state, kind=kind)
+
+
+def title(text):
+    """The terminal's title: what Herdr's agent lists name the chat by."""
+    clean = " ".join("".join(c for c in text if c.isprintable() and c not in "\x07\x1b").split())[:60]
+    sys.stdout.write(f"\x1b]2;{clean or 'Chat'}\x07")
+    sys.stdout.flush()
+    write_status(title=clean or "Chat")
+
+
+def say(text):
+    sys.stdout.write(f"\r\x1b[2K{text}")
+    sys.stdout.flush()
+
+
+def view_records(state):
+    out = []
+    for name in sorted(n for n in os.listdir(state) if n.startswith("view-") and n.endswith(".jsonl")):
+        with open(os.path.join(state, name), encoding="utf-8") as f:
+            for line in f:
+                try:
+                    out.append(json.loads(line))
+                except ValueError:
+                    pass
+    return out
+
+
+def import_transcript(session, cwd, state, view):
+    """Rebuilds the view from ~/.claude/projects/<cwd as a key>/<session>.jsonl. Returns how many
+    messages it took; the transcript's own bookkeeping (meta, sub-agents, command wrappers) is skipped."""
+    for name in os.listdir(state):
+        if name.startswith("view-") and name.endswith(".jsonl"):
+            os.unlink(os.path.join(state, name))
+    view.n = 1
+    key = re.sub(r"[^A-Za-z0-9]", "-", cwd)
+    path = os.path.join(os.path.expanduser("~/.claude/projects"), key, f"{session}.jsonl")
+    taken = 0
+    try:
+        lines = open(path, encoding="utf-8")
+    except OSError:
+        return 0
+    with lines:
+        for line in lines:
+            try:
+                e = json.loads(line)
+            except ValueError:
+                continue
+            if e.get("type") not in ("user", "assistant") or e.get("isMeta") or e.get("isSidechain"):
+                continue
+            content = e.get("message", {}).get("content")
+            if e["type"] == "user" and isinstance(content, str) and content.lstrip().startswith(("<command-", "<local-command", "Caveat:")):
+                continue
+            compact(e, view)
+            taken += 1
+    return taken
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--state", required=True)
+    ap.add_argument("--session", required=True)
+    ap.add_argument("--cwd", required=True)
+    ap.add_argument("--resume", action="store_true")
+    ap.add_argument("--import", dest="import_", action="store_true")
+    ap.add_argument("--model")
+    ap.add_argument("--mode", choices=["default", "acceptEdits", "auto", "plan", "dontAsk"])
+    ap.add_argument("--claude", default="claude")
+    a = ap.parse_args()
+
+    inbox = os.path.join(a.state, "inbox")
+    os.makedirs(inbox, exist_ok=True)
+    events_path = os.path.join(a.state, "events.jsonl")
+    events = open(events_path, "a", encoding="utf-8")
+
+    view = View(a.state)
+    STATUS["path"] = os.path.join(a.state, "status.json")
+    imported = import_transcript(a.session, a.cwd, a.state, view) if a.import_ else 0
+
+    def note(obj):
+        """A line of our own, in the raw log and the view (k "bridge")."""
+        events.write(json.dumps({"type": "bridge", **obj}) + "\n")
+        events.flush()
+        view.add({"k": "bridge", **obj})
+
+    args = [a.claude, "-p", "--input-format", "stream-json", "--output-format", "stream-json",
+            "--verbose", "--include-partial-messages", "--replay-user-messages",
+            "--permission-prompt-tool", "stdio"]
+    args += ["--resume", a.session] if a.resume else ["--session-id", a.session]
+    if a.model:
+        args += ["--model", a.model]
+    if a.mode and a.mode != "default":  # the CLI calls the default "manual"; leaving it out is the same
+        args += ["--permission-mode", a.mode]
+    try:
+        claude = subprocess.Popen(args, cwd=a.cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE, text=True, bufsize=1, encoding="utf-8")
+    except OSError as e:
+        note({"event": "error", "message": f"Couldn't start Claude Code: {e}"})
+        report("error", msg="Couldn't start Claude Code")
+        say(f"herdr-chat: couldn't start Claude Code: {e}\n")
+        return 1
+
+    with open(os.path.join(a.state, "bridge.json"), "w") as f:
+        json.dump({"pid": os.getpid(), "claude_pid": claude.pid, "session": a.session, "cwd": a.cwd,
+                   "started_ms": int(time.time() * 1000)}, f)
+    note({"event": "start", "session": a.session, "resume": a.resume, "cwd": a.cwd, "imported": imported})
+    # Named after its first message, once there is one (an imported or resumed chat has it already).
+    first = next((r.get("text") for r in view_records(a.state) if r.get("k") == "user" and r.get("text")), None)
+    title(first or "Chat")
+    named = {"done": bool(first)}
+    report("idle")
+    say(f"herdr-chat · {os.path.basename(a.cwd.rstrip('/')) or a.cwd} · ready")
+
+    lock = threading.Lock()
+
+    def to_claude(line):
+        with lock:
+            try:
+                claude.stdin.write(line.rstrip("\n") + "\n")
+                claude.stdin.flush()
+            except (BrokenPipeError, ValueError):
+                pass
+
+    def read_out():
+        for line in claude.stdout:
+            events.write(line if line.endswith("\n") else line + "\n")
+            events.flush()
+            try:
+                ev = json.loads(line)
+            except ValueError:
+                continue
+            try:
+                compact(ev, view)
+            except Exception as e:  # the view must never stop the relay
+                note({"event": "error", "message": f"view: {e}"})
+            t = ev.get("type")
+            if t == "stream_event" and ev.get("event", {}).get("type") == "message_start":
+                report("working")
+                say("herdr-chat · working")
+            elif t == "control_request" and ev.get("request", {}).get("subtype") == "can_use_tool":
+                req = ev["request"]
+                report("blocked", "permission", f"Allow {req.get('display_name') or req.get('tool_name')}?")
+                say(f"herdr-chat · waiting for permission: {req.get('tool_name')}")
+            elif t == "control_response":
+                pass
+            elif t == "result":
+                report("done")
+                say("herdr-chat · ready")
+
+    def read_err():
+        for line in claude.stderr:
+            note({"event": "stderr", "text": line.rstrip("\n")})
+
+    threading.Thread(target=read_out, daemon=True).start()
+    threading.Thread(target=read_err, daemon=True).start()
+
+    stopping = {"now": False}
+
+    def stop(_sig, _frame):
+        stopping["now"] = True
+
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGHUP, stop)
+
+    # The inbox: one JSON object per file, named so they sort in the order sent.
+    while claude.poll() is None and not stopping["now"]:
+        try:
+            names = sorted(n for n in os.listdir(inbox) if n.endswith(".json"))
+        except FileNotFoundError:
+            os.makedirs(inbox, exist_ok=True)
+            names = []
+        for name in names:
+            path = os.path.join(inbox, name)
+            try:
+                with open(path, encoding="utf-8") as f:
+                    text = f.read()
+                os.unlink(path)
+            except OSError:
+                continue
+            for line in text.splitlines():
+                if not line.strip():
+                    continue
+                try:
+                    msg = json.loads(line)
+                except ValueError:
+                    note({"event": "error", "message": "The chat sent a line that isn't JSON"})
+                    continue
+                if msg.get("type") == "user":
+                    report("working")
+                    content = msg.get("message", {}).get("content")
+                    if not named["done"] and isinstance(content, str):
+                        named["done"] = True
+                        title(content)
+                elif msg.get("type") == "control_response":
+                    # The person answered a permission request: record it for the view.
+                    r = msg.get("response", {})
+                    view.add({"k": "answer", "request": r.get("request_id"),
+                              "behavior": (r.get("response") or {}).get("behavior")})
+                    report("working")
+                to_claude(json.dumps(msg))
+        time.sleep(0.08)
+
+    if claude.poll() is None:
+        try:
+            claude.stdin.close()
+        except OSError:
+            pass
+        try:
+            claude.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            claude.terminate()
+            try:
+                claude.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                claude.kill()
+    code = claude.wait()
+    time.sleep(0.2)  # let the readers finish the last lines
+    note({"event": "exit", "code": code})
+    report("idle")
+    write_status(state="ended")
+    say(f"herdr-chat · Claude Code ended ({code})\n")
+    return 0 if code == 0 else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
