@@ -9,9 +9,9 @@ Built with Claude Code 2.1.332 and Herdr 0.1.18 (herdr-core 0.1.22) on Linux.
 
 ## How it works
 
-A chat tab holds this mod as its pane. Beside it, in the same tab but without a pane, a small
-bridge (`bridge.py`, Python standard library only) runs Claude Code headless in its stream-json
-mode, the same mode Anthropic's Agent SDK uses. The bridge writes what the chat shows to
+A chat tab holds this mod as its only pane. A small bridge (`bridge.py`, Python standard library
+only), run by herdr-core without a pane, runs Claude Code headless in its stream-json mode, the
+same mode Anthropic's Agent SDK uses. The bridge writes what the chat shows to
 `~/.local/state/herdr-chat/<session>/` and reads your messages from an inbox folder there. Since
 its terminal has no pane, Herdr's own agent lists don't see it, so it also writes the chat's
 status and name to `status.json` there; layouts can show chats from it (Adwaita for Herdr lists
@@ -24,9 +24,10 @@ last. In Plan mode, Claude's plan arrives as a card to approve or send back. Byp
 permissions isn't offered: Claude Code allows it only for sessions started with
 `--dangerously-skip-permissions`.
 
-Switching to the terminal ends the bridge and runs `claude --resume <session>` in the tab;
-switching back closes that terminal (between turns) and resumes the session headless, with its
-transcript as the chat's history. One mode at a time per conversation.
+Switching to the terminal ends the bridge and replaces the tab by one running
+`claude --resume <session>` in the same place; switching back (between turns) replaces it by a chat
+that resumes the session headless, with its transcript as the chat's history. One mode at a time
+per conversation.
 
 ## Requirements
 

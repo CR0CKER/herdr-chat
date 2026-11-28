@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """herdr-chat bridge: runs Claude Code headless for one chat and relays it.
 
-Started by the herdr-chat mod as a terminal in the chat's tab:
+Started by the herdr-chat mod as a herdr-core terminal without a pane (outside Herdr's tabs):
 
     bridge.py --state <dir> --session <uuid> --cwd <dir> [--resume [--import]] [--mode <m>] [--model <m>]
 
@@ -14,7 +14,8 @@ ran in the terminal app is opened as a chat).
   permission requests, turn results; a new file every 256 KB, since mods read at most 1 MiB) and
   <state>/live.json (the reply being streamed, rewritten at most every 60 ms).
 - In: sends each JSON file the mod drops into <state>/inbox/ to claude's stdin, oldest first.
-- Reports the chat's status to Herdr (OSC 7501), so the tab and the agent lists show it.
+- Reports the chat's status as OSC 7501 (what herdr-core records for `hc get`) and in
+  <state>/status.json, which layouts read for their agent lists and tab dots.
 - Prints a short status line on its own screen (what the tab's terminal shows).
 
 Standard library only. Ends when claude ends, or on SIGTERM/SIGHUP (it ends claude first).

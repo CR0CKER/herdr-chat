@@ -2,11 +2,12 @@
 //
 // Two roles, one mod:
 // - Launcher (`mod.open herdr-chat`, an invisible overlay): makes a chat tab in the shown space.
-//   The tab's only pane is this mod; a bridge (bridge.py) runs Claude Code headless in the same
-//   tab without a pane, so the tab and agent lists show its status. Then it closes itself.
-// - Switch (the same overlay with props {switch: <tab>}): turns that tab's chat into Claude Code's
-//   terminal app (`claude --resume`), or a tab running Claude Code into a chat (its transcript
-//   becomes the chat's history). One mode at a time, as in Orca.
+//   The tab's only pane is this mod; a bridge (bridge.py) runs Claude Code headless as a
+//   herdr-core terminal without a pane, and writes the chat's status to status.json for layouts'
+//   agent lists. Then it closes itself.
+// - Switch (the same overlay with props {switch: <tab>}): replaces that chat's tab by one running
+//   Claude Code's terminal app (`claude --resume`), or a tab running Claude Code by a chat (its
+//   transcript becomes the chat's history). One mode at a time, as in Orca.
 // - Chat (a mod pane with props {session, cwd}): follows the bridge's compact view files and
 //   draws the conversation; the composer, Stop and the permission buttons drop JSON messages
 //   into the bridge's inbox. See docs/protocol.md.
@@ -20,6 +21,10 @@ import { theme, props, panes, spaces, terminals, run, exec, hc, home, appHome, r
 
 const ICONS = "mods/workspace-chrome"; // Herdr's own icons, in every install
 const MAX_WIDTH = 760;                  // the conversation's column, as Claude's apps keep it
+// The switch runs in this mod as an invisible overlay, so it outlives the tab it replaces. 2x2px
+// with no frame: Herdr reads a width or height up to 1 as a share of the window, so "1x1" was a
+// window-sized overlay whose frame drew a grey line across the window while it worked.
+const SWITCHER = (tab) => ({ mod: "herdr-chat", kind: "popup", width: 2, height: 2, frame: "none", props: { switch: tab } });
 const tint = (hex, a) => String(hex ?? "#000000").slice(0, 7) + Math.round(a * 255).toString(16).padStart(2, "0");
 const stateDir = (session) => `${home()}/.local/state/herdr-chat/${session}`;
 const bridgePath = () => `${appHome()}/mods/herdr-chat/bridge.py`;
@@ -38,21 +43,19 @@ async function until(cx, test, ms = 5000) {
   return test();
 }
 
-// Starts the bridge as a terminal of the chat's tab (herdr-core's tab labels put it there), then
-// takes its pane away (terminal.park) so the chat is the tab's only pane; it keeps running. A
-// parked terminal is outside Herdr's agents() and terminals(), so the bridge also writes the
-// chat's status to status.json, which layouts can show (Adwaita for Herdr does).
-async function startBridge(cx, { session, cwd, space, tab, resume, importing, mode }) {
-  const args = ["run", "--bg", "--json", "--label", `herdr.space=${space}`, "--label", `herdr.tab=${tab}`,
-    "--label", `herdr-chat=${session}`, "--", "python3", bridgePath(), "--state", stateDir(session), "--session", session, "--cwd", cwd];
+// Starts the bridge as a herdr-core terminal outside Herdr's spaces and tabs: no herdr.space /
+// herdr.tab labels, so it never gets a pane (adopting it into the tab and parking it after showed
+// the tab split for a moment). Herdr's own agent lists don't see it either way; the bridge writes
+// the chat's status to status.json, which layouts can show (Adwaita for Herdr does).
+async function startBridge(cx, { session, cwd, resume, importing, mode }) {
+  const args = ["run", "--bg", "--json", "--no-parent", "--label", `herdr-chat=${session}`,
+    "--", "python3", bridgePath(), "--state", stateDir(session), "--session", session, "--cwd", cwd];
   if (resume) args.push("--resume");
   if (importing) args.push("--import");
   if (mode && mode !== "default") args.push("--mode", mode);
   const r = await hc(args);
   if (r.code !== 0) throw new Error(r.stderr || "Couldn't start the bridge");
-  const address = JSON.parse(r.stdout).address;
-  if (await until(cx, () => panes().some((p) => p.terminal === address), 4000)) run("terminal.park", { terminal: address });
-  return address;
+  return JSON.parse(r.stdout).address;
 }
 
 // Writes a chat's record (writeTextFile replaces a file only given its current text).
@@ -66,7 +69,12 @@ async function metas() {
   const r = await exec("sh", ["-c", 'for f in "$1"/*/meta.json; do [ -f "$f" ] && cat "$f" && echo; done', "sh", `${home()}/.local/state/herdr-chat`]);
   return r.stdout.split("\n").filter(Boolean).map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean);
 }
+// A Herdr terminal (in terminals()), or the bridge (outside Herdr's world: asked of herdr-core).
 const alive = (address) => terminals().some((t) => t.address === address && t.state === "live");
+async function bridgeAlive(address) {
+  if (!address) return false;
+  try { const r = await hc(["get", address, "--json"]); return r.code === 0 && JSON.parse(r.stdout).state === "live"; } catch { return false; }
+}
 // Claude Code keeps a folder's sessions in ~/.claude/projects/<the path, non-alphanumerics as "-">.
 const projectDir = (cwd) => `${home()}/.claude/projects/${cwd.replace(/[^A-Za-z0-9]/g, "-")}`;
 
@@ -140,6 +148,10 @@ export default class Chat extends View {
       } catch { globalThis.__herdrChatKeys3 = false; }
     }
     if (checking()) return;
+    // A chat opened by a switch starts its bridge a moment later: the "not running" bar waits a
+    // little rather than flash during that.
+    this.openedAt = Date.now();
+    cx.timer.after(4100, (cx) => cx.notify());
     this.load(cx);
     // Commands from keys.json (mod:herdr-chat) or herdr-app do: herdr-chat.mode (Shift+Tab: the
     // text field keeps Tab keys to itself, so the composer never hears them) cycles the permission
@@ -148,7 +160,7 @@ export default class Chat extends View {
       for (;;) {
         const command = await nextCommand();
         if (command === "mode") this.cycleMode(cx);
-        if (command === "terminal" && this.meta?.tab) openOverlay({ mod: "herdr-chat", kind: "popup", width: 1, height: 1, props: { switch: this.meta.tab } });
+        if (command === "terminal" && this.meta?.tab) openOverlay(SWITCHER(this.meta.tab));
       }
     });
     cx.spawn(async (cx) => {
@@ -186,6 +198,25 @@ export default class Chat extends View {
 
   // ---- switching a tab between chat and terminal ----------------------------------------------
 
+  // Replaces a tab by a new one in the same place, holding `spec` (tab.new's argv or mod): the
+  // content never shares a tab, which would show Herdr's split chrome (a grey line) for a moment.
+  // A name the person gave the tab stays; otherwise `name` (or Herdr's own naming).
+  async replaceTab(cx, oldTab, spec, name) {
+    const space = spaces().find((sp) => (sp.tabs ?? []).some((t) => t.id === oldTab));
+    if (!space) throw new Error("The tab is gone");
+    const old = space.tabs.find((t) => t.id === oldTab);
+    const keep = old.named && old.name !== "Chat" ? old.name : name;
+    const before = new Set(space.tabs.map((t) => t.id));
+    run("tab.new", { ...spec, space: space.id, focus: true, ...(keep ? { name: keep } : {}) });
+    let fresh = null;
+    await until(cx, () => (fresh = (spaces().find((sp) => sp.id === space.id)?.tabs ?? []).find((t) => !before.has(t.id))?.id ?? null), 4000);
+    if (!fresh) throw new Error("The new tab didn't open");
+    const at = (spaces().find((sp) => sp.id === space.id)?.tabs ?? []).findIndex((t) => t.id === oldTab);
+    if (at >= 0) run("tab.move", { id: fresh, index: at + 1 }); // into the old tab's place (1-based)
+    run("tab.close", { id: oldTab, confirmed: true });
+    return { tab: fresh, space: space.id };
+  }
+
   async switchTab(tab, cx) {
     const overlay = props()?.overlay;
     try {
@@ -193,19 +224,17 @@ export default class Chat extends View {
       const chatPane = inTab.find((x) => x.mod === "herdr-chat");
       const meta = (await metas()).find((m) => m.tab === tab);
       if (chatPane) {
-        // Chat → terminal: end the bridge (Claude Code saves the session), open the terminal app on
-        // the same session in the chat's folder, then close the chat.
+        // Chat → terminal: end the bridge (Claude Code saves the session), then replace the chat's
+        // tab by one running the terminal app on the same session, in the chat's folder.
         if (!meta) throw new Error("This chat has no record");
-        if (meta.bridge && alive(meta.bridge)) {
+        if (await bridgeAlive(meta.bridge)) {
           await hc(["kill", meta.bridge]);
-          if (!(await until(cx, () => !alive(meta.bridge), 8000))) throw new Error("Claude Code didn't stop");
+          let gone = false;
+          for (const end = Date.now() + 8000; Date.now() < end && !gone; await sleep(cx, 150)) gone = !(await bridgeAlive(meta.bridge));
+          if (!gone) throw new Error("Claude Code didn't stop");
         }
-        const known = new Set(inTab.map((x) => x.pane));
-        run("pane.split", { pane: chatPane.pane, direction: "right",
-          argv: ["sh", "-c", 'cd "$1" && exec claude --resume "$2"', "sh", meta.cwd, meta.session] });
-        if (!(await until(cx, () => panes().some((x) => x.tab === tab && x.terminal && !known.has(x.pane)), 5000))) throw new Error("The terminal didn't open");
-        run("pane.close", { pane: chatPane.pane });
-        await saveMeta(meta.session, { ...meta, mode: "terminal", bridge: null });
+        const fresh = await this.replaceTab(cx, tab, { folder: meta.cwd, argv: ["claude", "--resume", meta.session] }, null);
+        await saveMeta(meta.session, { ...meta, ...fresh, mode: "terminal", bridge: null });
       } else {
         // Terminal → chat: only between turns. The session: this tab's chat record if it was a
         // chat before, else the folder's most recent Claude Code session.
@@ -219,14 +248,12 @@ export default class Chat extends View {
           session = r.stdout.trim().split("/").pop().replace(/\.jsonl$/, "") || null;
         }
         if (!session) throw new Error("No Claude Code session found for this folder");
-        const space = spaces().find((sp) => (sp.tabs ?? []).some((t) => t.id === tab))?.id;
         await exec("mkdir", ["-p", `${stateDir(session)}/inbox`]);
-        run("pane.split", { pane: cli.pane, direction: "right", mod: "herdr-chat", props: { session, cwd } });
-        if (!(await until(cx, () => panes().some((x) => x.tab === tab && x.mod === "herdr-chat"), 4000))) throw new Error("The chat didn't open");
-        run("pane.close", { pane: cli.pane });
+        const fresh = await this.replaceTab(cx, tab, { mod: "herdr-chat", props: { session, cwd } }, "Chat");
+        // Closing the old tab ended the terminal app; then the session is free to resume headless.
         await until(cx, () => !alive(cli.terminal), 5000);
-        const bridge = await startBridge(cx, { session, cwd, space, tab, resume: true, importing: true, mode: defaultMode() });
-        await saveMeta(session, { session, cwd, space, tab, bridge, mode: "chat" });
+        const bridge = await startBridge(cx, { session, cwd, ...fresh, resume: true, importing: true, mode: defaultMode() });
+        await saveMeta(session, { session, cwd, ...fresh, bridge, mode: "chat" });
       }
     } catch (e) {
       notify({ title: "Couldn't switch", body: String(e?.message ?? e), level: "error" });
@@ -246,6 +273,7 @@ export default class Chat extends View {
     }
     try { this.live = JSON.parse((await readTextFile(`${this.dir}/live.json`)) || "{}"); } catch { this.live = {}; }
     try { this.meta = JSON.parse((await readTextFile(`${this.dir}/meta.json`)) || "null"); } catch { /* keep */ }
+    this.loaded = true;
     const count = this.chunks.reduce((n, c) => n + c.length, 0) + JSON.stringify(this.live).length;
     if (count !== this.seen) { this.seen = count; this.follow = true; }
     cx.notify();
@@ -357,6 +385,8 @@ export default class Chat extends View {
   render() {
     const t = theme();
     if (!this.session) return div();
+    // Nothing until the history is read: an empty "What can I help with?" would flash first.
+    if (!this.loaded) return div().size_full().bg(t.background);
     const { items, working, running, ended } = this.model();
     const live = (this.live?.blocks ?? []).filter((b) => (b.text ?? "").trim() || b.type === "tool_use");
     if (this.follow) { this.follow = false; this.scroll.scroll_to_bottom(); }
@@ -380,7 +410,7 @@ export default class Chat extends View {
               .child(div().text_size(22).font_bold().child("What can I help with?"))
               .child(div().text_color(t.dim).child(this.cwd ?? ""))
           : column(v_flex().px(24).pt(24).pb(32).gap(14).children(rows))))
-      .when(Boolean(ended) && !running, (el) => el.child(column(h_flex().mx(24).mb(8).px(14).py(10).gap(10).items_center().rounded(10)
+      .when(Boolean(ended) && !running && Date.now() - (this.openedAt ?? 0) > 4000, (el) => el.child(column(h_flex().mx(24).mb(8).px(14).py(10).gap(10).items_center().rounded(10)
         .bg(t.raised).border_1().border_color(t.border)
         .child(div().flex_1().text_color(t.muted).child("Claude Code isn't running for this chat."))
         .child(this.button(t, "chat-resume", "Resume", false, (_e, cx) => this.resume(cx))))))
@@ -426,7 +456,7 @@ export default class Chat extends View {
         .child(div().id("chat-to-terminal").flex_none().h(28).px(10).gap(6).flex().items_center().rounded(8).cursor_pointer()
           .text_size(12.5).text_color(t.muted).hover((s) => s.bg(tint(t.foreground, 0.08)).text_color(t.foreground))
           .tooltip("Continue this conversation in Claude Code's terminal app")
-          .when(!working && Boolean(this.meta?.tab), (el) => el.on_click(() => openOverlay({ mod: "herdr-chat", kind: "popup", width: 1, height: 1, props: { switch: this.meta.tab } })))
+          .when(!working && Boolean(this.meta?.tab), (el) => el.on_click(() => openOverlay(SWITCHER(this.meta.tab))))
           .when(working, (el) => el.opacity(0.4))
           .child(svg(`${ICONS}/terminal.svg`).size(14)).child("Terminal"))
         .child(div().flex_1().text_size(12.5).text_color(t.dim).child(working ? "Claude is working…" : ""))
