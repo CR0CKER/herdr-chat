@@ -52,12 +52,14 @@ async function until(cx, test, ms = 5000) {
 // herdr.tab labels, so it never gets a pane (adopting it into the tab and parking it after showed
 // the tab split for a moment). Herdr's own agent lists don't see it either way; the bridge writes
 // the chat's status to status.json, which layouts can show (Adwaita for Herdr does).
-async function startBridge(cx, { session, cwd, resume, importing, mode }) {
+async function startBridge(cx, { session, cwd, resume, importing, mode, model, effort }) {
   const args = ["run", "--bg", "--json", "--no-parent", "--label", `herdr-chat=${session}`,
     "--", "python3", bridgePath(), "--state", stateDir(session), "--session", session, "--cwd", cwd];
   if (resume) args.push("--resume");
   if (importing) args.push("--import");
   if (mode && mode !== "default") args.push("--mode", mode);
+  if (model) args.push("--model", model);
+  if (effort) args.push("--effort", effort);
   const r = await hc(args);
   if (r.code !== 0) throw new Error(r.stderr || "Couldn't start the bridge");
   return JSON.parse(r.stdout).address;
@@ -94,6 +96,9 @@ const MODES = [
 ];
 const modeOf = (id) => MODES.find((m) => m.id === id) ?? MODES[0];
 // New chats start in the mode chosen last.
+// The model and effort chosen last (shared state, as the mode); none: Claude Code's own default.
+const lastModel = () => (typeof shared("herdr-chat.model") === "string" ? shared("herdr-chat.model") : null);
+const lastEffort = () => (typeof shared("herdr-chat.effort") === "string" ? shared("herdr-chat.effort") : null);
 const defaultMode = () => (MODES.some((m) => m.id === shared("herdr-chat.mode")) ? shared("herdr-chat.mode") : "default");
 
 // Tool calls in a line, as Claude's apps word them.
@@ -145,6 +150,25 @@ function questionAnswers(questions, picks) {
   return out;
 }
 
+// Effort levels as Claude Code names them, for people.
+const EFFORT_LABELS = { low: "Low", medium: "Medium", high: "High", xhigh: "Extra high", max: "Max", auto: "Auto" };
+
+// "Opus 5.5 · High": the model in use (a resolved id, named from models.json; the alias
+// "default" names no model of its own) and the effort, when known.
+function modelLabel(models, resolved, effort) {
+  const m = (models ?? []).find((x) => x.resolved === resolved && x.value !== "default");
+  const name = m?.label ?? resolved ?? "Model";
+  return effort ? `${name} · ${EFFORT_LABELS[effort] ?? effort}` : name;
+}
+
+// The menu's models: Claude Code's short names (its own picker leads with them), plus the model
+// in use when it is none of them.
+function menuModels(models, resolved) {
+  const short = (models ?? []).filter((m) => !m.value.startsWith("claude-"));
+  const current = (models ?? []).find((m) => m.resolved === resolved && m.value !== "default");
+  return current && !short.some((m) => m.resolved === resolved && m.value !== "default") ? [...short, current] : short;
+}
+
 function toolLine(name, input, cwd) {
   const rel = (p) => (p && cwd && String(p).startsWith(cwd + "/") ? String(p).slice(cwd.length + 1) : p);
   const first = (s) => String(s ?? "").split("\n")[0];
@@ -163,7 +187,7 @@ function toolLine(name, input, cwd) {
   }
 }
 
-export { splitFileRefs, questionAnswers };
+export { splitFileRefs, questionAnswers, modelLabel, menuModels };
 export default class Chat extends View {
   init(_props, cx) {
     const p = props() ?? {};
@@ -290,7 +314,7 @@ export default class Chat extends View {
       let tab = null;
       await until(cx, () => (tab = (spaces().find((s) => s.id === space.id)?.tabs ?? []).find((t) => !before.has(t.id))?.id ?? null), 4000);
       if (!tab) throw new Error("The chat tab didn't appear");
-      const bridge = await startBridge(cx, { session, cwd, space: space.id, tab, resume: false, mode: defaultMode() });
+      const bridge = await startBridge(cx, { session, cwd, space: space.id, tab, resume: false, mode: defaultMode(), model: lastModel(), effort: lastEffort() });
       await saveMeta(session, { session, cwd, space: space.id, tab, bridge, mode: "chat" });
     } catch (e) {
       notify({ title: "Couldn't start a chat", body: String(e?.message ?? e), level: "error" });
@@ -355,7 +379,7 @@ export default class Chat extends View {
         const fresh = await this.replaceTab(cx, tab, { mod: "herdr-chat", props: { session, cwd } }, "Chat");
         // Closing the old tab ended the terminal app; then the session is free to resume headless.
         await until(cx, () => !alive(cli.terminal), 5000);
-        const bridge = await startBridge(cx, { session, cwd, ...fresh, resume: true, importing: true, mode: defaultMode() });
+        const bridge = await startBridge(cx, { session, cwd, ...fresh, resume: true, importing: true, mode: defaultMode(), model: lastModel(), effort: lastEffort() });
         await saveMeta(session, { session, cwd, ...fresh, bridge, mode: "chat" });
       }
     } catch (e) {
@@ -396,6 +420,12 @@ export default class Chat extends View {
     try { this.meta = JSON.parse((await readTextFile(`${this.dir}/meta.json`)) || "null"); } catch { /* keep */ }
     // The session's slash commands (the bridge asks Claude Code at start; a restart may change them).
     const bridges = this.bridges;
+    if (!this.models?.length || bridges !== this.modelsFor) {
+      try {
+        const list = JSON.parse((await readTextFile(`${this.dir}/models.json`)) || "[]");
+        if (Array.isArray(list) && list.length) { this.models = list; this.modelsFor = bridges; }
+      } catch { /* being written, or not yet there */ }
+    }
     if (!this.commands?.length || bridges !== this.commandsFor) {
       try {
         const list = JSON.parse((await readTextFile(`${this.dir}/commands.json`)) || "[]");
@@ -432,13 +462,18 @@ export default class Chat extends View {
     this.mode = this.pendingMode ?? mode ?? "default";
     if (this.pendingMode && this.pendingMode === mode) this.pendingMode = null;
     this.initCommands = this.built.initCommands;
+    const { modelId, effort } = this.built;
+    if (this.pendingModel && this.pendingModel === modelId) this.pendingModel = null;
+    if (this.pendingEffort && this.pendingEffort === effort) this.pendingEffort = null;
+    this.currentModel = this.pendingModel ?? modelId;
+    this.currentEffort = this.pendingEffort ?? effort;
     return { items, working, running, init, ended };
   }
 
   // Turns the records into rows, in order.
   history() {
     const items = [], results = new Map(), answers = new Map();
-    let working = false, running = false, init = null, ended = null, mode = null, userCount = 0;
+    let working = false, running = false, init = null, ended = null, mode = null, userCount = 0, modelId = null, effort = null;
     const recs = this.recs;
     for (const r of recs) {
       if (r.k === "tool_result") results.set(r.id, r);
@@ -452,6 +487,9 @@ export default class Chat extends View {
       if (r.k === "bridge" && r.event === "error") items.push({ kind: "error", text: r.message });
       if (r.k === "init") { init = r; mode = r.mode ?? mode; }
       if (r.k === "mode") mode = r.mode;
+      if (r.k === "init" && r.model) modelId = r.model;
+      if (r.k === "model") modelId = r.model;
+      if (r.k === "effort") effort = r.effort;
       if (r.k === "user") { items.push({ kind: "user", text: r.text }); working = true; userCount++; }
       if (r.k === "assistant") for (const b of r.blocks ?? []) {
         if (b.type === "text" && b.text.trim()) items.push({ kind: "text", text: b.text, id: `${r.id}-${items.length}` });
@@ -466,7 +504,7 @@ export default class Chat extends View {
       }
     }
     const initCommands = (init?.commands ?? []).filter((n) => typeof n === "string").map((name) => ({ name, description: "", hint: "" }));
-    return { rows: items, working, running, init, ended, mode, userCount, initCommands };
+    return { rows: items, working, running, init, ended, mode, userCount, initCommands, modelId, effort };
   }
 
   // ---- sending ------------------------------------------------------------------------------
@@ -580,6 +618,25 @@ export default class Chat extends View {
     cx?.notify();
   }
 
+  // Model and effort: Claude Code changes them for this session (set_model, apply_flag_settings);
+  // the choice shows at once and the bridge records Claude Code's answer. New chats start with
+  // the last choice.
+  setModel(m, cx) {
+    this.modelMenuOpen = false;
+    this.pendingModel = m.resolved;
+    setShared("herdr-chat.model", m.value);
+    this.send({ type: "control_request", request_id: `model-${Date.now()}`, request: { subtype: "set_model", model: m.value } });
+    cx?.notify?.();
+  }
+
+  setEffort(level, cx) {
+    this.modelMenuOpen = false;
+    this.pendingEffort = level;
+    setShared("herdr-chat.effort", level);
+    this.send({ type: "control_request", request_id: `effort-${Date.now()}`, request: { subtype: "apply_flag_settings", settings: { effortLevel: level } } });
+    cx?.notify?.();
+  }
+
   cycleMode(cx) {
     const at = MODES.findIndex((m) => m.id === this.mode);
     this.setMode(MODES[(at + 1) % MODES.length].id, cx);
@@ -667,7 +724,8 @@ export default class Chat extends View {
   async resume(cx) {
     const m = this.meta;
     if (!m) return;
-    try { m.bridge = await startBridge(cx, { ...m, resume: true, mode: this.mode }); await saveMeta(this.session, m); }
+    // The chat goes on with the model and effort it had.
+    try { m.bridge = await startBridge(cx, { ...m, resume: true, mode: this.mode, model: this.currentModel, effort: this.currentEffort }); await saveMeta(this.session, m); }
     catch (e) { notify({ title: "Couldn't resume the chat", body: String(e?.message ?? e), level: "error" }); }
   }
 
@@ -770,6 +828,40 @@ export default class Chat extends View {
         .child(current.label).child(svg(`${ICONS}/chevron-down.svg`).size(12)))
       .content(menu);
     const slash = this.slashList();
+    const choices = menuModels(this.models, this.currentModel);
+    const efforts = (this.models ?? []).find((m) => m.resolved === this.currentModel && m.value !== "default")?.efforts ?? [];
+    // Wide enough for every effort level in one row (five at 13px: about 330px).
+    const modelMenu = v_flex().w(380).p(6).rounded(12).bg(t.popover).border_1().border_color(t.border).shadow_lg().text_size(14)
+      .child(div().px(10).pt(4).pb(4).text_size(12).text_color(t.dim).child("Model"))
+      // A bridge started by an older version of this mod never asked for the model list.
+      .when(!choices.length, (el) => el.child(div().px(10).pb(8).text_size(13).text_color(t.muted)
+        .child("This chat started before models could be switched here. Switch to Terminal and back, or start a new chat.")))
+      .children(choices.map((m) => {
+        const on = m.value !== "default" && m.resolved === this.currentModel;
+        return h_flex().id(`chat-model-${m.value}`).px(10).py(7).gap(10).rounded(8).items_center().cursor_pointer()
+          .hover((s) => s.bg(tint(t.foreground, 0.08))).on_click((_e, cx) => this.setModel(m, cx))
+          .child(v_flex().flex_1().min_w(0).child(div().font_bold().child(m.label))
+            .when(Boolean(m.description), (el) => el.child(div().text_size(12.5).text_color(t.dim).truncate().child(m.description))))
+          .child(on ? svg(`${ICONS}/check.svg`).size(14).text_color(t.accent) : div().w(14));
+      }))
+      .when(efforts.length > 0, (el) => el
+        .child(div().px(10).pt(10).pb(4).text_size(12).text_color(t.dim).child("Effort"))
+        .child(h_flex().px(6).pb(4).gap(4).children(efforts.map((level) => {
+          const on = level === this.currentEffort;
+          return div().id(`chat-effort-${level}`).flex_none().whitespace_nowrap().px(10).py(5).rounded(8).cursor_pointer().text_size(13)
+            .bg(on ? tint(t.accent, 0.16) : tint(t.foreground, 0.05)).text_color(on ? t.accent : t.foreground)
+            .hover((s) => s.bg(tint(t.foreground, 0.1))).on_click((_e, cx) => this.setEffort(level, cx))
+            .child(EFFORT_LABELS[level] ?? level);
+        }))));
+    const modelButton = Popover.new("chat-model-menu").anchor("bottom_left")
+      .open(Boolean(this.modelMenuOpen)).on_open_change((open, cx) => { this.modelMenuOpen = open; cx.notify(); })
+      .trigger(div().id("chat-model").flex_none().h(28).px(10).gap(6).flex().items_center().rounded(8).cursor_pointer()
+        .text_size(12.5).text_color(t.muted).hover((s) => s.bg(tint(t.foreground, 0.08)))
+        // As the mode button: the press stops here, this click alone opens and closes the menu.
+        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+        .on_click((_e, cx) => { this.modelMenuOpen = !this.modelMenuOpen; cx.notify(); })
+        .child(modelLabel(this.models, this.currentModel, this.currentEffort)).child(svg(`${ICONS}/chevron-down.svg`).size(12)))
+      .content(modelMenu);
     const card = v_flex().id("chat-composer").p(10).gap(6).rounded(18).bg(t.raised).border_1().border_color(t.border)
       .key_context(slash ? "HerdrChatSlash" : "HerdrChatComposer")
       .on_action("herdr-chat-slash-up", (_e, cx) => this.slashMove(-1, cx))
@@ -787,6 +879,7 @@ export default class Chat extends View {
           .on_drop((e, cx) => this.dropFiles(e.paths, cx))))
       .child(h_flex().items_center().gap(8)
         .child(modeButton)
+        .when(Boolean(this.currentModel), (el) => el.child(modelButton))
         .child(div().id("chat-to-terminal").flex_none().h(28).px(10).gap(6).flex().items_center().rounded(8).cursor_pointer()
           .text_size(12.5).text_color(t.muted).hover((s) => s.bg(tint(t.foreground, 0.08)).text_color(t.foreground))
           .tooltip("Continue this conversation in Claude Code's terminal app")

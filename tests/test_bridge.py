@@ -144,5 +144,56 @@ class Questions(unittest.TestCase):
         self.assertEqual(bridge.answer_record(msg), {"k": "answer", "request": "r2", "behavior": "deny"})
 
 
+class ModelAndEffort(unittest.TestCase):
+    """Model and effort, as headless Claude Code 2.1.332 takes them (checked 2026-11-29):
+    set_model answers with the resolved model; apply_flag_settings {effortLevel} answers success
+    only (its effect measured: max used ~4x the output tokens of low)."""
+
+    def test_writes_each_model_with_its_effort_levels(self):
+        with tempfile.TemporaryDirectory() as d:
+            ev = {"type": "control_response", "response": {"subtype": "success", "request_id": bridge.COMMANDS_REQUEST,
+                  "response": {"commands": [], "models": [
+                      {"value": "opus", "resolvedModel": "claude-opus-5-5", "displayName": "Opus 5.5",
+                       "description": "For complex work", "supportsEffort": True,
+                       "supportedEffortLevels": ["low", "medium", "high", "xhigh", "max"]},
+                      # A model without effort has neither field (Haiku 4.5 in 2.1.332).
+                      {"value": "haiku", "resolvedModel": "claude-haiku-5-5", "displayName": "Haiku 5.5",
+                       "description": "Fastest"},
+                      {"displayName": "no value: skipped"}]}}}
+            self.assertTrue(bridge.save_models(ev, d))
+            with open(os.path.join(d, "models.json"), encoding="utf-8") as f:
+                self.assertEqual(json.load(f), [
+                    {"value": "opus", "resolved": "claude-opus-5-5", "label": "Opus 5.5", "description": "For complex work",
+                     "efforts": ["low", "medium", "high", "xhigh", "max"]},
+                    {"value": "haiku", "resolved": "claude-haiku-5-5", "label": "Haiku 5.5", "description": "Fastest",
+                     "efforts": []}])
+
+    def test_recognises_the_chats_model_and_effort_requests(self):
+        self.assertEqual(bridge.settings_change({"type": "control_request", "request_id": "m1",
+                                                 "request": {"subtype": "set_model", "model": "sonnet"}}), ("m1", "model", "sonnet"))
+        self.assertEqual(bridge.settings_change({"type": "control_request", "request_id": "e1",
+                                                 "request": {"subtype": "apply_flag_settings", "settings": {"effortLevel": "low"}}}),
+                         ("e1", "effort", "low"))
+        self.assertIsNone(bridge.settings_change({"type": "control_request", "request_id": "x",
+                                                  "request": {"subtype": "interrupt"}}))
+        self.assertIsNone(bridge.settings_change({"type": "control_request", "request_id": "x",
+                                                  "request": {"subtype": "apply_flag_settings", "settings": {"other": 1}}}))
+
+    def test_a_model_change_records_the_resolved_model(self):
+        ev = {"type": "control_response", "response": {"subtype": "success", "request_id": "m1",
+                                                       "response": {"model": "claude-sonnet-5-5"}}}
+        self.assertEqual(bridge.settings_record({"m1": ("model", "sonnet")}, ev), {"k": "model", "model": "claude-sonnet-5-5"})
+
+    def test_an_effort_change_records_the_level(self):
+        ev = {"type": "control_response", "response": {"subtype": "success", "request_id": "e1"}}
+        self.assertEqual(bridge.settings_record({"e1": ("effort", "low")}, ev), {"k": "effort", "effort": "low"})
+
+    def test_a_refused_change_records_nothing(self):
+        ev = {"type": "control_response", "response": {"subtype": "error", "request_id": "m1", "error": "no"}}
+        self.assertIsNone(bridge.settings_record({"m1": ("model", "nonsense")}, ev))
+        ev = {"type": "control_response", "response": {"subtype": "success", "request_id": "other"}}
+        self.assertIsNone(bridge.settings_record({"m1": ("model", "sonnet")}, ev))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -30,6 +30,19 @@ One JSON object per line in both directions.
   `allow` and `updatedInput: {...input, answers: {<question>: <answer>}}`: several picks as
   labels joined with ", ", an own answer as plain text. Claude Code hands them to the model as
   the tool's result (checked 2026-11-29 for one pick, several picks and an own answer).
+- **Model**: `{"type":"control_request","request_id":"<id>","request":{"subtype":"set_model","model":"sonnet"}}`;
+  the answer names the resolved model (`"response":{"model":"claude-sonnet-5-5"}`), and each
+  `assistant` message carries its model. The `initialize` answer lists the models (`value`,
+  `resolvedModel`, `displayName`, `description`, `supportedEffortLevels`; absent where a model has
+  no effort). The bridge writes them to `<state>/models.json`.
+- **Effort**: `--effort <low|medium|high|xhigh|max|auto>` at start; mid-session
+  `{"subtype":"apply_flag_settings","settings":{"effortLevel":"low"}}`, answered with a bare
+  `success`. Nothing reports the effort in force (`system/init` has no field; `/effort` without a
+  level prints its usage; the debug log doesn't show it); its effect was measured instead: the same
+  reasoning prompt took 94/114 output tokens at low and 413/461 at max (2026-11-29). `/effort low`
+  as a message also works ("Set effort level to low (this session only)") but would show as a turn.
+  The bridge records `{"k":"model"}` / `{"k":"effort"}` when Claude Code accepts a change, and the
+  effort it was started with.
 - Interrupt the running turn:
   `{"type":"control_request","request_id":"<id>","request":{"subtype":"interrupt"}}`
 - Answer a permission request (echo its `request_id`):

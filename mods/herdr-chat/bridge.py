@@ -170,6 +170,47 @@ def answer_record(msg):
     return rec
 
 
+def save_models(ev, state):
+    """Writes <state>/models.json from the answer to our initialize request: each model the
+    person can pick, with its effort levels (True), else False."""
+    r = ev.get("response") or {}
+    if ev.get("type") != "control_response" or r.get("request_id") != COMMANDS_REQUEST or r.get("subtype") != "success":
+        return False
+    models = [{"value": m["value"], "resolved": m.get("resolvedModel") or m["value"],
+               "label": m.get("displayName") or m["value"], "description": m.get("description") or "",
+               "efforts": list(m.get("supportedEffortLevels") or [])}  # absent where a model has none
+              for m in (r.get("response") or {}).get("models") or [] if isinstance(m, dict) and m.get("value")]
+    tmp = os.path.join(state, "models.json.tmp")
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(models, f, ensure_ascii=False)
+    os.replace(tmp, os.path.join(state, "models.json"))
+    return True
+
+
+def settings_change(msg):
+    """(request id, "model" | "effort", value) for the chat's request to change the model
+    (set_model) or the effort (apply_flag_settings with effortLevel), else None."""
+    if msg.get("type") != "control_request":
+        return None
+    req = msg.get("request") or {}
+    if req.get("subtype") == "set_model" and req.get("model"):
+        return msg.get("request_id"), "model", req["model"]
+    level = (req.get("settings") or {}).get("effortLevel") if req.get("subtype") == "apply_flag_settings" else None
+    return (msg.get("request_id"), "effort", level) if level else None
+
+
+def settings_record(pending, ev):
+    """The view record once Claude Code accepted a change in `pending` ({id: (kind, value)}): the
+    model it resolved, or the effort level. None for anything else, a refusal included."""
+    r = ev.get("response") or {}
+    if ev.get("type") != "control_response" or r.get("subtype") != "success" or r.get("request_id") not in pending:
+        return None
+    kind, value = pending[r["request_id"]]
+    if kind == "model":
+        return {"k": "model", "model": (r.get("response") or {}).get("model") or value}
+    return {"k": "effort", "effort": value}
+
+
 def compact(ev, view):
     """Adds what the chat shows from one claude event to the view."""
     t = ev.get("type")
@@ -303,6 +344,7 @@ def main():
     ap.add_argument("--resume", action="store_true")
     ap.add_argument("--import", dest="import_", action="store_true")
     ap.add_argument("--model")
+    ap.add_argument("--effort", choices=["low", "medium", "high", "xhigh", "max", "auto"])
     ap.add_argument("--mode", choices=["default", "acceptEdits", "auto", "plan", "dontAsk"])
     ap.add_argument("--claude", default="claude")
     a = ap.parse_args()
@@ -328,6 +370,8 @@ def main():
     args += ["--resume", a.session] if a.resume else ["--session-id", a.session]
     if a.model:
         args += ["--model", a.model]
+    if a.effort:
+        args += ["--effort", a.effort]
     if a.mode and a.mode != "default":  # the CLI calls the default "manual"; leaving it out is the same
         args += ["--permission-mode", a.mode]
     try:
@@ -343,6 +387,9 @@ def main():
         json.dump({"pid": os.getpid(), "claude_pid": claude.pid, "session": a.session, "cwd": a.cwd,
                    "started_ms": int(time.time() * 1000)}, f)
     note({"event": "start", "session": a.session, "resume": a.resume, "cwd": a.cwd, "imported": imported})
+    if a.effort:  # Claude Code doesn't report the effort; the chat shows what it was started with
+        view.add({"k": "effort", "effort": a.effort})
+    changes = {}  # the chat's model / effort requests waiting for Claude Code's answer
     # Named after its first message, once there is one (an imported or resumed chat has it already).
     first = next((r.get("text") for r in view_records(a.state) if r.get("k") == "user" and r.get("text")), None)
     title(first or "Chat")
@@ -381,8 +428,13 @@ def main():
                 report("blocked", *blocked_status(req))
                 say(f"herdr-chat · waiting for permission: {req.get('tool_name')}")
             elif t == "control_response":
+                rec = settings_record(changes, ev)
+                if rec:
+                    changes.pop(ev["response"]["request_id"], None)
+                    view.add(rec)
                 try:
                     save_commands(ev, a.state)
+                    save_models(ev, a.state)
                 except OSError as e:
                     note({"event": "error", "message": f"commands: {e}"})
             elif t == "result":
@@ -435,6 +487,9 @@ def main():
                     if not named["done"] and isinstance(content, str):
                         named["done"] = True
                         title(content)
+                elif settings_change(msg):
+                    rid, kind, value = settings_change(msg)
+                    changes[rid] = (kind, value)
                 elif msg.get("type") == "control_response":
                     # The person answered a permission request: record it for the view.
                     view.add(answer_record(msg))

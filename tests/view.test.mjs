@@ -32,7 +32,7 @@ const extra = missing.map((name) => `const ${name} = () => {};`).join("\n");
 const dir = mkdtempSync(join(tmpdir(), "herdr-chat-view-"));
 const modPath = join(dir, "main.mjs");
 writeFileSync(modPath, `${stubs}\n${extra}\n${body}`);
-const { default: Chat, splitFileRefs, questionAnswers } = await import(modPath);
+const { default: Chat, splitFileRefs, questionAnswers, modelLabel, menuModels } = await import(modPath);
 rmSync(dir, { recursive: true });
 
 const DIR = "/state/s1";
@@ -302,4 +302,58 @@ test("a second pick replaces the first on a one-answer question", () => {
   c.cardKey(it, { key: "2" }, cx);
   c.cardKey(it, { key: "enter" }, cx);
   assert.deepEqual(out[0].response.response.updatedInput.answers, { "Which colour?": "Blue" });
+});
+
+// Models as the bridge writes them from Claude Code's initialize answer (models.json).
+const MODELS = [
+  { value: "default", resolved: "claude-opus-5-5", label: "Default (recommended)", efforts: ["low", "medium", "high", "xhigh", "max"] },
+  { value: "opus", resolved: "claude-opus-5-5", label: "Opus 5.5", efforts: ["low", "medium", "high", "xhigh", "max"] },
+  { value: "sonnet", resolved: "claude-sonnet-5-5", label: "Sonnet 5.5", efforts: ["low", "medium", "high"] },
+  { value: "claude-opus-4-6", resolved: "claude-opus-4-6", label: "Opus 4.6", efforts: ["low", "high"] },
+];
+
+test("the model button names the model in use and its effort", () => {
+  assert.equal(modelLabel(MODELS, "claude-opus-5-5", "high"), "Opus 5.5 · High");
+  assert.equal(modelLabel(MODELS, "claude-sonnet-5-5", "xhigh"), "Sonnet 5.5 · Extra high");
+  assert.equal(modelLabel(MODELS, "claude-sonnet-5-5", null), "Sonnet 5.5");
+  assert.equal(modelLabel(MODELS, "claude-something-new", "low"), "claude-something-new · Low");
+  assert.equal(modelLabel([], null, null), "Model");
+});
+
+test("the menu lists the short names, and the model in use when it isn't one", () => {
+  assert.deepEqual(menuModels(MODELS, "claude-opus-5-5").map((m) => m.value), ["default", "opus", "sonnet"]);
+  assert.deepEqual(menuModels(MODELS, "claude-opus-4-6").map((m) => m.value), ["default", "opus", "sonnet", "claude-opus-4-6"]);
+});
+
+test("model and effort come from the records, the latest winning", async () => {
+  reset();
+  const c = chat();
+  files.set(view(1), line({ k: "effort", effort: "high" }) + line({ k: "init", model: "claude-opus-5-5" })
+    + line({ k: "model", model: "claude-sonnet-5-5" }) + line({ k: "effort", effort: "low" }) + line({ k: "init", model: "claude-sonnet-5-5" }));
+  await c.load(cx);
+  c.model();
+  assert.equal(c.currentModel, "claude-sonnet-5-5");
+  assert.equal(c.currentEffort, "low");
+});
+
+test("choosing a model or effort asks Claude Code and shows it at once", async () => {
+  reset();
+  const c = chat();
+  files.set(view(1), line({ k: "init", model: "claude-opus-5-5" }));
+  await c.load(cx);
+  const out = sent(c);
+  c.models = MODELS;
+  c.setModel(MODELS[2], cx);
+  c.setEffort("low", cx);
+  assert.deepEqual(out.map((o) => o.request), [{ subtype: "set_model", model: "sonnet" },
+    { subtype: "apply_flag_settings", settings: { effortLevel: "low" } }]);
+  c.model();
+  assert.equal(c.currentModel, "claude-sonnet-5-5");
+  assert.equal(c.currentEffort, "low");
+  // Once Claude Code's answer is in the records, they speak again.
+  files.set(view(1), line({ k: "init", model: "claude-opus-5-5" }) + line({ k: "model", model: "claude-sonnet-5-5" }) + line({ k: "effort", effort: "low" }));
+  await c.load(cx);
+  c.model();
+  assert.equal(c.pendingModel ?? null, null);
+  assert.equal(c.pendingEffort ?? null, null);
 });
