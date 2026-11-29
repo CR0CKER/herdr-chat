@@ -91,7 +91,21 @@ herdr-core notes a blocked terminal to the terminal that started it (`<hc>t1g is
   cursor as `@path`, or `@"path"` when it has spaces or quotes, relative to the chat's folder inside
   it. Headless Claude Code expands these like the terminal app: it read a text file and saw an
   image (a colour swatch) without a tool call, also for quoted absolute paths outside the folder
-  (2026-11-29). Orca sends images as base64 `image` blocks instead; not needed here.
+  (2026-11-29). Orca sends images as base64 `image` blocks instead; not needed here. Each
+  reference is an inline token (`replace_with_token({id, text, label})`, undocumented; probed with
+  a throwaway mod under `herdr-app check`): the field's `value()` and `content().text` hold the
+  token's `text` (the reference, so sending needs nothing special), the token survives typing
+  around it and goes with `set_value("")`; `Textarea.new(state).token(render)` draws it (the chat
+  draws a chip with the file name). Restoring tokens through `set_value({text, tokens})` threw.
+  **With a token renderer the field takes file drops over itself**: the chat's own `on_drop` no
+  longer hears them. What works (tested by hand, 2026-11-29): a handler on the field itself **and** one
+  on its immediate wrapper; the wrapper's runs. With the wrapper's alone, drops stopped again, so
+  the field's handler matters though it never ran. One drop may reach both: the chat ignores the
+  same files dropped again within 500 ms. Sent messages show their `@` references as the same chips (`splitFileRefs`).
+- **Pasting files** (Ctrl+V): Herdr's clipboard reads text only (`cx.read_from_clipboard`); when
+  the clipboard has none, the field fires `paste_other` and the chat asks `wl-paste`: a
+  `text/uri-list` (files copied in Files) gives paths, an image type alone is saved to
+  `<state>/pasted/<ms>.<ext>` first. Linux (Wayland) only.
 - **Slash commands**: the bridge writes the `initialize` answer to `<state>/commands.json`
   (`[{name, description, hint}]`, replaced whole) for the composer's "/" menu; the menu falls
   back to `system/init`'s names when it's missing (a bridge started by an older version). Up,

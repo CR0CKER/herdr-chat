@@ -22,8 +22,11 @@ them in the Agents list and the rail and puts a status dot on the tab). Details:
 descriptions, skills included; ↑↓ choose, Tab fills one in (to add arguments), Enter sends it,
 Esc closes the menu.
 
-**Files**: drop files on the chat to add them to your message as `@` references (relative to the
-chat's folder when inside it); Claude Code reads them itself, text files and images alike.
+**Files**: drop files on the chat to add them to your message: the composer shows each as a chip
+with its name, and the message carries an `@` reference to it (relative to the chat's folder when
+inside it); Claude Code reads them itself, text files and images alike. Ctrl+V does the same for
+files copied in Files and for an image on the clipboard (saved to the chat's state folder first;
+Linux, needs `wl-paste`). Sent messages show the files as chips above the text.
 
 **Long chats** draw their last 40 rows; "Show earlier messages" at the top adds more.
 

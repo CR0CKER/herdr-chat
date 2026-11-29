@@ -113,6 +113,22 @@ function slashMatches(commands, query) {
 }
 const SLASH_ROWS = 8; // rows the menu shows at once; the list slides to keep the choice in view
 
+// A user message's @ file references (as the composer writes them for dropped and pasted files:
+// @path, or @"path" with \" inside), split from its text: the bubble shows them as cards. Only
+// a reference at the start or after a space, and naming something with a "/" or "." in it, counts
+// (an e-mail address or "@claude" stays text).
+const FILE_REF = /(^|\s)@(?:"((?:[^"\\]|\\.)*)"|([^\s"]+))/g;
+function splitFileRefs(text) {
+  const files = [];
+  const rest = String(text ?? "").replace(FILE_REF, (all, space, quoted, bare) => {
+    const path = quoted !== undefined ? quoted.replace(/\\(.)/g, "$1") : bare;
+    if (!/[/.]/.test(path)) return all;
+    files.push({ path, name: path.replace(/\/+$/, "").split("/").pop() || path });
+    return space;
+  });
+  return { files, text: files.length ? rest.replace(/[ \t]{2,}/g, " ").trim() : String(text ?? "") };
+}
+
 function toolLine(name, input, cwd) {
   const rel = (p) => (p && cwd && String(p).startsWith(cwd + "/") ? String(p).slice(cwd.length + 1) : p);
   const first = (s) => String(s ?? "").split("\n")[0];
@@ -131,6 +147,7 @@ function toolLine(name, input, cwd) {
   }
 }
 
+export { splitFileRefs };
 export default class Chat extends View {
   init(_props, cx) {
     const p = props() ?? {};
@@ -158,6 +175,9 @@ export default class Chat extends View {
     this.input = TextareaState.new({ placeholder: "Reply to Claude…" });
     this.input.set_auto_grow(1, 10);
     this.input.on("submit", (_e, cx) => this.submit(cx));
+    // Ctrl+V with no text on the clipboard (a file copied in Files, or an image): the field finds
+    // nothing to paste and says so; the chat then asks the system clipboard itself.
+    this.input.on("paste_other", (_e, cx) => cx.spawn(async (cx) => this.pasteFiles(cx)));
     // The "/" menu follows the text: open while it is a "/" and a command name being typed.
     this.slashText = "";
     this.slashSel = 0;
@@ -447,23 +467,55 @@ export default class Chat extends View {
 
   // Files dropped on the chat go into the message as @ references, which Claude Code reads itself,
   // text and images alike (checked 2026-11-29, also quoted absolute paths with spaces); relative to
-  // the chat's folder when inside it, as Orca writes them.
+  // the chat's folder when inside it, as Orca writes them. Each is an inline token: the composer
+  // shows a chip with the file's name, while the field's text (what is sent) has the reference.
   dropFiles(paths, cx) {
     const root = (this.cwd ?? "").replace(/\/+$/, "");
-    const refs = (paths ?? []).filter((p) => typeof p === "string" && p).map((p) => {
-      const rel = root && p.startsWith(root + "/") ? p.slice(root.length + 1) : p;
-      return /[\s"'\\]/.test(rel) ? `@"${rel.replace(/"/g, '\\"')}"` : `@${rel}`;
-    });
-    if (!refs.length) return;
+    const files = (paths ?? []).filter((p) => typeof p === "string" && p);
+    if (!files.length) return;
+    // One drop can reach more than one handler (the field and its wrapper): take it once.
+    const key = files.join("\n"), now = Date.now();
+    if (this.lastDrop && this.lastDrop.key === key && now - this.lastDrop.at < 500) return;
+    this.lastDrop = { key, at: now };
     const v = this.input.value();
     const { start, end } = this.input.selected_range();
     const before = v.slice(0, start), after = v.slice(end);
-    const ins = (before && !/\s$/.test(before) ? " " : "") + refs.join(" ") + (/^\s/.test(after) ? "" : " ");
-    const at = before.length + ins.length;
-    this.input.set_value(before + ins + after);
-    this.input.set_selected_range({ start: at, end: at });
+    if (before && !/\s$/.test(before)) this.input.replace(" ");
+    files.forEach((p, n) => {
+      const rel = root && p.startsWith(root + "/") ? p.slice(root.length + 1) : p;
+      const text = /[\s"'\\]/.test(rel) ? `@"${rel.replace(/"/g, '\\"')}"` : `@${rel}`;
+      const label = p.replace(/\/+$/, "").split("/").pop() || p;
+      this.input.replace_with_token({ id: `file-${Date.now()}-${n}`, text, label });
+      if (n < files.length - 1 || !/^\s/.test(after)) this.input.replace(" ");
+    });
     this.input.focus();
     cx.notify();
+  }
+
+  // Files or an image from the clipboard, as dropped files (@ references). Linux (Wayland): asks
+  // wl-paste, since Herdr's clipboard reads text only. Copied files come as a text/uri-list; an
+  // image alone (a screenshot copied, say) is saved to the chat's state folder first.
+  async pasteFiles(cx) {
+    try {
+      const types = (await exec("wl-paste", ["--list-types"])).stdout.split("\n").map((x) => x.trim()).filter(Boolean);
+      let paths = [];
+      if (types.includes("text/uri-list")) {
+        const list = (await exec("wl-paste", ["--no-newline", "--type", "text/uri-list"])).stdout;
+        paths = list.split(/\r?\n/).map((u) => u.trim()).filter((u) => u.startsWith("file://"))
+          .map((u) => decodeURIComponent(u.replace(/^file:\/\/[^/]*/, "")));
+      } else {
+        const type = types.find((x) => /^image\/(png|jpeg|gif|webp)$/.test(x));
+        if (type) {
+          const path = `${this.dir}/pasted/${Date.now()}.${type === "image/jpeg" ? "jpg" : type.slice(6)}`;
+          const r = await exec("sh", ["-c", 'mkdir -p -- "$(dirname -- "$2")" && wl-paste --type "$1" > "$2"', "sh", type, path]);
+          if (r.code === 0) paths = [path];
+        }
+      }
+      if (paths.length) this.dropFiles(paths, cx);
+      else notify({ title: "Nothing to paste", body: "The clipboard holds no text, files or image.", level: "info" });
+    } catch (e) {
+      notify({ title: "Couldn't paste", body: String(e?.message ?? e), level: "error" });
+    }
   }
 
   slashClose(cx) { this.slashClosed = this.slashText; cx.notify(); }
@@ -615,7 +667,14 @@ export default class Chat extends View {
       .on_action("herdr-chat-slash-fill", (_e, cx) => { const c = this.slashList()?.[this.slashSel]; if (c) this.slashFill(c, cx); })
       .on_action("herdr-chat-slash-close", (_e, cx) => this.slashClose(cx))
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-      .child(Textarea.new(this.input).w_full().text_size(15))
+      // The field draws dropped files as chips (token renderer); with one it takes drops over
+      // itself and the chat's handler never hears them. The arrangement tested by hand on
+      // 2026-11-29: a drop handler on the field AND on its immediate wrapper (the wrapper's ran;
+      // without the field's, drops stopped again). dropFiles ignores a repeat of the same drop.
+      .child(div().id("chat-field").on_drop((e, cx) => this.dropFiles(e.paths, cx))
+        .child(Textarea.new(this.input).w_full().text_size(15)
+          .token((tk) => this.fileChip(t, tk.token.label ?? tk.token.text, tk.selected, tk.line_height))
+          .on_drop((e, cx) => this.dropFiles(e.paths, cx))))
       .child(h_flex().items_center().gap(8)
         .child(modeButton)
         .child(div().id("chat-to-terminal").flex_none().h(28).px(10).gap(6).flex().items_center().rounded(8).cursor_pointer()
@@ -631,6 +690,14 @@ export default class Chat extends View {
     return div().relative().mx(24).mb(16)
       .when(Boolean(slash), (el) => el.child(this.slashMenu(t, slash)))
       .child(card);
+  }
+
+  // A file as a chip (its name, a file icon): in the composer and in sent messages alike.
+  fileChip(t, name, selected = false, lineHeight = 24) {
+    return h_flex().h(Math.max(18, lineHeight - 2)).px(6).gap(4).items_center().rounded(6)
+      .bg(tint(t.accent, selected ? 0.3 : 0.14)).text_color(t.foreground).text_size(13.5)
+      .child(svg(`${ICONS}/file-text.svg`).size(13).text_color(t.accent))
+      .child(name);
   }
 
   // Floats above the composer: the matching commands, a window of SLASH_ROWS around the choice.
@@ -659,9 +726,14 @@ export default class Chat extends View {
 
   item(it, i, t) {
     const id = `chat-${i}`;
-    if (it.kind === "user") return h_flex().id(id).w_full().justify_end()
-      .child(div().max_w(560).px(16).py(10).rounded(18).bg(tint(t.foreground, 0.08))
-        .child(TextView.markdown(`${id}-md`, it.text).selectable(true)));
+    if (it.kind === "user") {
+      const { files, text } = splitFileRefs(it.text);
+      return v_flex().id(id).w_full().items_end().gap(6)
+        .when(files.length > 0, (el) => el.child(h_flex().max_w(560).flex_wrap().justify_end().gap(6)
+          .children(files.map((f, n) => div().id(`${id}-file-${n}`).tooltip(f.path).child(this.fileChip(t, f.name))))))
+        .when(Boolean(text), (el) => el.child(div().max_w(560).px(16).py(10).rounded(18).bg(tint(t.foreground, 0.08))
+          .child(TextView.markdown(`${id}-md`, text).selectable(true))));
+    }
     if (it.kind === "text") return div().id(id).w_full().child(TextView.markdown(`${id}-md`, it.text).selectable(true));
     if (it.kind === "thinking") {
       const open = this.open.has(`think-${it.id}`);

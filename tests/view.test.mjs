@@ -32,7 +32,7 @@ const extra = missing.map((name) => `const ${name} = () => {};`).join("\n");
 const dir = mkdtempSync(join(tmpdir(), "herdr-chat-view-"));
 const modPath = join(dir, "main.mjs");
 writeFileSync(modPath, `${stubs}\n${extra}\n${body}`);
-const { default: Chat } = await import(modPath);
+const { default: Chat, splitFileRefs } = await import(modPath);
 rmSync(dir, { recursive: true });
 
 const DIR = "/state/s1";
@@ -118,14 +118,28 @@ test("pending messages still show until echoed, with cached rows", async () => {
   assert.deepEqual(c.pending, []);
 });
 
+// A text field as Herdr's behaves (probed 2026-11-29 with a throwaway mod): replace and
+// replace_with_token put text over the selection and leave the cursor after it; value() includes
+// a token's text, not its label.
 function composer(text, cursor = text.length) {
-  const state = { text, range: { start: cursor, end: cursor }, focused: false };
+  const state = { text, range: { start: cursor, end: cursor }, focused: false, tokens: [] };
+  const put = (s) => {
+    const { start, end } = state.range;
+    state.text = state.text.slice(0, start) + s + state.text.slice(end);
+    state.range = { start: start + s.length, end: start + s.length };
+    return start;
+  };
   return {
     state,
     value: () => state.text,
     selected_range: () => state.range,
-    set_value: (v) => { state.text = v; },
+    set_value: (v) => { state.text = v; state.tokens = []; },
     set_selected_range: (r) => { state.range = r; },
+    replace: (s) => { put(s); },
+    replace_with_token: (token) => {
+      const start = put(token.text);
+      state.tokens.push({ range: { start, end: start + token.text.length }, token });
+    },
     focus: () => { state.focused = true; },
   };
 }
@@ -137,6 +151,9 @@ test("dropped files become @ references, relative inside the chat's folder, quot
   assert.equal(c.input.state.text, 'look at @src/a.js @"/elsewhere/My File.png" @"/x/a\\"b.txt" ');
   assert.equal(c.input.state.range.start, c.input.state.text.length);
   assert.ok(c.input.state.focused);
+  // The chips show file names; each token covers exactly its reference in the text.
+  assert.deepEqual(c.input.state.tokens.map((t) => t.token.label), ["a.js", "My File.png", 'a"b.txt']);
+  for (const { range, token } of c.input.state.tokens) assert.equal(c.input.state.text.slice(range.start, range.end), token.text);
 });
 
 test("a drop lands at the cursor with spaces on both sides", () => {
@@ -152,4 +169,47 @@ test("a folder named like the chat's folder isn't taken for it", () => {
   c.input = composer("");
   c.dropFiles(["/work/demo-two/x.md"], cx);
   assert.equal(c.input.state.text, "@/work/demo-two/x.md ");
+});
+
+test("a sent message's file references become chips, its text keeps the rest", () => {
+  assert.deepEqual(splitFileRefs('see @src/a.js and @"/x/My File.png" please'), {
+    files: [{ path: "src/a.js", name: "a.js" }, { path: "/x/My File.png", name: "My File.png" }],
+    text: "see and please",
+  });
+});
+
+test("a message that is only a reference has no text left", () => {
+  assert.deepEqual(splitFileRefs("@/home/n/Shot.png "), { files: [{ path: "/home/n/Shot.png", name: "Shot.png" }], text: "" });
+});
+
+test("escaped quotes in a quoted reference are read back", () => {
+  assert.deepEqual(splitFileRefs('@"/x/a\\"b.txt"').files, [{ path: '/x/a"b.txt', name: 'a"b.txt' }]);
+});
+
+test("e-mail addresses, @mentions and mid-word @ stay text", () => {
+  for (const text of ["mail me at someone@example.com", "ask @claude about it", "a@b/c"]) {
+    assert.deepEqual(splitFileRefs(text), { files: [], text });
+  }
+});
+
+test("what the composer writes for a drop reads back as the same files", () => {
+  const c = Object.create(Chat.prototype);
+  Object.assign(c, { cwd: "/work/demo" });
+  c.input = composer("");
+  c.dropFiles(["/work/demo/src/a.js", "/elsewhere/My File.png", '/x/a"b.txt'], { notify() {} });
+  assert.deepEqual(splitFileRefs(c.input.state.text).files.map((f) => f.path), ["src/a.js", "/elsewhere/My File.png", '/x/a"b.txt']);
+});
+
+test("one drop heard by two handlers goes in once; a new drop still goes in", () => {
+  const c = Object.create(Chat.prototype);
+  Object.assign(c, { cwd: "/work/demo" });
+  c.input = composer("");
+  const cx = { notify() {} };
+  c.dropFiles(["/work/demo/a.png"], cx);
+  c.dropFiles(["/work/demo/a.png"], cx);       // the wrapper's copy of the same drop
+  c.dropFiles(["/work/demo/b.png"], cx);       // a different drop
+  assert.equal(c.input.state.text, "@a.png @b.png ");
+  c.lastDrop.at -= 1000;                       // the same file dropped again later
+  c.dropFiles(["/work/demo/b.png"], cx);
+  assert.equal(c.input.state.text, "@a.png @b.png @b.png ");
 });
