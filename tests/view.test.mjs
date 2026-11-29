@@ -32,7 +32,7 @@ const extra = missing.map((name) => `const ${name} = () => {};`).join("\n");
 const dir = mkdtempSync(join(tmpdir(), "herdr-chat-view-"));
 const modPath = join(dir, "main.mjs");
 writeFileSync(modPath, `${stubs}\n${extra}\n${body}`);
-const { default: Chat, splitFileRefs } = await import(modPath);
+const { default: Chat, splitFileRefs, questionAnswers } = await import(modPath);
 rmSync(dir, { recursive: true });
 
 const DIR = "/state/s1";
@@ -90,10 +90,11 @@ test("the rows are rebuilt only when new records arrived", async () => {
   reset();
   const c = chat();
   files.set(view(1), line({ k: "user", text: "hi" }));
-  await c.load(cx);
+  // Counted from the first load: load() builds the rows itself (to find a waiting card).
   let builds = 0;
   const history = c.history;
   c.history = function () { builds++; return history.call(this); };
+  await c.load(cx);
   c.model(); c.model(); c.model();
   assert.equal(builds, 1);
   files.set(view(1), line({ k: "user", text: "hi" }) + line({ k: "user", text: "again" }));
@@ -212,4 +213,93 @@ test("one drop heard by two handlers goes in once; a new drop still goes in", ()
   c.lastDrop.at -= 1000;                       // the same file dropped again later
   c.dropFiles(["/work/demo/b.png"], cx);
   assert.equal(c.input.state.text, "@a.png @b.png @b.png ");
+});
+
+// AskUserQuestion (checked against headless Claude Code 2.1.332): answers are {question: answer},
+// several picks joined with ", " in the options' order, an own answer instead of picks.
+const COLOUR = { question: "Which colour?", header: "Colour", multiSelect: false, options: [{ label: "Red" }, { label: "Blue" }] };
+const FRUIT = { question: "Which fruits?", header: "Fruits", multiSelect: true, options: [{ label: "Apple" }, { label: "Pear" }, { label: "Plum" }] };
+
+test("a question's answer is the picked label", () => {
+  assert.deepEqual(questionAnswers([COLOUR], [{ chosen: ["Blue"] }]), { "Which colour?": "Blue" });
+});
+
+test("several picks are joined in the options' order", () => {
+  assert.deepEqual(questionAnswers([FRUIT], [{ chosen: ["Plum", "Apple"] }]), { "Which fruits?": "Apple, Plum" });
+});
+
+test("an own answer wins over picks, and unanswered questions are left out", () => {
+  assert.deepEqual(questionAnswers([COLOUR, FRUIT], [{ chosen: ["Red"], other: "  Green " }, { chosen: [] }]), { "Which colour?": "Green" });
+});
+
+test("a question's answers stay with its card once answered", async () => {
+  reset();
+  const c = chat();
+  files.set(view(1), line({ k: "permission", request: "r1", tool: "AskUserQuestion", input: { questions: [COLOUR] } })
+    + line({ k: "answer", request: "r1", behavior: "allow", answers: { "Which colour?": "Blue" } }));
+  await c.load(cx);
+  const [card] = c.model().items;
+  assert.equal(card.answer, "allow");
+  assert.deepEqual(card.answers, { "Which colour?": "Blue" });
+});
+
+function sent(c) {
+  const out = [];
+  c.send = (obj) => { out.push(obj); };
+  return out;
+}
+
+test("on a question card, digits pick and Enter sends the answers", () => {
+  const c = chat();
+  const out = sent(c);
+  const it = { kind: "permission", tool: "AskUserQuestion", request: "r1", input: { questions: [COLOUR, FRUIT] } };
+  c.cardKey(it, { key: "2" }, cx);           // Blue
+  c.cardKey(it, { key: "enter" }, cx);       // next question
+  c.cardKey(it, { key: "3" }, cx);           // Plum
+  c.cardKey(it, { key: "1" }, cx);           // Apple
+  c.cardKey(it, { key: "enter" }, cx);       // send
+  assert.equal(out.length, 1);
+  assert.deepEqual(out[0].response.response, { behavior: "allow", updatedInput: { questions: [COLOUR, FRUIT], answers: { "Which colour?": "Blue", "Which fruits?": "Apple, Plum" } } });
+  assert.equal(out[0].response.request_id, "r1");
+});
+
+test("Enter doesn't send a question card with an unanswered question", () => {
+  const c = chat();
+  const out = sent(c);
+  const it = { kind: "permission", tool: "AskUserQuestion", request: "r1", input: { questions: [COLOUR] } };
+  c.cardKey(it, { key: "enter" }, cx);
+  c.cardKey(it, { key: "9" }, cx);           // no such option
+  c.cardKey(it, { key: "enter" }, cx);
+  assert.equal(out.length, 0);
+});
+
+test("on a permission card, 1 allows, 2 allows for the chat, 3 declines", () => {
+  for (const [key, want] of [["1", { behavior: "allow", always: false }], ["2", { behavior: "allow", always: true }], ["3", { behavior: "deny" }]]) {
+    const c = chat();
+    const out = sent(c);
+    const it = { kind: "permission", tool: "Bash", request: "p1", input: { command: "ls" }, suggestions: [{ type: "addRules" }] };
+    c.cardKey(it, { key }, cx);
+    const r = out[0].response.response;
+    assert.equal(r.behavior, want.behavior);
+    if (want.behavior === "allow") assert.equal(Boolean(r.updatedPermissions), want.always);
+  }
+});
+
+test("Enter stays on an unanswered question", () => {
+  const c = chat();
+  const out = sent(c);
+  const it = { kind: "permission", tool: "AskUserQuestion", request: "r1", input: { questions: [COLOUR, FRUIT] } };
+  c.cardKey(it, { key: "enter" }, cx);
+  assert.equal(c.questionState(it).step, 0);
+  assert.equal(out.length, 0);
+});
+
+test("a second pick replaces the first on a one-answer question", () => {
+  const c = chat();
+  const out = sent(c);
+  const it = { kind: "permission", tool: "AskUserQuestion", request: "r1", input: { questions: [COLOUR] } };
+  c.cardKey(it, { key: "1" }, cx);
+  c.cardKey(it, { key: "2" }, cx);
+  c.cardKey(it, { key: "enter" }, cx);
+  assert.deepEqual(out[0].response.response.updatedInput.answers, { "Which colour?": "Blue" });
 });

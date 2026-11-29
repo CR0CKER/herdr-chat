@@ -24,6 +24,12 @@ One JSON object per line in both directions.
   `system/init`'s `slash_commands` has the names only), plus models, agents, account.
 - A slash command is sent as an ordinary user message (`"content":"/name args"`): Claude Code
   expands it (a skill loads) as in the terminal app.
+- **AskUserQuestion** (a question with options) arrives as a `can_use_tool` request like a
+  permission (`tool_name: "AskUserQuestion"`, `requires_user_interaction: true`, `input.questions`:
+  up to 4 of `{question, header, options: [{label, description}], multiSelect}`). Answer with
+  `allow` and `updatedInput: {...input, answers: {<question>: <answer>}}`: several picks as
+  labels joined with ", ", an own answer as plain text. Claude Code hands them to the model as
+  the tool's result (checked 2026-11-29 for one pick, several picks and an own answer).
 - Interrupt the running turn:
   `{"type":"control_request","request_id":"<id>","request":{"subtype":"interrupt"}}`
 - Answer a permission request (echo its `request_id`):
@@ -106,6 +112,11 @@ herdr-core notes a blocked terminal to the terminal that started it (`<hc>t1g is
   the clipboard has none, the field fires `paste_other` and the chat asks `wl-paste`: a
   `text/uri-list` (files copied in Files) gives paths, an image type alone is saved to
   `<state>/pasted/<ms>.<ext>` first. Linux (Wayland) only.
+- **Waiting cards and keys**: the newest unanswered card (permission, question, plan) takes the
+  keyboard when it appears and the composer is empty (a `FocusHandle` on the card, `track_focus`
+  plus `on_key_down`): digits answer or pick, Enter goes on or sends. The handler acts only while
+  the card itself has the keyboard (`is_focused()`), not its own-answer field. A question's
+  status for layouts is `blocked` with kind `question` (OSC 7501 and `status.json`).
 - **Slash commands**: the bridge writes the `initialize` answer to `<state>/commands.json`
   (`[{name, description, hint}]`, replaced whole) for the composer's "/" menu; the menu falls
   back to `system/init`'s names when it's missing (a bridge started by an older version). Up,

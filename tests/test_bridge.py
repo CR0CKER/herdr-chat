@@ -114,5 +114,35 @@ class ImportTranscript(unittest.TestCase):
             self.assertEqual(taken, 2)
 
 
+
+
+class Questions(unittest.TestCase):
+    """AskUserQuestion, as headless Claude Code sends it (2.1.332, checked 2026-11-29): a
+    can_use_tool request answered with allow + updatedInput.answers {question: answer}."""
+
+    REQUEST = {"type": "control_request", "request_id": "r1", "request": {
+        "subtype": "can_use_tool", "tool_name": "AskUserQuestion", "display_name": "AskUserQuestion",
+        "requires_user_interaction": True, "tool_use_id": "tu1",
+        "input": {"questions": [{"question": "Which colour?", "header": "Colour", "multiSelect": False,
+                                 "options": [{"label": "Red", "description": "r"}, {"label": "Blue", "description": "b"}]}]}}}
+
+    def test_a_question_is_reported_as_blocked_on_a_question(self):
+        self.assertEqual(bridge.blocked_status(self.REQUEST["request"]), ("question", "Which colour?"))
+
+    def test_a_tool_permission_is_reported_as_blocked_on_a_permission(self):
+        self.assertEqual(bridge.blocked_status({"tool_name": "Bash", "display_name": "Bash"}), ("permission", "Allow Bash?"))
+
+    def test_the_answer_record_keeps_the_answers(self):
+        msg = {"type": "control_response", "response": {"subtype": "success", "request_id": "r1", "response": {
+            "behavior": "allow", "updatedInput": {**self.REQUEST["request"]["input"], "answers": {"Which colour?": "Blue"}}}}}
+        self.assertEqual(bridge.answer_record(msg), {"k": "answer", "request": "r1", "behavior": "allow",
+                                                     "answers": {"Which colour?": "Blue"}})
+
+    def test_a_plain_permission_answer_has_no_answers(self):
+        msg = {"type": "control_response", "response": {"subtype": "success", "request_id": "r2",
+                                                        "response": {"behavior": "deny", "message": "no"}}}
+        self.assertEqual(bridge.answer_record(msg), {"k": "answer", "request": "r2", "behavior": "deny"})
+
+
 if __name__ == "__main__":
     unittest.main()

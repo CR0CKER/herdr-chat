@@ -30,6 +30,12 @@ Linux, needs `wl-paste`). Sent messages show the files as chips above the text.
 
 **Long chats** draw their last 40 rows; "Show earlier messages" at the top adds more.
 
+**Questions and permissions**: when Claude asks a question with options (AskUserQuestion), the
+chat shows it as a card: numbered options (several can be picked where Claude allows), your own
+answer, Back / Next / Send. Permission requests and plans show as cards too. The newest card
+takes the keyboard while the composer is empty: digits pick or answer (permission: 1 allow,
+2 allow for this chat, 3 decline), Enter goes on or sends.
+
 **Permission modes**: the composer's mode button (or Shift+Tab) switches between Ask first,
 Accept edits, Auto and Plan, as Claude Code's terminal app does; new chats start in the mode chosen
 last. In Plan mode, Claude's plan arrives as a card to approve or send back. Bypassing all

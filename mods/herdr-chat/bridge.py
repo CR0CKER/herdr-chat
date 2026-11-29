@@ -150,6 +150,26 @@ def save_commands(ev, state):
     return True
 
 
+def blocked_status(req):
+    """(kind, message) for the status a waiting request reports: a question (AskUserQuestion)
+    waits on an answer, anything else on a permission."""
+    if req.get("tool_name") == "AskUserQuestion":
+        qs = (req.get("input") or {}).get("questions") or []
+        return "question", (qs[0].get("question") if qs and isinstance(qs[0], dict) else None) or "Claude asks a question"
+    return "permission", f"Allow {req.get('display_name') or req.get('tool_name')}?"
+
+
+def answer_record(msg):
+    """The view record for the person's answer to a request; a question's answers are kept, so the
+    chat can show what was chosen."""
+    r = msg.get("response", {})
+    rec = {"k": "answer", "request": r.get("request_id"), "behavior": (r.get("response") or {}).get("behavior")}
+    answers = ((r.get("response") or {}).get("updatedInput") or {}).get("answers")
+    if isinstance(answers, dict) and answers:
+        rec["answers"] = answers
+    return rec
+
+
 def compact(ev, view):
     """Adds what the chat shows from one claude event to the view."""
     t = ev.get("type")
@@ -358,7 +378,7 @@ def main():
                 say("herdr-chat · working")
             elif t == "control_request" and ev.get("request", {}).get("subtype") == "can_use_tool":
                 req = ev["request"]
-                report("blocked", "permission", f"Allow {req.get('display_name') or req.get('tool_name')}?")
+                report("blocked", *blocked_status(req))
                 say(f"herdr-chat · waiting for permission: {req.get('tool_name')}")
             elif t == "control_response":
                 try:
@@ -417,9 +437,7 @@ def main():
                         title(content)
                 elif msg.get("type") == "control_response":
                     # The person answered a permission request: record it for the view.
-                    r = msg.get("response", {})
-                    view.add({"k": "answer", "request": r.get("request_id"),
-                              "behavior": (r.get("response") or {}).get("behavior")})
+                    view.add(answer_record(msg))
                     report("working")
                 to_claude(json.dumps(msg))
         time.sleep(0.08)

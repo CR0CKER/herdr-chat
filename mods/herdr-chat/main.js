@@ -24,6 +24,7 @@ const ICONS = "mods/workspace-chrome"; // Herdr's own icons, in every install
 // history on request). Drawing a long history in full made every frame slow: typing lagged and Herdr
 // cut redraws off ("This view could not be re-rendered").
 const WINDOW = 40;
+const KEEP_PLANNING = "The user wants to keep planning: ask what to change, then revise the plan.";
 const MAX_WIDTH = 760;                  // the conversation's column, as Claude's apps keep it
 // The switch runs in this mod as an invisible overlay, so it outlives the tab it replaces. 2x2px
 // with no frame: Herdr reads a width or height up to 1 as a share of the window, so "1x1" was a
@@ -129,6 +130,21 @@ function splitFileRefs(text) {
   return { files, text: files.length ? rest.replace(/[ \t]{2,}/g, " ").trim() : String(text ?? "") };
 }
 
+// The answers AskUserQuestion takes back: {<question>: <answer>}. Several picks are joined with
+// ", " in the options' order, an own answer replaces the picks, unanswered questions are left out
+// (headless Claude Code 2.1.332 reads them so, checked 2026-11-29).
+function questionAnswers(questions, picks) {
+  const out = {};
+  (questions ?? []).forEach((q, i) => {
+    const p = picks?.[i] ?? {};
+    const own = String(p.other ?? "").trim();
+    const chosen = (q.options ?? []).map((o) => o.label).filter((l) => (p.chosen ?? []).includes(l));
+    const answer = own || chosen.join(", ");
+    if (answer) out[q.question] = answer;
+  });
+  return out;
+}
+
 function toolLine(name, input, cwd) {
   const rel = (p) => (p && cwd && String(p).startsWith(cwd + "/") ? String(p).slice(cwd.length + 1) : p);
   const first = (s) => String(s ?? "").split("\n")[0];
@@ -147,7 +163,7 @@ function toolLine(name, input, cwd) {
   }
 }
 
-export { splitFileRefs };
+export { splitFileRefs, questionAnswers };
 export default class Chat extends View {
   init(_props, cx) {
     const p = props() ?? {};
@@ -195,6 +211,23 @@ export default class Chat extends View {
     // The chat itself takes the keyboard when clicked outside the composer (track_focus below), so
     // Shift+Tab works there too: bound in the chat's own key context ("HerdrChat").
     this.focus = cx.focus_handle();
+    // A waiting card (permission, question, plan) takes the keyboard when it appears and the
+    // composer is empty, so digits and Enter answer it (as in Claude Code's terminal app).
+    this.cardFocus = cx.focus_handle();
+    this.questions = new Map(); // request → {step, picks: [{chosen: [labels], other}]}
+    // A question card's "own answer" field (text state can't be made while drawing; one card asks
+    // at a time, so one field serves).
+    this.otherInput = TextareaState.new({ placeholder: "Or type your own answer" });
+    this.otherInput.set_auto_grow?.(1, 4);
+    this.otherInput.on("change", (_e, cx) => {
+      const q = this.asking;
+      if (!q) return;
+      const p = q.st.picks[q.st.step];
+      p.other = this.otherInput.value();
+      if (p.other.trim() && !q.questions[q.st.step]?.multiSelect) p.chosen = [];
+      cx.notify();
+    });
+    this.otherInput.on("submit", (_e, cx) => { if (this.asking) this.questionEnter(this.asking.it, cx); });
     // While the "/" menu is open the composer's context is "HerdrChatSlash" instead, where Up, Down,
     // Tab and Esc move through the menu (the text field binds them too, so they're scoped the same
     // way as Shift+Tab).
@@ -372,6 +405,11 @@ export default class Chat extends View {
     this.loaded = true;
     const count = this.chunks.reduce((n, c) => n + c.length, 0) + JSON.stringify(this.live).length;
     if (count !== this.seen) { this.seen = count; if (this.stick) this.follow = true; }
+    const waiting = [...this.model().items].reverse().find((x) => x.kind === "permission" && !x.answer)?.request ?? null;
+    if (waiting && waiting !== this.focusedCard) {
+      this.focusedCard = waiting;
+      if (!this.input?.value?.().trim()) { try { this.cardFocus?.focus(); } catch { /* not drawn yet */ } }
+    }
     cx.notify();
   }
 
@@ -404,7 +442,7 @@ export default class Chat extends View {
     const recs = this.recs;
     for (const r of recs) {
       if (r.k === "tool_result") results.set(r.id, r);
-      if (r.k === "answer") answers.set(r.request, r.behavior);
+      if (r.k === "answer") answers.set(r.request, r);
     }
     for (const r of recs) {
       if (r.parent) continue; // a sub-agent's own steps: its Agent row stands for them
@@ -420,7 +458,7 @@ export default class Chat extends View {
         if (b.type === "thinking" && b.text.trim()) items.push({ kind: "thinking", text: b.text, id: `${r.id}-${items.length}` });
         if (b.type === "tool_use") items.push({ kind: "tool", id: b.id, name: b.name, input: b.input, result: results.get(b.id) });
       }
-      if (r.k === "permission") items.push({ kind: "permission", ...r, answer: answers.get(r.request) });
+      if (r.k === "permission") items.push({ kind: "permission", ...r, answer: answers.get(r.request)?.behavior, answers: answers.get(r.request)?.answers });
       if (r.k === "result") {
         working = false;
         if (r.error && r.reason !== "aborted_streaming") items.push({ kind: "error", text: `The turn ended with an error (${r.subtype}).` });
@@ -556,6 +594,76 @@ export default class Chat extends View {
     this.send({ type: "control_response", response: { subtype: "success", request_id: item.request, response } });
   }
 
+  // ---- waiting cards: questions and keys --------------------------------------------------------
+
+  questionState(it) {
+    this.questions ??= new Map();
+    let st = this.questions.get(it.request);
+    if (!st) {
+      st = { step: 0, picks: (it.input?.questions ?? []).map(() => ({ chosen: [], other: "" })) };
+      this.questions.set(it.request, st);
+    }
+    return st;
+  }
+
+  // Picks option n (0-based) of the shown question: the one answer, or one more of several.
+  questionPick(it, n, cx) {
+    const st = this.questionState(it);
+    const q = it.input?.questions?.[st.step];
+    const label = q?.options?.[n]?.label;
+    if (!label) return;
+    const p = st.picks[st.step];
+    if (q.multiSelect) p.chosen = p.chosen.includes(label) ? p.chosen.filter((l) => l !== label) : [...p.chosen, label];
+    else { p.chosen = [label]; p.other = ""; this.otherInput?.set_value?.(""); }
+    cx?.notify?.();
+  }
+
+  questionGo(it, step, cx) {
+    const st = this.questionState(it);
+    st.step = Math.max(0, Math.min(step, (it.input?.questions?.length ?? 1) - 1));
+    this.otherInput?.set_value?.(st.picks[st.step]?.other ?? "");
+    cx?.notify?.();
+  }
+
+  // Enter: on to the next question once this one is answered; on the last, send. (An earlier
+  // question can't be unanswered here: none is left without an answer, and Back keeps them.)
+  questionEnter(it, cx) {
+    const questions = it.input?.questions ?? [];
+    const st = this.questionState(it);
+    const answers = questionAnswers(questions, st.picks);
+    if (!answers[questions[st.step]?.question]) return;
+    if (st.step < questions.length - 1) return this.questionGo(it, st.step + 1, cx);
+    this.questionSend(it, answers, cx);
+  }
+
+  questionSend(it, answers, cx) {
+    this.send({ type: "control_response", response: { subtype: "success", request_id: it.request,
+      response: { behavior: "allow", updatedInput: { ...(it.input ?? {}), answers } } } });
+    this.otherInput?.set_value?.("");
+    cx?.notify?.();
+  }
+
+  // Keys on the waiting card: digits pick (questions) or answer (1 allow, 2 allow for this chat,
+  // last number decline; plan: 1 approve, 2 keep planning), Enter moves on or sends.
+  cardKey(it, e, cx) {
+    const key = String(e?.key ?? "");
+    const n = /^[1-9]$/.test(key) ? Number(key) : 0;
+    if (it.tool === "AskUserQuestion") {
+      if (n) this.questionPick(it, n - 1, cx);
+      else if (key === "enter") this.questionEnter(it, cx);
+      return;
+    }
+    if (it.tool === "ExitPlanMode") {
+      if (n === 1) this.answer(it, "allow", true);
+      if (n === 2) this.answer(it, "deny", false, KEEP_PLANNING);
+      return;
+    }
+    const always = it.suggestions?.length > 0;
+    if (n === 1) this.answer(it, "allow", false);
+    else if (n === 2 && always) this.answer(it, "allow", true);
+    else if (n === (always ? 3 : 2)) this.answer(it, "deny");
+  }
+
   async resume(cx) {
     const m = this.meta;
     if (!m) return;
@@ -576,6 +684,8 @@ export default class Chat extends View {
     // After a wheel turn: still at the end? (Read here, once the scroll has moved.)
     if (this.wheeled) { this.wheeled = false; this.stick = this.atEnd(); }
     const column = (el) => h_flex().w_full().justify_center().child(el.w_full().max_w(MAX_WIDTH));
+    this.waiting = [...items].reverse().find((x) => x.kind === "permission" && !x.answer)?.request ?? null;
+    if (!this.waiting) this.asking = null;
     const from = Math.max(0, items.length - this.shown);
     const rows = items.slice(from).map((it, i) => this.item(it, from + i, t));
     if (from > 0) rows.unshift(h_flex().id("chat-earlier").justify_center()
@@ -744,7 +854,15 @@ export default class Chat extends View {
         .when(open, (el) => el.child(div().pl(18).text_color(t.muted).text_size(13.5).child(TextView.markdown(`${id}-md`, it.text))));
     }
     if (it.kind === "tool") return this.tool(it, id, t);
-    if (it.kind === "permission") return this.permission(it, id, t);
+    if (it.kind === "permission") {
+      const card = this.permission(it, id, t);
+      if (it.answer || it.request !== this.waiting) return card;
+      // The waiting card: keys answer it while it has the keyboard (not while its own-answer field
+      // has it: typing there mustn't pick options). A press on it gives it the keyboard.
+      return card.track_focus(this.cardFocus)
+        .on_mouse_down("left", (_e, cx) => { this.cardFocus.focus(); cx.stop_propagation(); })
+        .on_key_down((e, cx) => { if (this.cardFocus.is_focused?.() !== false) this.cardKey(it, e, cx); });
+    }
     if (it.kind === "error") return div().id(id).px(14).py(10).rounded(10).bg(tint(t.ansi1, 0.12)).text_color(t.foreground).child(it.text);
     return div().id(id).text_size(13).text_color(t.dim).child(it.text);
   }
@@ -759,7 +877,55 @@ export default class Chat extends View {
       .child(TextView.markdown(`${id}-plan`, String(it.input?.plan ?? "")).selectable(true))
       .child(h_flex().gap(8)
         .child(this.button(t, `${id}-approve`, "Approve plan", true, () => this.answer(it, "allow", true)))
-        .child(this.button(t, `${id}-keep`, "Keep planning", false, () => this.answer(it, "deny", false, "The user wants to keep planning: ask what to change, then revise the plan."))));
+        .child(this.button(t, `${id}-keep`, "Keep planning", false, () => this.answer(it, "deny", false, KEEP_PLANNING))));
+  }
+
+  // AskUserQuestion: one question at a time (up to 4), options as numbered rows (one answer, or
+  // several when multiSelect), an own answer, Back / Next / Send. Sent as the tool's answers.
+  questionCard(it, id, t) {
+    const questions = it.input?.questions ?? [];
+    if (it.answer) return h_flex().id(id).gap(8).items_center().text_size(13).text_color(t.dim)
+      .child(svg(`${ICONS}/${it.answer === "allow" ? "check" : "x"}.svg`).size(13))
+      .child(it.answer === "allow" ? `Answered: ${Object.values(it.answers ?? {}).join(" · ") || "sent"}` : "Declined to answer");
+    const st = this.questionState(it);
+    const q = questions[st.step] ?? {};
+    const p = st.picks[st.step] ?? { chosen: [], other: "" };
+    if (it.request === this.waiting) this.asking = { it, st, questions };
+    const answers = questionAnswers(questions, st.picks);
+    const last = st.step >= questions.length - 1;
+    const ready = Boolean(answers[q.question]);
+    const mark = (on) => q.multiSelect
+      ? div().size(16).flex_none().mt(2).rounded(4).border_1().border_color(on ? t.accent : t.border).bg(on ? t.accent : tint(t.foreground, 0))
+          .flex().items_center().justify_center().when(on, (el) => el.child(svg(`${ICONS}/check.svg`).size(12).text_color(t.solid_foreground ?? t.background)))
+      : div().size(16).flex_none().mt(2).rounded_full().border_1().border_color(on ? t.accent : t.border)
+          .flex().items_center().justify_center().when(on, (el) => el.child(div().size(8).rounded_full().bg(t.accent)));
+    return v_flex().id(id).p(16).gap(10).rounded(12).bg(t.raised).border_1().border_color(tint(t.accent, 0.5))
+      .child(h_flex().gap(8).items_center()
+        .child(div().px(8).py(2).rounded(6).bg(tint(t.accent, 0.14)).text_size(12).text_color(t.accent).child(q.header || "Question"))
+        .when(questions.length > 1, (el) => el.child(div().text_size(12).text_color(t.dim).child(`${st.step + 1} of ${questions.length}`)))
+        .when(Boolean(q.multiSelect), (el) => el.child(div().text_size(12).text_color(t.dim).child("Choose any"))))
+      .child(div().font_bold().child(q.question ?? ""))
+      .child(v_flex().gap(2).children((q.options ?? []).map((o, n) => {
+        const on = p.chosen.includes(o.label);
+        return h_flex().id(`${id}-option-${n}`).px(10).py(8).gap(10).rounded(8).items_start().cursor_pointer()
+          .bg(on ? tint(t.accent, 0.12) : tint(t.foreground, 0)).hover((s) => s.bg(tint(t.foreground, 0.06)))
+          .on_mouse_down("left", (_e, cx) => { this.cardFocus.focus(); cx.stop_propagation(); })
+          .on_click((_e, cx) => this.questionPick(it, n, cx))
+          .child(div().w(14).flex_none().text_size(12.5).text_color(t.dim).child(String(n + 1)))
+          .child(mark(on))
+          .child(v_flex().flex_1().min_w(0).gap(2)
+            .child(div().font_bold().child(o.label ?? ""))
+            .when(Boolean(o.description), (el) => el.child(div().text_size(12.5).text_color(t.dim).child(o.description))));
+      })))
+      .when(it.request === this.waiting, (el) => el.child(div().id(`${id}-own`).px(10).py(6).rounded(8).bg(tint(t.foreground, 0.05))
+        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+        .child(Textarea.new(this.otherInput).w_full().text_size(14))))
+      .child(h_flex().gap(8).items_center()
+        .when(st.step > 0, (el) => el.child(this.button(t, `${id}-back`, "Back", false, (_e, cx) => this.questionGo(it, st.step - 1, cx))))
+        .child(this.button(t, `${id}-next`, last ? "Send" : "Next", true, (_e, cx) => this.questionEnter(it, cx)).opacity(ready ? 1 : 0.45))
+        .child(this.button(t, `${id}-decline`, "Decline", false, () => this.answer(it, "deny", false, "The user declined to answer the question.")))
+        .child(div().flex_1())
+        .child(div().text_size(12).text_color(t.dim).child(`1–${Math.min(9, q.options?.length ?? 1)} choose · Enter ${last ? "sends" : "goes on"}`)));
   }
 
   tool(it, id, t) {
@@ -785,6 +951,7 @@ export default class Chat extends View {
 
   permission(it, id, t) {
     if (it.tool === "ExitPlanMode") return this.planCard(it, id, t);
+    if (it.tool === "AskUserQuestion") return this.questionCard(it, id, t);
     const [line] = toolLine(it.tool, it.input, this.cwd);
     const mono = settings()?.font_family;
     const detail = it.tool === "Bash" ? it.input?.command : it.input?.file_path ?? JSON.stringify(it.input ?? {});
