@@ -20,6 +20,10 @@ import { theme, props, panes, spaces, terminals, run, exec, hc, home, appHome, r
   closeOverlay, openOverlay, checking, settings, notify, nextCommand, shared, setShared } from "herdr";
 
 const ICONS = "mods/workspace-chrome"; // Herdr's own icons, in every install
+// Rows drawn at once, from the end; "Show earlier messages" adds this many more (as Orca loads older
+// history on request). Drawing a long history in full made every frame slow: typing lagged and Herdr
+// cut redraws off ("This view could not be re-rendered").
+const WINDOW = 40;
 const MAX_WIDTH = 760;                  // the conversation's column, as Claude's apps keep it
 // The switch runs in this mod as an invisible overlay, so it outlives the tab it replaces. 2x2px
 // with no frame: Herdr reads a width or height up to 1 as a share of the window, so "1x1" was a
@@ -92,6 +96,23 @@ const modeOf = (id) => MODES.find((m) => m.id === id) ?? MODES[0];
 const defaultMode = () => (MODES.some((m) => m.id === shared("herdr-chat.mode")) ? shared("herdr-chat.mode") : "default");
 
 // Tool calls in a line, as Claude's apps word them.
+// The "/" menu: the commands whose name matches what follows the "/", best first: a name that
+// starts with it, then one whose part after a ":" (a plugin's skill) does, then a name that
+// contains it, then a description that does; alphabetical within each.
+function slashMatches(commands, query) {
+  const q = query.toLowerCase();
+  const rank = (c) => {
+    const n = c.name.toLowerCase();
+    if (n.startsWith(q)) return 0;
+    if (n.split(":").some((part) => part.startsWith(q))) return 1;
+    if (n.includes(q)) return 2;
+    return (c.description ?? "").toLowerCase().includes(q) ? 3 : -1;
+  };
+  return commands.map((c) => [rank(c), c]).filter(([r]) => r >= 0)
+    .sort((a, b) => a[0] - b[0] || a[1].name.localeCompare(b[1].name)).map(([, c]) => c);
+}
+const SLASH_ROWS = 8; // rows the menu shows at once; the list slides to keep the choice in view
+
 function toolLine(name, input, cwd) {
   const rel = (p) => (p && cwd && String(p).startsWith(cwd + "/") ? String(p).slice(cwd.length + 1) : p);
   const first = (s) => String(s ?? "").split("\n")[0];
@@ -119,13 +140,32 @@ export default class Chat extends View {
     this.cwd = p.cwd;
     this.dir = stateDir(p.session);
     this.chunks = [];        // view files read so far (the last one may still grow)
+    // Each record is parsed once, as it arrives; `version` counts arrivals, so the rows are rebuilt
+    // only when something new came (not on every frame: typing redraws the chat on each key).
+    this.recs = [];
+    this.parsed = [];        // per view file: how far its complete lines have been parsed
+    this.version = 0;
+    this.bridges = 0;        // bridge starts seen (the slash commands are asked for again after one)
+    this.shown = WINDOW;     // rows drawn, counted from the end ("Show earlier messages" adds more)
     this.live = {};
     this.open = new Set();   // expanded tool rows
     this.sent = 0;
     this.scroll = ScrollHandle.new();
+    // The chat opens at its end and stays there as replies arrive, unless the person scrolls up
+    // (then a button jumps back). A plain ScrollHandle has no scroll_to_bottom (only virtual
+    // lists do): the end is an empty marker after the conversation, revealed with scroll_to_item.
+    this.stick = true;
     this.input = TextareaState.new({ placeholder: "Reply to Claude…" });
     this.input.set_auto_grow(1, 10);
     this.input.on("submit", (_e, cx) => this.submit(cx));
+    // The "/" menu follows the text: open while it is a "/" and a command name being typed.
+    this.slashText = "";
+    this.slashSel = 0;
+    this.slashTop = 0;
+    this.input.on("change", (_e, cx) => {
+      const v = this.input.value();
+      if (v !== this.slashText) { this.slashText = v; this.slashSel = 0; this.slashTop = 0; cx.notify(); }
+    });
     // Shift+Tab cycles the permission mode, as in Claude Code's terminal app. The text field
     // (gpui-component's Input, key context "Input") binds Shift+Tab to outdent itself, so a key
     // handler around it never hears it, and neither does Herdr's keys.json. A binding in the same
@@ -135,17 +175,27 @@ export default class Chat extends View {
     // The chat itself takes the keyboard when clicked outside the composer (track_focus below), so
     // Shift+Tab works there too: bound in the chat's own key context ("HerdrChat").
     this.focus = cx.focus_handle();
-    if (!checking() && !globalThis.__herdrChatKeys3) {
-      globalThis.__herdrChatKeys3 = true;
+    // While the "/" menu is open the composer's context is "HerdrChatSlash" instead, where Up, Down,
+    // Tab and Esc move through the menu (the text field binds them too, so they're scoped the same
+    // way as Shift+Tab).
+    if (!checking() && !globalThis.__herdrChatKeys4) {
+      globalThis.__herdrChatKeys4 = true;
       // The field's own context name isn't documented: bound under the names it may have (2026-11-28:
       // one of them catches Shift+Tab with the cursor in the composer; "Parent > Child" is GPUI's
       // syntax, a space between them doesn't parse).
       try {
         cx.bind_keys([
           { keystroke: "shift-tab", action: "herdr-chat-cycle-mode", context: "HerdrChat" },
-          ...["Input", "TextArea", "Textarea", "Editor"].map((c) => ({ keystroke: "shift-tab", action: "herdr-chat-cycle-mode", context: `HerdrChatComposer > ${c}` })),
+          ...["Input", "TextArea", "Textarea", "Editor"].flatMap((c) => [
+            { keystroke: "shift-tab", action: "herdr-chat-cycle-mode", context: `HerdrChatComposer > ${c}` },
+            { keystroke: "shift-tab", action: "herdr-chat-cycle-mode", context: `HerdrChatSlash > ${c}` },
+            { keystroke: "up", action: "herdr-chat-slash-up", context: `HerdrChatSlash > ${c}` },
+            { keystroke: "down", action: "herdr-chat-slash-down", context: `HerdrChatSlash > ${c}` },
+            { keystroke: "tab", action: "herdr-chat-slash-fill", context: `HerdrChatSlash > ${c}` },
+            { keystroke: "escape", action: "herdr-chat-slash-close", context: `HerdrChatSlash > ${c}` },
+          ]),
         ]);
-      } catch { globalThis.__herdrChatKeys3 = false; }
+      } catch { globalThis.__herdrChatKeys4 = false; }
     }
     if (checking()) return;
     // A chat opened by a switch starts its bridge a moment later: the "not running" bar waits a
@@ -269,30 +319,69 @@ export default class Chat extends View {
     for (let n = Math.max(1, this.chunks.length); ; n++) {
       const text = await readTextFile(`${this.dir}/view-${String(n).padStart(4, "0")}.jsonl`);
       if (text === null) break;
-      this.chunks[n - 1] = text;
+      const i = n - 1;
+      if (text.length < (this.chunks[i]?.length ?? 0)) {
+        // Rewritten (a transcript import starts the view over): read everything again.
+        this.chunks = []; this.parsed = []; this.recs = []; this.bridges = 0; this.version++;
+        return this.load(cx);
+      }
+      this.chunks[i] = text;
+      // Only complete lines not parsed before: a line still being written has no "\n" yet.
+      let at = this.parsed[i] ?? 0;
+      for (let end = text.indexOf("\n", at); end >= 0; at = end + 1, end = text.indexOf("\n", at)) {
+        if (end === at) continue;
+        try {
+          const r = JSON.parse(text.slice(at, end));
+          this.recs.push(r);
+          if (r.k === "bridge" && r.event === "start") this.bridges++;
+          this.version++;
+        } catch { /* not a record */ }
+      }
+      this.parsed[i] = at;
     }
     try { this.live = JSON.parse((await readTextFile(`${this.dir}/live.json`)) || "{}"); } catch { this.live = {}; }
     try { this.meta = JSON.parse((await readTextFile(`${this.dir}/meta.json`)) || "null"); } catch { /* keep */ }
+    // The session's slash commands (the bridge asks Claude Code at start; a restart may change them).
+    const bridges = this.bridges;
+    if (!this.commands?.length || bridges !== this.commandsFor) {
+      try {
+        const list = JSON.parse((await readTextFile(`${this.dir}/commands.json`)) || "[]");
+        if (Array.isArray(list) && list.length) { this.commands = list; this.commandsFor = bridges; }
+      } catch { /* being written, or not yet there */ }
+    }
     this.loaded = true;
     const count = this.chunks.reduce((n, c) => n + c.length, 0) + JSON.stringify(this.live).length;
-    if (count !== this.seen) { this.seen = count; this.follow = true; }
+    if (count !== this.seen) { this.seen = count; if (this.stick) this.follow = true; }
     cx.notify();
   }
 
-  records() {
-    const out = [];
-    for (const chunk of this.chunks) for (const line of chunk.split("\n")) {
-      if (!line) continue;
-      try { out.push(JSON.parse(line)); } catch { /* a line being written */ }
+  // What the chat shows: the rows built from the records (again only when new ones arrived), then
+  // the messages sent but not yet echoed.
+  model() {
+    if (this.built?.version !== this.version) this.built = { version: this.version, ...this.history() };
+    const { rows, working: busy, running, init, ended, mode, userCount } = this.built;
+    let working = busy;
+    const items = rows.slice();
+    // Sent messages Claude Code hasn't echoed yet: shown at the end, and the chat counts as working.
+    // Claude Code echoes them in order, so each new echo retires the oldest pending one.
+    this.userCount = userCount;
+    if (this.pending?.length) {
+      const arrived = Math.max(0, this.userCount - (this.echoBase ?? this.userCount));
+      if (arrived) { this.pending.splice(0, arrived); this.echoBase += arrived; }
+      if (!this.pending.length) this.echoBase = null;
     }
-    return out;
+    for (const text of this.pending ?? []) { items.push({ kind: "user", text }); working = true; }
+    this.mode = this.pendingMode ?? mode ?? "default";
+    if (this.pendingMode && this.pendingMode === mode) this.pendingMode = null;
+    this.initCommands = this.built.initCommands;
+    return { items, working, running, init, ended };
   }
 
-  // Turns the records into what the chat shows, in order.
-  model() {
+  // Turns the records into rows, in order.
+  history() {
     const items = [], results = new Map(), answers = new Map();
-    let working = false, running = false, init = null, ended = null, mode = null;
-    const recs = this.records();
+    let working = false, running = false, init = null, ended = null, mode = null, userCount = 0;
+    const recs = this.recs;
     for (const r of recs) {
       if (r.k === "tool_result") results.set(r.id, r);
       if (r.k === "answer") answers.set(r.request, r.behavior);
@@ -305,7 +394,7 @@ export default class Chat extends View {
       if (r.k === "bridge" && r.event === "error") items.push({ kind: "error", text: r.message });
       if (r.k === "init") { init = r; mode = r.mode ?? mode; }
       if (r.k === "mode") mode = r.mode;
-      if (r.k === "user") { items.push({ kind: "user", text: r.text }); working = true; }
+      if (r.k === "user") { items.push({ kind: "user", text: r.text }); working = true; userCount++; }
       if (r.k === "assistant") for (const b of r.blocks ?? []) {
         if (b.type === "text" && b.text.trim()) items.push({ kind: "text", text: b.text, id: `${r.id}-${items.length}` });
         if (b.type === "thinking" && b.text.trim()) items.push({ kind: "thinking", text: b.text, id: `${r.id}-${items.length}` });
@@ -318,18 +407,8 @@ export default class Chat extends View {
         if (r.reason === "aborted_streaming") items.push({ kind: "note", text: "Stopped" });
       }
     }
-    // Sent messages Claude Code hasn't echoed yet: shown at the end, and the chat counts as working.
-    // Claude Code echoes them in order, so each new echo retires the oldest pending one.
-    this.userCount = recs.filter((r) => r.k === "user").length;
-    if (this.pending?.length) {
-      const arrived = Math.max(0, this.userCount - (this.echoBase ?? this.userCount));
-      if (arrived) { this.pending.splice(0, arrived); this.echoBase += arrived; }
-      if (!this.pending.length) this.echoBase = null;
-    }
-    for (const text of this.pending ?? []) { items.push({ kind: "user", text }); working = true; }
-    this.mode = this.pendingMode ?? mode ?? "default";
-    if (this.pendingMode && this.pendingMode === mode) this.pendingMode = null;
-    return { items, working, running, init, ended };
+    const initCommands = (init?.commands ?? []).filter((n) => typeof n === "string").map((name) => ({ name, description: "", hint: "" }));
+    return { rows: items, working, running, init, ended, mode, userCount, initCommands };
   }
 
   // ---- sending ------------------------------------------------------------------------------
@@ -339,11 +418,63 @@ export default class Chat extends View {
     await writeTextFile(`${this.dir}/inbox/${name}`, JSON.stringify(obj) + "\n", null);
   }
 
+  // The "/" menu's commands for the composer's text, or null when it is closed.
+  slashList() {
+    const v = this.slashText;
+    // Names only from the session's start (system/init) until the bridge has asked for descriptions
+    // (a bridge started by an older version of this mod never does).
+    const commands = this.commands?.length ? this.commands : (this.initCommands ?? []);
+    if (!commands.length || !/^\/\S*$/.test(v) || v === this.slashClosed) return null;
+    const list = slashMatches(commands, v.slice(1));
+    return list.length ? list : null;
+  }
+
+  slashMove(step, cx) {
+    const list = this.slashList();
+    if (!list) return;
+    this.slashSel = (this.slashSel + step + list.length) % list.length;
+    cx.notify();
+  }
+
+  // Puts "/name " in the composer, to add arguments before sending.
+  slashFill(command, cx) {
+    const v = `/${command.name} `;
+    this.input.set_value(v);
+    this.input.set_selected_range({ start: v.length, end: v.length });
+    this.input.focus();
+    cx.notify();
+  }
+
+  // Files dropped on the chat go into the message as @ references, which Claude Code reads itself,
+  // text and images alike (checked 2026-11-29, also quoted absolute paths with spaces); relative to
+  // the chat's folder when inside it, as Orca writes them.
+  dropFiles(paths, cx) {
+    const root = (this.cwd ?? "").replace(/\/+$/, "");
+    const refs = (paths ?? []).filter((p) => typeof p === "string" && p).map((p) => {
+      const rel = root && p.startsWith(root + "/") ? p.slice(root.length + 1) : p;
+      return /[\s"'\\]/.test(rel) ? `@"${rel.replace(/"/g, '\\"')}"` : `@${rel}`;
+    });
+    if (!refs.length) return;
+    const v = this.input.value();
+    const { start, end } = this.input.selected_range();
+    const before = v.slice(0, start), after = v.slice(end);
+    const ins = (before && !/\s$/.test(before) ? " " : "") + refs.join(" ") + (/^\s/.test(after) ? "" : " ");
+    const at = before.length + ins.length;
+    this.input.set_value(before + ins + after);
+    this.input.set_selected_range({ start: at, end: at });
+    this.input.focus();
+    cx.notify();
+  }
+
+  slashClose(cx) { this.slashClosed = this.slashText; cx.notify(); }
+
   submit(cx) {
-    const text = this.input.value().trim();
+    // Enter with the "/" menu open sends the chosen command, as Claude Code's terminal app does.
+    const chosen = this.slashList()?.[this.slashSel];
+    const text = chosen ? `/${chosen.name}` : this.input.value().trim();
     if (!text) return;
     this.input.set_value("");
-    this.follow = true;
+    this.stick = this.follow = true;
     // Shown at once, as Claude's apps do, until Claude Code echoes it back (then it's in the records).
     (this.pending ??= []).push(text);
     this.echoBase ??= this.userCount ?? 0; // user messages echoed before the first pending one
@@ -389,9 +520,16 @@ export default class Chat extends View {
     if (!this.loaded) return div().size_full().bg(t.background);
     const { items, working, running, ended } = this.model();
     const live = (this.live?.blocks ?? []).filter((b) => (b.text ?? "").trim() || b.type === "tool_use");
-    if (this.follow) { this.follow = false; this.scroll.scroll_to_bottom(); }
+    if (this.follow) { this.follow = false; this.toEnd(); }
+    // After a wheel turn: still at the end? (Read here, once the scroll has moved.)
+    if (this.wheeled) { this.wheeled = false; this.stick = this.atEnd(); }
     const column = (el) => h_flex().w_full().justify_center().child(el.w_full().max_w(MAX_WIDTH));
-    const rows = items.map((it, i) => this.item(it, i, t));
+    const from = Math.max(0, items.length - this.shown);
+    const rows = items.slice(from).map((it, i) => this.item(it, from + i, t));
+    if (from > 0) rows.unshift(h_flex().id("chat-earlier").justify_center()
+      .child(this.button(t, "chat-earlier-button", `Show earlier messages (${from})`, false, (_e, cx) => {
+        this.shown += WINDOW; this.stick = false; cx.notify();
+      })));
     for (const [i, b] of live.entries()) rows.push(this.item(
       b.type === "tool_use" ? { kind: "tool", id: b.id ?? `live-${i}`, name: b.name, input: {}, live: true }
         : { kind: b.type === "thinking" ? "thinking" : "text", text: b.text, id: `live-${i}`, live: true }, items.length + i, t));
@@ -404,17 +542,39 @@ export default class Chat extends View {
       .track_focus(this.focus).key_context("HerdrChat")
       .on_mouse_down("left", () => this.focus.focus())
       .on_action("herdr-chat-cycle-mode", (_e, cx) => this.cycleMode(cx))
-      .child(div().id("chat-scroll").flex_1().min_h(0).overflow_y_scroll().track_scroll(this.scroll)
-        .child(empty
-          ? v_flex().size_full().min_h(300).items_center().justify_center().gap(8)
-              .child(div().text_size(22).font_bold().child("What can I help with?"))
-              .child(div().text_color(t.dim).child(this.cwd ?? ""))
-          : column(v_flex().px(24).pt(24).pb(32).gap(14).children(rows))))
+      .on_drop((e, cx) => this.dropFiles(e.paths, cx))
+      .child(div().relative().flex_1().min_h(0)
+        .child(div().id("chat-scroll").size_full().overflow_y_scroll().track_scroll(this.scroll)
+          .on_scroll_wheel((_e, cx) => { this.wheeled = true; cx.notify(); })
+          .child(empty
+            ? v_flex().size_full().min_h(300).items_center().justify_center().gap(8)
+                .child(div().text_size(22).font_bold().child("What can I help with?"))
+                .child(div().text_color(t.dim).child(this.cwd ?? ""))
+            // Long histories lay out over a few frames (Markdown measures itself): while following,
+            // every new size asks for the end again.
+            : column(v_flex().id("chat-rows").px(24).pt(24).pb(32).gap(14).children(rows)
+                .on_size_change((_size, cx) => { if (this.stick) { this.toEnd(); cx.notify(); } })))
+          .when(!empty, (el) => el.child(div().id("chat-end").h(1))))
+        .when(!empty && !this.stick, (el) => el.child(h_flex().absolute().left(0).right(0).bottom(12).justify_center()
+          .child(div().id("chat-to-end").size(34).flex().items_center().justify_center().rounded_full().cursor_pointer()
+            .bg(t.raised).border_1().border_color(t.border).shadow_lg().text_color(t.foreground)
+            .hover((s) => s.bg(t.popover)).tooltip("Jump to the latest message")
+            .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+            .on_click((_e, cx) => { this.stick = true; this.toEnd(); cx.notify(); })
+            .child(svg(`${ICONS}/chevron-down.svg`).size(16))))))
       .when(Boolean(ended) && !running && Date.now() - (this.openedAt ?? 0) > 4000, (el) => el.child(column(h_flex().mx(24).mb(8).px(14).py(10).gap(10).items_center().rounded(10)
         .bg(t.raised).border_1().border_color(t.border)
         .child(div().flex_1().text_color(t.muted).child("Claude Code isn't running for this chat."))
         .child(this.button(t, "chat-resume", "Resume", false, (_e, cx) => this.resume(cx))))))
       .child(column(this.composer(t, working)));
+  }
+
+  // The end marker is the scroll area's second child (the conversation is the first).
+  toEnd() { this.scroll.scroll_to_item(1); }
+
+  atEnd() {
+    const o = this.scroll.offset(), v = this.scroll.viewport_size(), c = this.scroll.content_size();
+    return o.y + v.height >= c.height - 24; // within a line of the end counts as there
   }
 
   button(t, id, label, primary, onClick) {
@@ -447,8 +607,13 @@ export default class Chat extends View {
         .on_click((_e, cx) => { this.menuOpen = !this.menuOpen; cx.notify(); })
         .child(current.label).child(svg(`${ICONS}/chevron-down.svg`).size(12)))
       .content(menu);
-    return v_flex().id("chat-composer").mx(24).mb(16).p(10).gap(6).rounded(18).bg(t.raised).border_1().border_color(t.border)
-      .key_context("HerdrChatComposer")
+    const slash = this.slashList();
+    const card = v_flex().id("chat-composer").p(10).gap(6).rounded(18).bg(t.raised).border_1().border_color(t.border)
+      .key_context(slash ? "HerdrChatSlash" : "HerdrChatComposer")
+      .on_action("herdr-chat-slash-up", (_e, cx) => this.slashMove(-1, cx))
+      .on_action("herdr-chat-slash-down", (_e, cx) => this.slashMove(1, cx))
+      .on_action("herdr-chat-slash-fill", (_e, cx) => { const c = this.slashList()?.[this.slashSel]; if (c) this.slashFill(c, cx); })
+      .on_action("herdr-chat-slash-close", (_e, cx) => this.slashClose(cx))
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .child(Textarea.new(this.input).w_full().text_size(15))
       .child(h_flex().items_center().gap(8)
@@ -463,6 +628,33 @@ export default class Chat extends View {
         .child(working
           ? roundButton("chat-stop", div().size(10).rounded(2).bg(t.foreground), "Stop", () => this.stop(), false)
           : roundButton("chat-send", svg(`${ICONS}/chevron-right.svg`).size(16), "Send", (_e, cx) => this.submit(cx), true)));
+    return div().relative().mx(24).mb(16)
+      .when(Boolean(slash), (el) => el.child(this.slashMenu(t, slash)))
+      .child(card);
+  }
+
+  // Floats above the composer: the matching commands, a window of SLASH_ROWS around the choice.
+  slashMenu(t, list) {
+    this.slashSel = Math.min(this.slashSel, list.length - 1);
+    if (this.slashSel < this.slashTop) this.slashTop = this.slashSel;
+    if (this.slashSel >= this.slashTop + SLASH_ROWS) this.slashTop = this.slashSel - SLASH_ROWS + 1;
+    this.slashTop = Math.max(0, Math.min(this.slashTop, list.length - SLASH_ROWS));
+    const shown = list.slice(this.slashTop, this.slashTop + SLASH_ROWS);
+    return v_flex().id("chat-slash").absolute().bottom_full().left(0).right(0).mb(6).p(6).rounded(12)
+      .bg(t.popover).border_1().border_color(t.border).shadow_lg().text_size(14)
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .children(shown.map((c, i) => {
+        const at = this.slashTop + i;
+        return h_flex().id(`chat-slash-${at}`).px(10).py(6).gap(10).rounded(8).items_center().cursor_pointer()
+          .when(at === this.slashSel, (el) => el.bg(tint(t.accent, 0.14)))
+          .hover((s) => s.bg(tint(t.foreground, 0.08)))
+          .on_click((_e, cx) => this.slashFill(c, cx))
+          .child(div().flex_none().font_bold().child(`/${c.name}`))
+          .when(Boolean(c.hint), (el) => el.child(div().flex_none().text_color(t.dim).child(c.hint)))
+          .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(t.dim).child(c.description ?? ""));
+      }))
+      .child(div().px(10).pt(4).pb(2).text_size(12).text_color(t.dim)
+        .child(`${list.length} command${list.length === 1 ? "" : "s"} · ↑↓ choose · Tab fills in · Enter sends · Esc closes`));
   }
 
   item(it, i, t) {

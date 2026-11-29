@@ -16,6 +16,8 @@ ran in the terminal app is opened as a chat).
 - In: sends each JSON file the mod drops into <state>/inbox/ to claude's stdin, oldest first.
 - Reports the chat's status as OSC 7501 (what herdr-core records for `hc get`) and in
   <state>/status.json, which layouts read for their agent lists and tab dots.
+- Asks Claude Code for its slash commands at start (an "initialize" control request) and writes
+  them to <state>/commands.json for the mod's "/" menu.
 - Prints a short status line on its own screen (what the tab's terminal shows).
 
 Standard library only. Ends when claude ends, or on SIGTERM/SIGHUP (it ends claude first).
@@ -24,6 +26,11 @@ import argparse, json, os, re, signal, subprocess, sys, threading, time
 
 APP = "herdr-chat"
 STATUS = {"path": None, "state": "idle", "kind": None, "title": "Chat"}
+# The request id of the "initialize" control request the bridge sends at start: its answer lists
+# the session's slash commands (skills included) with descriptions, for the chat's "/" menu.
+COMMANDS_REQUEST = "herdr-chat-commands"
+COMMAND_NAME = re.compile(r"<command-name>(.*?)</command-name>", re.S)
+COMMAND_ARGS = re.compile(r"<command-args>(.*?)</command-args>", re.S)
 
 
 def write_status(**changes):
@@ -113,6 +120,36 @@ def tool_text(content):
     return text if len(text) <= TOOL_TEXT else text[:TOOL_TEXT] + f"\n… ({len(text) - TOOL_TEXT} more characters)"
 
 
+def command_text(text):
+    """The slash command as typed ("/name args") from Claude Code's wrapper around it, or None.
+    Claude Code echoes and saves a typed command as <command-message>, <command-name> and
+    <command-args> tags (in either order: the terminal app puts the name first)."""
+    if not isinstance(text, str) or not text.lstrip().startswith("<command-"):
+        return None
+    m = COMMAND_NAME.search(text)
+    if not m or not m.group(1).strip():
+        return None
+    name = m.group(1).strip()
+    name = name if name.startswith("/") else "/" + name
+    a = COMMAND_ARGS.search(text)
+    args = a.group(1).strip() if a else ""
+    return f"{name} {args}" if args else name
+
+
+def save_commands(ev, state):
+    """Writes <state>/commands.json from the answer to our initialize request (True), else False."""
+    r = ev.get("response") or {}
+    if ev.get("type") != "control_response" or r.get("request_id") != COMMANDS_REQUEST or r.get("subtype") != "success":
+        return False
+    cmds = [{"name": c["name"], "description": c.get("description") or "", "hint": c.get("argumentHint") or ""}
+            for c in (r.get("response") or {}).get("commands") or [] if isinstance(c, dict) and c.get("name")]
+    tmp = os.path.join(state, "commands.json.tmp")
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(cmds, f, ensure_ascii=False)
+    os.replace(tmp, os.path.join(state, "commands.json"))  # whole, never half-written for the mod
+    return True
+
+
 def compact(ev, view):
     """Adds what the chat shows from one claude event to the view."""
     t = ev.get("type")
@@ -125,7 +162,8 @@ def compact(ev, view):
         if ev["permissionMode"] != view.mode:
             view.mode = ev["permissionMode"]
             view.add({"k": "mode", "mode": ev["permissionMode"]})
-    elif t == "control_response" and ev.get("response", {}).get("subtype") == "error":
+    elif t == "control_response" and ev.get("response", {}).get("subtype") == "error" \
+            and ev["response"].get("request_id") != COMMANDS_REQUEST:  # no "/" menu is no error card
         view.add({"k": "bridge", "event": "error", "message": ev["response"].get("error") or "Claude Code refused a request"})
     elif t == "stream_event":
         view.stream(ev)
@@ -145,14 +183,14 @@ def compact(ev, view):
     elif t == "user":
         content = ev.get("message", {}).get("content")
         if isinstance(content, str):
-            view.add({"k": "user", "text": content})
+            view.add({"k": "user", "text": command_text(content) or content})
             return
         for c in content or []:
             if c.get("type") == "tool_result":
                 view.add({"k": "tool_result", "id": c.get("tool_use_id"), "text": tool_text(c.get("content")),
                           "error": bool(c.get("is_error")), "parent": ev.get("parent_tool_use_id")})
             elif c.get("type") == "text" and not ev.get("isSynthetic"):
-                view.add({"k": "user", "text": c.get("text", "")})
+                view.add({"k": "user", "text": command_text(c.get("text")) or c.get("text", "")})
     elif t == "control_request" and ev.get("request", {}).get("subtype") == "can_use_tool":
         r = ev["request"]
         view.add({"k": "permission", "request": ev.get("request_id"), "tool": r.get("tool_name"),
@@ -207,7 +245,8 @@ def view_records(state):
 
 def import_transcript(session, cwd, state, view):
     """Rebuilds the view from ~/.claude/projects/<cwd as a key>/<session>.jsonl. Returns how many
-    messages it took; the transcript's own bookkeeping (meta, sub-agents, command wrappers) is skipped."""
+    messages it took. Slash commands show as typed; the transcript's own bookkeeping (meta,
+    sub-agents, command output, caveats) is skipped."""
     for name in os.listdir(state):
         if name.startswith("view-") and name.endswith(".jsonl"):
             os.unlink(os.path.join(state, name))
@@ -228,7 +267,8 @@ def import_transcript(session, cwd, state, view):
             if e.get("type") not in ("user", "assistant") or e.get("isMeta") or e.get("isSidechain"):
                 continue
             content = e.get("message", {}).get("content")
-            if e["type"] == "user" and isinstance(content, str) and content.lstrip().startswith(("<command-", "<local-command", "Caveat:")):
+            if e["type"] == "user" and isinstance(content, str) and not command_text(content) \
+                    and content.lstrip().startswith(("<command-", "<local-command", "Caveat:")):
                 continue
             compact(e, view)
             taken += 1
@@ -321,7 +361,10 @@ def main():
                 report("blocked", "permission", f"Allow {req.get('display_name') or req.get('tool_name')}?")
                 say(f"herdr-chat · waiting for permission: {req.get('tool_name')}")
             elif t == "control_response":
-                pass
+                try:
+                    save_commands(ev, a.state)
+                except OSError as e:
+                    note({"event": "error", "message": f"commands: {e}"})
             elif t == "result":
                 report("done")
                 say("herdr-chat · ready")
@@ -332,6 +375,8 @@ def main():
 
     threading.Thread(target=read_out, daemon=True).start()
     threading.Thread(target=read_err, daemon=True).start()
+    # The slash commands with descriptions (system/init has names only), for the chat's "/" menu.
+    to_claude(json.dumps({"type": "control_request", "request_id": COMMANDS_REQUEST, "request": {"subtype": "initialize"}}))
 
     stopping = {"now": False}
 

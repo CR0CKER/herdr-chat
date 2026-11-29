@@ -1,0 +1,118 @@
+"""Tests for bridge.py (standard library only: python3 -m unittest discover tests)."""
+import importlib.util
+import json
+import os
+import tempfile
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+spec = importlib.util.spec_from_file_location("bridge", os.path.join(HERE, "..", "mods", "herdr-chat", "bridge.py"))
+bridge = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(bridge)
+
+# Claude Code's echo of a typed slash command, as seen 2026-11-29 (2.1.332): headless, the tags come
+# in this order; the terminal app's transcripts put <command-name> first and indent the rest.
+HEADLESS = "<command-message>hello-marker</command-message>\n<command-name>/hello-marker</command-name>"
+HEADLESS_ARGS = HEADLESS + "\n<command-args>some args here</command-args>"
+TERMINAL = ("<command-name>/clear</command-name>\n            <command-message>clear</command-message>\n"
+            "            <command-args></command-args>")
+
+
+def records(state):
+    """The view's records without their "at" time stamps (View.add adds one to each)."""
+    return [{k: v for k, v in r.items() if k != "at"} for r in bridge.view_records(state)]
+
+
+class CommandText(unittest.TestCase):
+    def test_turns_the_headless_wrapper_into_the_typed_command(self):
+        self.assertEqual(bridge.command_text(HEADLESS), "/hello-marker")
+
+    def test_keeps_the_arguments_after_the_name(self):
+        self.assertEqual(bridge.command_text(HEADLESS_ARGS), "/hello-marker some args here")
+
+    def test_reads_the_terminal_apps_order_and_drops_empty_arguments(self):
+        self.assertEqual(bridge.command_text(TERMINAL), "/clear")
+
+    def test_leaves_ordinary_text_alone(self):
+        self.assertIsNone(bridge.command_text("please explain <command-name> tags"))
+        self.assertIsNone(bridge.command_text("/hello-marker typed but not wrapped"))
+
+    def test_a_wrapper_without_a_name_is_not_a_command(self):
+        self.assertIsNone(bridge.command_text("<command-message>x</command-message>"))
+
+
+class Compact(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.view = bridge.View(self.dir.name)
+
+    def tearDown(self):
+        self.dir.cleanup()
+
+    def test_an_echoed_slash_command_shows_as_typed(self):
+        bridge.compact({"type": "user", "message": {"role": "user", "content": HEADLESS_ARGS}}, self.view)
+        self.assertEqual(records(self.dir.name), [{"k": "user", "text": "/hello-marker some args here"}])
+
+    def test_the_commands_answer_is_not_an_error_card(self):
+        ev = {"type": "control_response", "response": {"subtype": "error", "request_id": bridge.COMMANDS_REQUEST,
+                                                       "error": "unknown subtype"}}
+        bridge.compact(ev, self.view)
+        self.assertEqual(records(self.dir.name), [])
+
+    def test_other_refusals_still_show(self):
+        ev = {"type": "control_response", "response": {"subtype": "error", "request_id": "mode-1", "error": "no"}}
+        bridge.compact(ev, self.view)
+        self.assertEqual(records(self.dir.name), [{"k": "bridge", "event": "error", "message": "no"}])
+
+
+class SaveCommands(unittest.TestCase):
+    def test_writes_name_description_and_hint_for_each_command(self):
+        with tempfile.TemporaryDirectory() as d:
+            ev = {"type": "control_response", "response": {"subtype": "success", "request_id": bridge.COMMANDS_REQUEST,
+                  "response": {"commands": [
+                      {"name": "hello-marker", "description": "Test skill. (project)", "argumentHint": ""},
+                      {"name": "compact", "description": "Free up context", "argumentHint": "<instructions>",
+                       "builtin": True, "aliases": []},
+                      {"description": "no name: skipped"}]}}}
+            self.assertTrue(bridge.save_commands(ev, d))
+            with open(os.path.join(d, "commands.json"), encoding="utf-8") as f:
+                saved = json.load(f)
+            self.assertEqual(saved, [
+                {"name": "hello-marker", "description": "Test skill. (project)", "hint": ""},
+                {"name": "compact", "description": "Free up context", "hint": "<instructions>"}])
+
+    def test_ignores_other_answers(self):
+        with tempfile.TemporaryDirectory() as d:
+            ev = {"type": "control_response", "response": {"subtype": "success", "request_id": "mode-1", "response": {}}}
+            self.assertFalse(bridge.save_commands(ev, d))
+            self.assertFalse(os.path.exists(os.path.join(d, "commands.json")))
+
+
+class ImportTranscript(unittest.TestCase):
+    def test_keeps_slash_commands_and_skips_their_output(self):
+        with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as state:
+            cwd = "/work/demo"
+            key = "-work-demo"
+            os.makedirs(os.path.join(home, ".claude", "projects", key))
+            lines = [
+                {"type": "user", "message": {"role": "user", "content": TERMINAL}},
+                {"type": "user", "message": {"role": "user", "content": "<local-command-stdout>cleared</local-command-stdout>"}},
+                {"type": "user", "message": {"role": "user", "content": "Caveat: the messages below were generated…"}},
+                {"type": "user", "isMeta": True, "message": {"role": "user", "content": "the skill's body"}},
+                {"type": "user", "message": {"role": "user", "content": "hello"}},
+            ]
+            with open(os.path.join(home, ".claude", "projects", key, "s1.jsonl"), "w", encoding="utf-8") as f:
+                f.writelines(json.dumps(x) + "\n" for x in lines)
+            old = os.environ.get("HOME")
+            os.environ["HOME"] = home
+            try:
+                view = bridge.View(state)
+                taken = bridge.import_transcript("s1", cwd, state, view)
+            finally:
+                os.environ["HOME"] = old
+            self.assertEqual([r["text"] for r in records(state)], ["/clear", "hello"])
+            self.assertEqual(taken, 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -17,6 +17,13 @@ One JSON object per line in both directions.
 **In (stdin)**
 - A user message: `{"type":"user","message":{"role":"user","content":"…"},"parent_tool_use_id":null}`
   (content may also be a list of content blocks, e.g. text and images).
+- Ask for the session's commands (the Agent SDK's first request; sent by the bridge at start):
+  `{"type":"control_request","request_id":"<id>","request":{"subtype":"initialize"}}`. The
+  answer (`control_response`, our `request_id`) has `commands`: `{name, description,
+  argumentHint, builtin?, aliases?}` for every slash command, skills included (86 on 2026-11-29;
+  `system/init`'s `slash_commands` has the names only), plus models, agents, account.
+- A slash command is sent as an ordinary user message (`"content":"/name args"`): Claude Code
+  expands it (a skill loads) as in the terminal app.
 - Interrupt the running turn:
   `{"type":"control_request","request_id":"<id>","request":{"subtype":"interrupt"}}`
 - Answer a permission request (echo its `request_id`):
@@ -34,6 +41,9 @@ turn, a resumed session):
   `input_json_delta` | `signature_delta`), `content_block_stop`, `message_delta`, `message_stop`.
 - `assistant`: the finished message (`message.content`: `text`, `thinking`, `tool_use` blocks).
 - `user`: the replayed user message (string content), and `tool_result` blocks after tools ran.
+  A slash command comes back wrapped: `<command-message>name</command-message>\n<command-name>/name</command-name>`
+  plus `\n<command-args>…</command-args>` when it had arguments (the terminal app's transcripts put
+  `<command-name>` first). The bridge shows it as typed (`/name args`).
 - `control_request` / `can_use_tool`: `request_id`, `request.tool_name`, `input`, `description`,
   `display_name`, `tool_use_id`, `permission_suggestions`. The CLI waits for the answer.
 - `control_response`: acknowledgements of our requests (`subtype: success`, our `request_id`).
@@ -64,6 +74,29 @@ herdr-core notes a blocked terminal to the terminal that started it (`<hc>t1g is
 - **Mod → bridge**: one JSON line per file in `<state>/inbox/`, written with `writeTextFile` (it
   replaces an existing file only given its current text). Typing into a terminal (`hc send`)
   would hit the terminal's ~4 KB line limit.
+- **Scrolling to the end**: a plain `ScrollHandle` has no `scroll_to_bottom` (only
+  `VirtualListScrollHandle` does; calling it on the plain one did nothing visible, and Herdr listed
+  no error). The chat puts an empty marker after the conversation and asks for it with
+  `scroll_to_item(1)`, again on every `on_size_change` of the conversation while it follows (long
+  histories lay out over several frames). A wheel turn away from the end stops following; a button
+  jumps back.
+- **Drawing cost**: Herdr redraws a mod on every change, typing included, and cuts off a redraw
+  that takes too long (a yellow bar: "This view could not be re-rendered; showing the last version
+  that worked · interrupted"). The chat parses each view record once, as it arrives, rebuilds its
+  rows only when records arrived, and draws the last 40 rows ("Show earlier messages" adds 40),
+  like Orca's older-history row. Herdr's measured `list()` would draw only what's on screen, but it
+  keeps its own scroll position (no jump to the end) and allows no click handlers in rows.
+  (1.7 MB, 1,944 records: re-parsing took 6.5 ms per frame in Node before; 0.002 ms after.)
+- **Dropped files**: `on_drop` on the chat gives absolute paths; they go into the composer at the
+  cursor as `@path`, or `@"path"` when it has spaces or quotes, relative to the chat's folder inside
+  it. Headless Claude Code expands these like the terminal app: it read a text file and saw an
+  image (a colour swatch) without a tool call, also for quoted absolute paths outside the folder
+  (2026-11-29). Orca sends images as base64 `image` blocks instead; not needed here.
+- **Slash commands**: the bridge writes the `initialize` answer to `<state>/commands.json`
+  (`[{name, description, hint}]`, replaced whole) for the composer's "/" menu; the menu falls
+  back to `system/init`'s names when it's missing (a bridge started by an older version). Up,
+  Down, Tab and Esc reach the menu the way Shift+Tab does: the composer's key context is
+  `HerdrChatSlash` while it is open, with bindings `HerdrChatSlash > <Input context>`.
 - **Bridge → mod**: `<state>/view-NNNN.jsonl` (compact records, 256 KB chunks: `readTextFile`
   reads at most 1 MiB) and `<state>/live.json` (the reply being streamed), followed with
   `watchFolder`; `<state>/events.jsonl` is the raw log for debugging.
@@ -88,4 +121,5 @@ herdr-core notes a blocked terminal to the terminal that started it (`<hc>t1g is
   with `--dangerously-skip-permissions`.
 - **Transcript import** (a terminal session opened as a chat): Claude Code keeps sessions in
   `~/.claude/projects/<cwd, non-alphanumerics as "-">/<session>.jsonl`; its user and assistant
-  entries have the stream's shapes. Skipped: `isMeta`, `isSidechain`, command wrappers.
+  entries have the stream's shapes. Skipped: `isMeta` (a skill's expanded text, say), `isSidechain`, command output
+  (`<local-command-…>`) and caveats; slash commands are kept, as typed.

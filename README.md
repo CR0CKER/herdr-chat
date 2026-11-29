@@ -18,6 +18,15 @@ status and name to `status.json` there; layouts can show chats from it (Adwaita 
 them in the Agents list and the rail and puts a status dot on the tab). Details:
 [docs/protocol.md](docs/protocol.md).
 
+**Slash commands and skills**: type `/` in the composer for the session's commands with their
+descriptions, skills included; ↑↓ choose, Tab fills one in (to add arguments), Enter sends it,
+Esc closes the menu.
+
+**Files**: drop files on the chat to add them to your message as `@` references (relative to the
+chat's folder when inside it); Claude Code reads them itself, text files and images alike.
+
+**Long chats** draw their last 40 rows; "Show earlier messages" at the top adds more.
+
 **Permission modes**: the composer's mode button (or Shift+Tab) switches between Ask first,
 Accept edits, Auto and Plan, as Claude Code's terminal app does; new chats start in the mode chosen
 last. In Plan mode, Claude's plan arrives as a card to approve or send back. Bypassing all
@@ -51,6 +60,13 @@ or bind it in `keys.json`, e.g. `"ctrl-shift-j": "mod.open:herdr-chat"`. Inside 
 `herdr-chat.terminal` continues it in the terminal app. Layouts can offer more: Adwaita for Herdr
 adds "Chat with Claude" to the tab bar's + menu, Claude's icon on chat tabs, and a chat/terminal
 toggle for Claude Code tabs (`adwaita-tabs.chat`).
+
+## Tests
+
+```sh
+python3 -m unittest discover tests   # the bridge; standard library only
+node --test tests/view.test.mjs      # the chat view's logic (Herdr's modules stubbed)
+```
 
 ## Limits
 
