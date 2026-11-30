@@ -86,6 +86,16 @@ async function bridgeAlive(address) {
 // Claude Code keeps a folder's sessions in ~/.claude/projects/<the path, non-alphanumerics as "-">.
 const projectDir = (cwd) => `${home()}/.claude/projects/${cwd.replace(/[^A-Za-z0-9]/g, "-")}`;
 
+// The session a Claude Code tab switched to a chat continues: the tab's chat record if it was a
+// chat before (`known`), else the folder's most recent session. Claude Code saves a session only
+// once something is sent, so a new tab in a folder without any gets a fresh session: an empty chat.
+async function sessionFor(cwd, known) {
+  if (known) return { session: known, resume: true };
+  const r = await exec("sh", ["-c", 'ls -t "$1"/*.jsonl 2>/dev/null | head -1', "sh", projectDir(cwd)]);
+  const latest = r.stdout.trim().split("/").pop().replace(/\.jsonl$/, "");
+  return latest ? { session: latest, resume: true } : { session: uuid(), resume: false };
+}
+
 // Claude Code's permission modes the chat offers (in Shift+Tab order, as the terminal app cycles).
 // bypassPermissions is left out: Claude Code refuses it unless the session was started with
 // --dangerously-skip-permissions.
@@ -306,7 +316,7 @@ function toolLine(name, input, cwd) {
   }
 }
 
-export { splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine };
+export { splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine, sessionFor };
 export default class Chat extends View {
   init(_props, cx) {
     const p = props() ?? {};
@@ -493,23 +503,18 @@ export default class Chat extends View {
         const fresh = await this.replaceTab(cx, tab, { folder: meta.cwd, argv: ["claude", "--resume", meta.session] }, null);
         await saveMeta(meta.session, { ...meta, ...fresh, mode: "terminal", bridge: null });
       } else {
-        // Terminal → chat: only between turns. The session: this tab's chat record if it was a
-        // chat before, else the folder's most recent Claude Code session.
+        // Terminal → chat: only between turns. The session: see sessionFor (a fresh one, and an
+        // empty chat, in a folder where Claude Code hasn't saved any yet).
         const cli = inTab.find((x) => x.terminal && (x.app === "claude-code" || x.program?.key === "claude"));
         if (!cli) throw new Error("This tab isn't running Claude Code");
         if (cli.status === "working" || cli.status === "blocked") throw new Error("Claude is busy: switch when it's done");
         const cwd = cli.cwd || meta?.cwd;
-        let session = meta?.session;
-        if (!session) {
-          const r = await exec("sh", ["-c", 'ls -t "$1"/*.jsonl 2>/dev/null | head -1', "sh", projectDir(cwd)]);
-          session = r.stdout.trim().split("/").pop().replace(/\.jsonl$/, "") || null;
-        }
-        if (!session) throw new Error("No Claude Code session found for this folder");
+        const { session, resume } = await sessionFor(cwd, meta?.session);
         await exec("mkdir", ["-p", `${stateDir(session)}/inbox`]);
         const fresh = await this.replaceTab(cx, tab, { mod: "herdr-chat", props: { session, cwd } }, "Chat");
         // Closing the old tab ended the terminal app; then the session is free to resume headless.
         await until(cx, () => !alive(cli.terminal), 5000);
-        const bridge = await startBridge(cx, { session, cwd, ...fresh, resume: true, importing: true, mode: defaultMode(), model: lastModel(), effort: lastEffort() });
+        const bridge = await startBridge(cx, { session, cwd, ...fresh, resume, importing: resume, mode: defaultMode(), model: lastModel(), effort: lastEffort() });
         await saveMeta(session, { session, cwd, ...fresh, bridge, mode: "chat" });
       }
     } catch (e) {

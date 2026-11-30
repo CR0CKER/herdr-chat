@@ -35,7 +35,7 @@ const extra = missing.map((name) => `const ${name} = () => {};`).join("\n");
 const dir = mkdtempSync(join(tmpdir(), "herdr-chat-view-"));
 const modPath = join(dir, "main.mjs");
 writeFileSync(modPath, `${stubs}\n${extra}\n${body}`);
-const { default: Chat, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine } = await import(modPath);
+const { default: Chat, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine, sessionFor } = await import(modPath);
 rmSync(dir, { recursive: true });
 
 const DIR = "/state/s1";
@@ -564,4 +564,31 @@ test("on Linux, pasting still asks wl-paste", async () => {
     args.includes("--list-types") ? { code: 0, stdout: "text/uri-list\n" } : { code: 0, stdout: "file:///home/n/My%20File.png\r\n" });
   assert.equal(calls[0][0], "wl-paste");
   assert.equal(c.input.state.text, '@"/home/n/My File.png" ');
+});
+
+// Switching a Claude Code tab to a chat: which session it continues. A folder where Claude Code
+// hasn't saved a session yet (a new tab, nothing sent) gave "No Claude Code session found for
+// this folder" (macOS, 2026-11-30); it gets a fresh, empty chat instead.
+test("a folder without sessions gets a fresh chat", async () => {
+  globalThis.__exec = async () => ({ code: 0, stdout: "", stderr: "" });
+  const got = await sessionFor("/Users/n/Claude/Repos", null);
+  globalThis.__exec = undefined;
+  assert.equal(got.resume, false);
+  assert.match(got.session, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+});
+
+test("otherwise the folder's latest session is resumed", async () => {
+  let asked = null;
+  globalThis.__exec = async (cmd, args) => { asked = args.at(-1); return { code: 0, stdout: "/home/test/.claude/projects/-a-b/1234-abcd.jsonl\n" }; };
+  const got = await sessionFor("/a/b", null);
+  globalThis.__exec = undefined;
+  assert.deepEqual(got, { session: "1234-abcd", resume: true });
+  assert.equal(asked, "/home/test/.claude/projects/-a-b");
+});
+
+test("a tab that was a chat before keeps its session", async () => {
+  globalThis.__exec = async () => { throw new Error("not asked"); };
+  const got = await sessionFor("/a/b", "known-session");
+  globalThis.__exec = undefined;
+  assert.deepEqual(got, { session: "known-session", resume: true });
 });
