@@ -25,6 +25,8 @@ Claude Chat View is unofficial. It is not affiliated with Anthropic or Herdr.
 - **The composer.** Enter sends, Shift+Enter starts a new line, the square button stops Claude.
   While Claude works, Enter adds your message to the running turn (at Claude's next step) and
   Alt+Enter queues it for after the turn; either can be taken back until Claude takes it in.
+  Up and Down in an empty composer bring back the messages you sent. Type `@` for a picker of
+  the folder's files.
   Type `/` for the session's slash commands and skills, with their descriptions (↑↓ choose, Tab
   fills one in, Enter sends it).
 - **Files.** Drop files on the chat, or paste them (files copied in Files or Finder, or an image on

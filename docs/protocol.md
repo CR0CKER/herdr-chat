@@ -198,6 +198,14 @@ herdr-core notes a blocked terminal to the terminal that started it (`<hc>t1g is
   shared by every chat).
 - **Stop that doesn't stop**: if Claude Code hasn't ended a running turn 8 s after an interrupt,
   the bridge ends it and says so; the chat offers Resume.
+- **Composer contexts**: the composer's key context follows its state: `HerdrChatSlash` ("/"
+  menu), `HerdrChatFiles` (the `@` picker: the word after an `@` at the cursor; files from
+  `git ls-files` in a repository, else a capped `find`, kept 30 s), `HerdrChatRecall` (empty, or
+  an untouched recalled message: Up/Down walk the sent messages), else `HerdrChatComposer`. Each
+  has its keys bound as `<context> > <Input context>`; Shift+Tab is bound in all of them. Enter
+  in the picker picks instead of sending.
+- **Edits as diffs**: Edit, MultiEdit and Write rows show removed/added lines (Write capped at 200)
+  and "+N −M" on the closed row; a permission card for an edit shows the diff before it's allowed.
 - **Slash commands**: the bridge writes the `initialize` answer to `<state>/commands.json`
   (`[{name, description, hint}]`, replaced whole) for the composer's "/" menu; the menu falls
   back to `system/init`'s names when it's missing (a bridge started by an older version). Up,

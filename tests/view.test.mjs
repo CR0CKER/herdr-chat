@@ -37,7 +37,7 @@ const extra = missing.map((name) => `const ${name} = () => {};`).join("\n");
 const dir = mkdtempSync(join(tmpdir(), "herdr-chat-view-"));
 const modPath = join(dir, "main.mjs");
 writeFileSync(modPath, `${stubs}\n${extra}\n${body}`);
-const { default: Chat, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine, sessionFor, chatRules, ruleText } = await import(modPath);
+const { default: Chat, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine, sessionFor, chatRules, ruleText, editLines, mentionAt, fileMatches } = await import(modPath);
 rmSync(dir, { recursive: true });
 
 const DIR = "/state/s1";
@@ -686,7 +686,7 @@ test("without session states (older bridges), the result ends working as before"
 // Herdr rebuilds its keymap whenever keys.json is written and drops every mod's bindings
 // (ChmaraX/herdr-chat's finding); the chat binds again once per change of keys.json's text.
 test("the keys are bound again once per change of keys.json, by one chat", () => {
-  delete globalThis.__herdrChatKeysText2;
+  delete globalThis.__herdrChatKeysText4;
   const a = chat(), b = chat();
   assert.equal(a.claimKeys('{"a":1}'), true);    // first look: bind
   assert.equal(b.claimKeys('{"a":1}'), false);   // same text: another chat leaves it
@@ -835,4 +835,86 @@ test("taking a message back asks Claude Code; it goes only if that was in time",
   await c.load(cx);
   assert.deepEqual(c.model().items.map((i) => i.text), ["do the thing"]);
   assert.deepEqual(c.pending, []);
+});
+
+// Edits as diffs: Edit (old_string/new_string), MultiEdit (edits[]), Write (content: all added).
+test("an edit reads as removed and added lines, with counts", () => {
+  const d = editLines("Edit", { file_path: "/w/a.js", old_string: "a\nb", new_string: "a\nc\nd" });
+  assert.deepEqual(d.lines, [["-", "a"], ["-", "b"], ["+", "a"], ["+", "c"], ["+", "d"]]);
+  assert.deepEqual([d.added, d.removed], [3, 2]);
+});
+
+test("several edits and a new file read the same way; other tools have none", () => {
+  const m = editLines("MultiEdit", { edits: [{ old_string: "x", new_string: "y" }, { old_string: "p", new_string: "" }] });
+  assert.deepEqual(m.lines, [["-", "x"], ["+", "y"], ["-", "p"]]);
+  const w = editLines("Write", { content: "one\ntwo\n" });
+  assert.deepEqual(w.lines, [["+", "one"], ["+", "two"]]);
+  assert.equal(editLines("Bash", { command: "ls" }), null);
+});
+
+test("a long new file is cut, and says how much more there is", () => {
+  const w = editLines("Write", { content: Array.from({ length: 250 }, (_, i) => `l${i}`).join("\n") });
+  assert.equal(w.lines.length, 200);
+  assert.equal(w.more, 50);
+  assert.equal(w.added, 250);
+});
+
+// Up / Down in an empty composer walk the messages you sent (as a shell's history does).
+test("Up recalls sent messages, newest first; Down walks back to an empty field", async () => {
+  reset();
+  const c = chat();
+  files.set(view(1), line({ k: "user", text: "first" }) + line({ k: "assistant", id: "m", blocks: [{ type: "text", text: "ok" }] })
+    + line({ k: "user", text: "second" }));
+  await c.load(cx);
+  c.model();
+  c.input = composer("");
+  c.recallMove(-1, cx); assert.equal(c.input.state.text, "second");
+  c.recallMove(-1, cx); assert.equal(c.input.state.text, "first");
+  c.recallMove(-1, cx); assert.equal(c.input.state.text, "first");     // the oldest stays
+  c.recallMove(1, cx); assert.equal(c.input.state.text, "second");
+  c.recallMove(1, cx); assert.equal(c.input.state.text, "");          // past the newest: empty again
+  assert.equal(c.recall ?? null, null);
+});
+
+test("recall is on in an empty field and on an untouched recalled message, off once edited", async () => {
+  reset();
+  const c = chat();
+  files.set(view(1), line({ k: "user", text: "hello" }));
+  await c.load(cx);
+  c.model();
+  c.input = composer("");
+  c.slashText = "";
+  assert.equal(c.recalling(), true);
+  c.recallMove(-1, cx);
+  c.slashText = "hello";
+  assert.equal(c.recalling(), true);
+  c.slashText = "hello there";
+  assert.equal(c.recalling(), false);
+});
+
+// The @ file picker.
+test("the @ query is the word being typed after an @ at the cursor", () => {
+  assert.deepEqual(mentionAt("look at @src/ma", 15), { at: 8, query: "src/ma" });
+  assert.deepEqual(mentionAt("@", 1), { at: 0, query: "" });
+  assert.equal(mentionAt("mail me@example", 15), null);       // not after a space or the start
+  assert.equal(mentionAt("@src/a.js done", 14), null);         // the cursor is past it
+  assert.equal(mentionAt("@done ", 6), null);
+  assert.equal(mentionAt("@src/a.js", 4), null);              // the cursor is inside a word: picking would split it
+});
+
+test("files rank by name start, then name, then path", () => {
+  const files = ["docs/readme-old.md", "src/main.js", "README.md", "tests/main.test.mjs", "lib/domain.js"];
+  assert.deepEqual(fileMatches(files, "ma"), ["src/main.js", "tests/main.test.mjs", "lib/domain.js"]);
+  assert.deepEqual(fileMatches(files, "readme"), ["README.md", "docs/readme-old.md"]);
+  assert.deepEqual(fileMatches(files, "docs/"), ["docs/readme-old.md"]);
+  assert.equal(fileMatches(files, "").length, 5);
+});
+
+test("picking a file puts its chip where the @query was", () => {
+  const c = chat();
+  c.input = composer("look at @src/ma please", 15);
+  c.mention = { at: 8, query: "src/ma" };
+  c.pickFile("src/main.js", cx);
+  assert.equal(c.input.state.text, "look at @src/main.js please");
+  assert.deepEqual(c.input.state.tokens.map((t) => t.token.label), ["main.js"]);
 });
