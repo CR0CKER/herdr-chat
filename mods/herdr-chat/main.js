@@ -1130,14 +1130,14 @@ export default class Chat extends View {
 
   // mode: while Claude works, "steer" (Enter: into this turn, at its next step) or "queue"
   // (Alt+Enter: a turn of its own after this one). Idle, a message is sent as it is.
-  // Enter in the field: sends. The field reports Enter with its modifiers as "submit" (it sent the
-  // message on Shift+Enter too, 2026-11-30): Shift or Alt with Enter is a new line instead.
+  // Enter in the field: sends. On Shift+Enter the field puts in its own line break and still
+  // reports "submit" (with shift): that one is left alone (sending it sent the message, adding a
+  // line break doubled it; macOS, 2026-11-30). Option+Enter comes through its key binding.
   onSubmit(e, cx) {
-    if (e?.shift || e?.alt) this.newline(cx);
-    else this.submit(cx);
+    if (!e?.shift) this.submit(cx);
   }
 
-  // Shift+Enter, and Option+Enter on macOS: a line break at the cursor, nothing sent.
+  // Option+Enter on macOS: a line break at the cursor, nothing sent.
   newline(cx) {
     this.input.replace("\n");
     cx.notify();

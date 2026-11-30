@@ -1105,19 +1105,18 @@ test("a new line goes in at the cursor, the message stays unsent", () => {
   assert.equal(sentAny, false);
 });
 
-// Shift+Enter sent the message on macOS (2026-11-30): the field reports Enter as "submit" with its
-// modifiers, and the chat ignored them. Shift (or Alt, where reported) with Enter is a new line.
-test("Enter with Shift or Alt is a new line; plain Enter sends", () => {
+// Shift+Enter sent the message on macOS (2026-11-30): the field puts in its own line break and still
+// reports "submit" with shift. The chat leaves that one alone (adding a break doubled it).
+test("Shift+Enter is left to the field; plain Enter sends", () => {
   const c = chat();
   const out = [];
   c.send = (obj) => { out.push(obj); return Promise.resolve(); };
-  c.input = composer("line one", 8);
+  c.input = composer("line one\n", 9);   // the field's own break, already in
   c.onSubmit({ shift: true }, cx);
-  c.onSubmit({ alt: true }, cx);
-  assert.equal(c.input.state.text, "line one\n\n");
+  assert.equal(c.input.state.text, "line one\n");
   assert.equal(out.length, 0);
   c.input.replace("line two");
   c.onSubmit({}, cx);
   assert.equal(out.length, 1);
-  assert.equal(out[0].message.content, "line one\n\nline two");
+  assert.equal(out[0].message.content, "line one\nline two");
 });
