@@ -410,5 +410,21 @@ class TurnState(unittest.TestCase):
         self.assertFalse(bridge.interrupt_overdue(sent=100.0, ended=103.0, now=120.0))
 
 
+class Requests(unittest.TestCase):
+    def test_a_permission_keeps_the_no_rule_flag(self):
+        with tempfile.TemporaryDirectory() as d:
+            view = bridge.View(d)
+            bridge.compact({"type": "control_request", "request_id": "r1", "request": {
+                "subtype": "can_use_tool", "tool_name": "Bash", "input": {"command": "rm -rf x"},
+                "permission_suggestions": [], "suppress_always_allow_rule": True}}, view)
+            self.assertIs(bridge.view_records(d)[0]["suppress"], True)
+
+    def test_a_withdrawn_request_closes_its_card(self):
+        with tempfile.TemporaryDirectory() as d:
+            view = bridge.View(d)
+            bridge.compact({"type": "control_cancel_request", "request_id": "r1"}, view)
+            self.assertEqual([(r["k"], r["request"], r["behavior"]) for r in bridge.view_records(d)], [("answer", "r1", "cancelled")])
+
+
 if __name__ == "__main__":
     unittest.main()

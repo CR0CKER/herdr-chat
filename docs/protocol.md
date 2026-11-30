@@ -24,6 +24,17 @@ One JSON object per line in both directions.
   `system/init`'s `slash_commands` has the names only), plus models, agents, account.
 - A slash command is sent as an ordinary user message (`"content":"/name args"`): Claude Code
   expands it (a skill loads) as in the terminal app.
+- **Permission suggestions** (`permission_suggestions` on `can_use_tool`, seen 2026-11-30 for a
+  Bash command): `addRules` with `destination: "localSettings"` (saved to the project for good),
+  `addDirectories` (session), and `setMode acceptEdits` (session). "Allow for this chat" sends only
+  the rules and folders, each with `destination: "session"`: Claude Code then allowed the same
+  command again without asking, wrote no settings file and kept the mode. Not offered when the
+  request has `suppress_always_allow_rule`. A decline's `message` reaches Claude word for word.
+- **Plans** (`ExitPlanMode`, no suggestions): Approve sends `updatedPermissions: [{type: "setMode",
+  mode: "default" | "acceptEdits", destination: "session"}]` (checked: Claude Code switched to
+  acceptEdits and did the work); Keep planning denies with the typed feedback.
+- **Withdrawn requests**: `{"type":"control_cancel_request","request_id":…}` (ChmaraX/herdr-chat's
+  finding, not provoked here) closes the card as withdrawn.
 - **AskUserQuestion** (a question with options) arrives as a `can_use_tool` request like a
   permission (`tool_name: "AskUserQuestion"`, `requires_user_interaction: true`, `input.questions`:
   up to 4 of `{question, header, options: [{label, description}], multiSelect}`). Answer with

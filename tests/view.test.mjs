@@ -37,7 +37,7 @@ const extra = missing.map((name) => `const ${name} = () => {};`).join("\n");
 const dir = mkdtempSync(join(tmpdir(), "herdr-chat-view-"));
 const modPath = join(dir, "main.mjs");
 writeFileSync(modPath, `${stubs}\n${extra}\n${body}`);
-const { default: Chat, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine, sessionFor } = await import(modPath);
+const { default: Chat, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine, sessionFor, chatRules, ruleText } = await import(modPath);
 rmSync(dir, { recursive: true });
 
 const DIR = "/state/s1";
@@ -702,4 +702,74 @@ test("binding asks Herdr once for the whole set", () => {
   assert.ok(calls[0].some((k) => k.keystroke === "shift-tab" && k.context === "HerdrChat"));
   assert.ok(calls[0].some((k) => k.keystroke === "escape" && k.context === "HerdrChatSlash > Input"));
   assert.equal(c.bindKeys({ bind_keys: () => { throw new Error("bad chord"); } }), false);
+});
+
+// Permission suggestions as Claude Code 2.1.332 sends them for `touch marker.txt` (2026-11-30):
+// a rule saved to the project's local settings, the folder, and a switch to Accept edits.
+const SUGGESTIONS = [
+  { type: "addRules", rules: [{ toolName: "Bash", ruleContent: "touch marker.txt" }], behavior: "allow", destination: "localSettings" },
+  { type: "addDirectories", directories: ["/w/proj"], destination: "session" },
+  { type: "setMode", mode: "acceptEdits", destination: "session" },
+];
+
+test("allowing for this chat keeps only rules and folders, scoped to the session", () => {
+  assert.deepEqual(chatRules(SUGGESTIONS), [
+    { type: "addRules", rules: [{ toolName: "Bash", ruleContent: "touch marker.txt" }], behavior: "allow", destination: "session" },
+    { type: "addDirectories", directories: ["/w/proj"], destination: "session" },
+  ]);
+  assert.deepEqual(chatRules([{ type: "setMode", mode: "acceptEdits", destination: "session" }]), []);
+  assert.deepEqual(chatRules(undefined), []);
+});
+
+test("the rule reads as Claude Code writes rules", () => {
+  assert.equal(ruleText(SUGGESTIONS), "Bash(touch marker.txt) · /w/proj");
+  assert.equal(ruleText([{ type: "addRules", rules: [{ toolName: "WebFetch" }] }]), "WebFetch");
+});
+
+function answered(c) { const out = sent(c); return () => out.map((o) => o.response.response); }
+
+test("Allow for this chat sends the session-scoped rules, and isn't offered when suppressed", () => {
+  const c = chat();
+  const got = answered(c);
+  c.answer({ request: "p1", input: { command: "touch marker.txt" }, suggestions: SUGGESTIONS }, "allow", true);
+  assert.deepEqual(got()[0].updatedPermissions, chatRules(SUGGESTIONS));
+  const keyed = chat(); const k = answered(keyed);
+  keyed.cardKey({ kind: "permission", tool: "Bash", request: "p2", input: {}, suggestions: SUGGESTIONS, suppress: true }, { key: "2" }, cx);
+  assert.equal(k()[0].behavior, "deny");          // 2 is Decline when there is no "for this chat"
+});
+
+test("a decline sends the typed reason, or a plain one", () => {
+  const c = chat();
+  const got = answered(c);
+  c.reasonInput = composer("check the folder first");
+  c.cardKey({ kind: "permission", tool: "Bash", request: "p1", input: {}, suggestions: [] }, { key: "2" }, cx);
+  assert.deepEqual(got()[0], { behavior: "deny", message: "check the folder first" });
+  c.reasonInput = composer("");
+  c.cardKey({ kind: "permission", tool: "Bash", request: "p2", input: {}, suggestions: [] }, { key: "2" }, cx);
+  assert.equal(got()[1].message, "The user declined this.");
+});
+
+test("a plan: 1 approves, 2 approves and accepts edits, 3 keeps planning with the feedback", () => {
+  const plan = { kind: "permission", tool: "ExitPlanMode", request: "x", input: { plan: "do it" } };
+  const c = chat();
+  const got = answered(c);
+  c.reasonInput = composer("");
+  c.cardKey(plan, { key: "1" }, cx);
+  c.cardKey(plan, { key: "2" }, cx);
+  c.reasonInput = composer("also add tests");      // typed before 3 (approving clears the field)
+  c.cardKey(plan, { key: "3" }, cx);
+  const [a, b, k] = got();
+  assert.deepEqual(a.updatedPermissions, [{ type: "setMode", mode: "default", destination: "session" }]);
+  assert.deepEqual(b.updatedPermissions, [{ type: "setMode", mode: "acceptEdits", destination: "session" }]);
+  assert.equal(k.behavior, "deny");
+  assert.match(k.message, /also add tests/);
+});
+
+test("a withdrawn request's card says so", async () => {
+  reset();
+  const c = chat();
+  files.set(view(1), line({ k: "permission", request: "p9", tool: "Bash", input: { command: "ls" } })
+    + line({ k: "answer", request: "p9", behavior: "cancelled" }));
+  await c.load(cx);
+  assert.equal(c.model().items[0].answer, "cancelled");
 });

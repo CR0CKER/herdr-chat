@@ -342,6 +342,22 @@ function usageLine(usage, now) {
   return parts.length ? { text: parts.join(" · "), warn, tip: tips.join("\n") } : null;
 }
 
+// "Allow for this chat": of a request's permission suggestions only rules and folders, each scoped to
+// the session. Claude Code suggests a rule saved to the project's local settings and a switch to
+// Accept edits too (seen 2026-11-30); passing those made "for this chat" permanent and changed the
+// mode. A session rule was honoured for the rest of the session, with no settings file written.
+function chatRules(suggestions) {
+  return (suggestions ?? []).filter((s) => s && (s.type === "addRules" || s.type === "addDirectories"))
+    .map((s) => ({ ...s, destination: "session" }));
+}
+
+// The rules as Claude Code writes them ("Bash(touch x)"), and the folders.
+function ruleText(suggestions) {
+  return chatRules(suggestions).flatMap((s) => s.type === "addRules"
+    ? (s.rules ?? []).map((r) => (r.ruleContent ? `${r.toolName}(${r.ruleContent})` : r.toolName))
+    : (s.directories ?? [])).join(" · ");
+}
+
 // Effort levels as Claude Code names them, for people.
 const EFFORT_LABELS = { low: "Low", medium: "Medium", high: "High", xhigh: "Extra high", max: "Max", auto: "Auto" };
 
@@ -381,7 +397,7 @@ function toolLine(name, input, cwd) {
   }
 }
 
-export { splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine, sessionFor };
+export { chatRules, ruleText, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine, sessionFor };
 export default class Chat extends View {
   init(_props, cx) {
     const p = props() ?? {};
@@ -446,6 +462,14 @@ export default class Chat extends View {
       cx.notify();
     });
     this.otherInput.on("submit", (_e, cx) => { if (this.asking) this.questionEnter(this.asking.it, cx); });
+    // The waiting permission or plan card's reason field: sent with Decline / Keep planning.
+    this.reasonInput = TextareaState.new({ placeholder: "Why not? (optional, sent with Decline)" });
+    this.reasonInput.set_auto_grow?.(1, 4);
+    this.reasonInput.on("submit", (_e, cx) => {
+      const it = this.waitingItem;
+      if (it?.tool === "ExitPlanMode") this.keepPlanning(it); else if (it) this.decline(it);
+      cx.notify();
+    });
     // While the "/" menu is open the composer's context is "HerdrChatSlash" instead, where Up, Down,
     // Tab and Esc move through the menu (the text field binds them too, so they're scoped the same
     // way as Shift+Tab).
@@ -873,11 +897,31 @@ export default class Chat extends View {
 
   stop() { this.send({ type: "control_request", request_id: `stop-${Date.now()}`, request: { subtype: "interrupt" } }); }
 
-  answer(item, behavior, always, message) {
+  // Allow (with the given permission changes, or for this chat the session rules) or decline (with
+  // a message Claude reads word for word).
+  answer(item, behavior, always, message, permissions) {
+    const perms = permissions ?? (always ? chatRules(item.suggestions) : []);
     const response = behavior === "allow"
-      ? { behavior: "allow", updatedInput: item.input ?? {}, ...(always && item.suggestions?.length ? { updatedPermissions: item.suggestions } : {}) }
+      ? { behavior: "allow", updatedInput: item.input ?? {}, ...(perms.length ? { updatedPermissions: perms } : {}) }
       : { behavior: "deny", message: message ?? "The user declined this." };
     this.send({ type: "control_response", response: { subtype: "success", request_id: item.request, response } });
+  }
+
+  // What was typed in the waiting card's reason field (then cleared).
+  takeReason() {
+    const text = String(this.reasonInput?.value?.() ?? "").trim();
+    if (text) this.reasonInput.set_value("");
+    return text;
+  }
+
+  decline(it) { this.answer(it, "deny", false, this.takeReason() || undefined); }
+
+  // A plan: approved into a mode for the session, or sent back with the typed feedback.
+  approvePlan(it, mode) { this.takeReason(); this.answer(it, "allow", false, undefined, [{ type: "setMode", mode, destination: "session" }]); }
+
+  keepPlanning(it) {
+    const feedback = this.takeReason();
+    this.answer(it, "deny", false, feedback ? `${KEEP_PLANNING} Their feedback: ${feedback}` : KEEP_PLANNING);
   }
 
   // ---- key bindings ------------------------------------------------------------------------------
@@ -953,14 +997,15 @@ export default class Chat extends View {
       return;
     }
     if (it.tool === "ExitPlanMode") {
-      if (n === 1) this.answer(it, "allow", true);
-      if (n === 2) this.answer(it, "deny", false, KEEP_PLANNING);
+      if (n === 1) this.approvePlan(it, "default");
+      if (n === 2) this.approvePlan(it, "acceptEdits");
+      if (n === 3) this.keepPlanning(it);
       return;
     }
-    const always = it.suggestions?.length > 0;
+    const always = !it.suppress && chatRules(it.suggestions).length > 0;
     if (n === 1) this.answer(it, "allow", false);
     else if (n === 2 && always) this.answer(it, "allow", true);
-    else if (n === (always ? 3 : 2)) this.answer(it, "deny");
+    else if (n === (always ? 3 : 2)) this.decline(it);
   }
 
   async resume(cx) {
@@ -984,7 +1029,8 @@ export default class Chat extends View {
     // After a wheel turn: still at the end? (Read here, once the scroll has moved.)
     if (this.wheeled) { this.wheeled = false; this.stick = this.atEnd(); }
     const column = (el) => h_flex().w_full().justify_center().child(el.w_full().max_w(MAX_WIDTH));
-    this.waiting = [...items].reverse().find((x) => x.kind === "permission" && !x.answer)?.request ?? null;
+    this.waitingItem = [...items].reverse().find((x) => x.kind === "permission" && !x.answer) ?? null;
+    this.waiting = this.waitingItem?.request ?? null;
     if (!this.waiting) this.asking = null;
     const from = Math.max(0, items.length - this.shown);
     const rows = items.slice(from).map((it, i) => this.item(it, from + i, t));
@@ -1338,15 +1384,30 @@ export default class Chat extends View {
 
   // Plan mode's end: Claude's plan, to approve (it then works in the mode it asks to switch to) or
   // to send back.
+  // The reason / feedback field of the waiting card (one at a time, so one field serves).
+  reasonField(t, id, placeholder) {
+    return div().id(`${id}-reason`).px(10).py(6).rounded(8).bg(tint(t.foreground, 0.05))
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .child(Textarea.new(this.reasonInput).w_full().text_size(14));
+  }
+
+  done(t, id, ok, label) {
+    return h_flex().id(id).gap(8).items_center().text_size(13).text_color(t.dim)
+      .child(svg(`${ICONS}/${ok ? "check" : "x"}.svg`).size(13)).child(label);
+  }
+
   planCard(it, id, t) {
-    if (it.answer) return h_flex().id(id).gap(8).items_center().text_size(13).text_color(t.dim)
-      .child(svg(`${ICONS}/${it.answer === "allow" ? "check" : "x"}.svg`).size(13)).child(it.answer === "allow" ? "Plan approved" : "Kept planning");
+    if (it.answer) return this.done(t, id, it.answer === "allow", it.answer === "allow" ? "Plan approved" : it.answer === "cancelled" ? "Plan withdrawn" : "Kept planning");
+    const waiting = it.request === this.waiting;
     return v_flex().id(id).p(16).gap(12).rounded(12).bg(t.raised).border_1().border_color(tint(t.accent, 0.5))
       .child(div().font_bold().child("Claude's plan"))
       .child(TextView.markdown(`${id}-plan`, String(it.input?.plan ?? "")).selectable(true))
-      .child(h_flex().gap(8)
-        .child(this.button(t, `${id}-approve`, "Approve plan", true, () => this.answer(it, "allow", true)))
-        .child(this.button(t, `${id}-keep`, "Keep planning", false, () => this.answer(it, "deny", false, KEEP_PLANNING))));
+      .when(waiting, (el) => el.child(this.reasonField(t, id)))
+      .child(h_flex().gap(8).flex_wrap()
+        .child(this.button(t, `${id}-approve`, "Approve", true, () => this.approvePlan(it, "default")))
+        .child(this.button(t, `${id}-approve-edits`, "Approve, accept edits", false, () => this.approvePlan(it, "acceptEdits")))
+        .child(this.button(t, `${id}-keep`, "Keep planning", false, () => this.keepPlanning(it)))
+        .when(waiting, (el) => el.child(div().flex_1()).child(div().text_size(12).text_color(t.dim).child("1 · 2 · 3, or type feedback and Enter"))));
   }
 
   // AskUserQuestion: one question at a time (up to 4), options as numbered rows (one answer, or
@@ -1424,14 +1485,19 @@ export default class Chat extends View {
     const [line] = toolLine(it.tool, it.input, this.cwd);
     const mono = settings()?.font_family;
     const detail = it.tool === "Bash" ? it.input?.command : it.input?.file_path ?? JSON.stringify(it.input ?? {});
-    if (it.answer) return h_flex().id(id).gap(8).items_center().text_size(13).text_color(t.dim)
-      .child(svg(`${ICONS}/${it.answer === "allow" ? "check" : "x"}.svg`).size(13)).child(`${it.answer === "allow" ? "Allowed" : "Declined"}: ${line}`);
+    if (it.answer) return this.done(t, id, it.answer === "allow", `${it.answer === "allow" ? "Allowed" : it.answer === "cancelled" ? "Withdrawn" : "Declined"}: ${line}`);
+    const waiting = it.request === this.waiting;
+    const always = !it.suppress && chatRules(it.suggestions).length > 0;
     return v_flex().id(id).p(14).gap(10).rounded(12).bg(t.raised).border_1().border_color(tint(t.blocked, 0.6))
       .child(div().font_bold().child(`Allow Claude to ${it.description ? it.description.charAt(0).toLowerCase() + it.description.slice(1) : line}?`))
       .child(div().px(12).py(8).rounded(8).bg(tint(t.foreground, 0.05)).font_family(mono).text_size(12.5).text_color(t.muted).child(String(detail ?? "")))
-      .child(h_flex().gap(8)
+      .when(waiting, (el) => el.child(this.reasonField(t, id)))
+      .child(h_flex().gap(8).flex_wrap().items_center()
         .child(this.button(t, `${id}-allow`, "Allow", true, () => this.answer(it, "allow", false)))
-        .when(it.suggestions?.length > 0, (el) => el.child(this.button(t, `${id}-always`, "Allow for this chat", false, () => this.answer(it, "allow", true))))
-        .child(this.button(t, `${id}-deny`, "Decline", false, () => this.answer(it, "deny"))));
+        .when(always, (el) => el.child(this.button(t, `${id}-always`, "Allow for this chat", false, () => this.answer(it, "allow", true))))
+        .child(this.button(t, `${id}-deny`, "Decline", false, () => this.decline(it)))
+        .when(waiting, (el) => el.child(div().flex_1()).child(div().text_size(12).text_color(t.dim).child(always ? "1 · 2 · 3" : "1 · 2"))))
+      // What "for this chat" covers, as Claude Code writes rules.
+      .when(always, (el) => el.child(div().text_size(12).text_color(t.dim).child(`For this chat: ${ruleText(it.suggestions)}`)));
   }
 }

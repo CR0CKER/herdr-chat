@@ -343,7 +343,12 @@ def compact(ev, view):
         view.add({"k": "permission", "request": ev.get("request_id"), "tool": r.get("tool_name"),
                   "title": r.get("title") or r.get("display_name"), "description": r.get("description"),
                   "input": r.get("input"), "tool_use": r.get("tool_use_id"),
-                  "suggestions": r.get("permission_suggestions") or []})
+                  "suggestions": r.get("permission_suggestions") or [],
+                  # Claude Code asks that no "always" rule be offered for this one (ChmaraX/herdr-chat).
+                  "suppress": bool(r.get("suppress_always_allow_rule"))})
+    elif t == "control_cancel_request":
+        # Claude Code took a request back (the turn moved on): its card closes as withdrawn.
+        view.add({"k": "answer", "request": ev.get("request_id"), "behavior": "cancelled"})
     elif t == "result":
         view.clear_live()
         view.add({"k": "result", "subtype": ev.get("subtype"), "error": bool(ev.get("is_error")),
@@ -567,6 +572,8 @@ def main():
                     save_models(ev, a.state)
                 except OSError as e:
                     note({"event": "error", "message": f"commands: {e}"})
+            elif t == "control_cancel_request":
+                report("working")  # the request it waited on was withdrawn
             elif t == "system" and ev.get("subtype") == "session_state_changed":
                 turn["states"] = True
                 if ev.get("state") == "running":
