@@ -296,5 +296,70 @@ class FindingClaude(unittest.TestCase):
         self.assertEqual(bridge.find_claude("claude", "/nonexistent", self.home), "claude")
 
 
+class StoppingTheBackgroundCopy(unittest.TestCase):
+    """Before resuming, the bridge runs `claude stop <session>`. On 2026-11-30 (macOS, 2.1.332) that
+    failed without a trace and the resume then hit "That session is running in the background":
+    whatever `claude stop` answers has to end up in the chat's log."""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+
+    def tearDown(self):
+        self.dir.cleanup()
+
+    def fake_claude(self, body):
+        path = os.path.join(self.dir.name, "claude")
+        with open(path, "w") as f:
+            f.write("#!/bin/sh\n" + body + "\n")
+        os.chmod(path, 0o755)
+        return path
+
+    # `claude agents --json` as seen 2026-11-30 (2.1.332), trimmed: a background session carries its
+    # short `id`; interactive ones have none.
+    AGENTS = json.dumps([
+        {"pid": 9955, "cwd": "/x", "kind": "interactive", "sessionId": "16859bec-c9bd", "status": "busy"},
+        {"pid": 3473, "id": "29a87de9", "cwd": "/x", "kind": "background", "sessionId": "29a87de9-d674",
+         "status": "idle", "state": "blocked"},
+    ])
+
+    def fake_agents(self, stop):
+        """A claude that answers `agents --json` with AGENTS and runs `stop` as given."""
+        listing = os.path.join(self.dir.name, "agents.json")
+        with open(listing, "w") as f:
+            f.write(self.AGENTS)
+        return self.fake_claude(f'[ "$1" = agents ] && cat "{listing}" && exit 0\n'
+                                f'[ "$1" = stop ] || exit 9\n{stop}')
+
+    def test_stops_the_background_copy_by_its_listed_id(self):
+        # The real `claude stop` refuses the full session id: "No session matching '29a87de9-d674-…'".
+        claude = self.fake_agents('[ "$2" = 29a87de9 ] || { echo "No session matching \'$2\'" >&2; exit 1; }\n'
+                                  'echo "stopped $2"')
+        self.assertEqual(bridge.stop_background(claude, "29a87de9-d674", self.dir.name, dict(os.environ)),
+                         {"event": "stopped-background", "session": "29a87de9-d674", "id": "29a87de9",
+                          "code": 0, "text": "stopped 29a87de9"})
+
+    def test_a_session_not_in_the_background_is_left_alone(self):
+        claude = self.fake_agents('echo "should not run" >&2; exit 1')
+        self.assertIsNone(bridge.stop_background(claude, "16859bec-c9bd", self.dir.name, dict(os.environ)))
+        self.assertIsNone(bridge.stop_background(claude, "other", self.dir.name, dict(os.environ)))
+
+    def test_a_failed_stop_is_reported_with_its_code_and_message(self):
+        claude = self.fake_agents('echo "couldn\'t confirm 29a87de9 was stopped" >&2; exit 1')
+        self.assertEqual(bridge.stop_background(claude, "29a87de9-d674", self.dir.name, dict(os.environ)),
+                         {"event": "stop-background-failed", "session": "29a87de9-d674", "id": "29a87de9",
+                          "code": 1, "text": "couldn't confirm 29a87de9 was stopped"})
+
+    def test_a_listing_that_fails_is_reported(self):
+        claude = self.fake_claude('echo "agents: boom" >&2; exit 2')
+        self.assertEqual(bridge.stop_background(claude, "s1", self.dir.name, dict(os.environ)),
+                         {"event": "stop-background-failed", "session": "s1", "id": None, "code": 2,
+                          "text": "agents: boom"})
+
+    def test_a_claude_that_cannot_run_is_reported(self):
+        got = bridge.stop_background(os.path.join(self.dir.name, "missing"), "s1", self.dir.name, dict(os.environ))
+        self.assertEqual((got["event"], got["code"]), ("stop-background-failed", None))
+        self.assertTrue(got["text"])
+
+
 if __name__ == "__main__":
     unittest.main()

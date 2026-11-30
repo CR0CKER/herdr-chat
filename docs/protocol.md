@@ -169,6 +169,13 @@ herdr-core notes a blocked terminal to the terminal that started it (`<hc>t1g is
 - **Bridge → mod**: `<state>/view-NNNN.jsonl` (compact records, 256 KB chunks: `readTextFile`
   reads at most 1 MiB) and `<state>/live.json` (the reply being streamed), followed with
   `watchFolder`; `<state>/events.jsonl` is the raw log for debugging.
+- **Background copies** (2.1.332): a Claude Code session whose terminal closes keeps running in the
+  background, and `claude --resume` of it fails with "That session is running in the
+  background". `claude stop` wants the background session's short id, not the session id (it
+  answers "No session matching '<uuid>'"). So before a resume the bridge looks the session up
+  in `claude agents --json` (`kind: "background"`, `sessionId` → `id`), runs `claude stop <id>`
+  if it is there, and logs the outcome as `stopped-background` or `stop-background-failed`, with
+  `id`, `code` and Claude Code's `text`. A session not running in the background logs nothing.
 - **Switching chat ⇄ terminal** replaces the tab: a new tab in the old one's place (`tab.new`,
   `tab.move`, then `tab.close`), never a second pane in the same tab (that shows Herdr's split
   chrome). The work runs in this mod opened as an overlay `{switch: <tab>}`, so it outlives the

@@ -385,6 +385,49 @@ def import_transcript(session, cwd, state, view):
     return taken
 
 
+def stop_background(claude_bin, session, cwd, env):
+    """Stop a background copy of `session` with `claude stop`, and say what came of it.
+
+    Claude Code keeps a session running in the background once its terminal tab closes (as it does
+    when a tab is switched to a chat), and then refuses to resume it elsewhere: "That session is
+    running in the background". Stopping it keeps the conversation.
+
+    `claude stop` takes the background session's own short id, not the session id ("No session
+    matching '<uuid>'", 2.1.332), so the id comes from `claude agents --json`, which lists it as
+    `id` next to the `sessionId`.
+
+    Returns None when the session isn't running in the background, else a note record: event
+    "stopped-background" or "stop-background-failed", with the short `id` (None when the listing
+    failed), Claude Code's exit code (None when it couldn't run or took too long) and its message.
+    """
+    def run(*args):
+        try:
+            r = subprocess.run([claude_bin, *args], cwd=cwd, env=env, capture_output=True, text=True,
+                               timeout=15, stdin=subprocess.DEVNULL)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            return None, "", str(e)
+        return r.returncode, r.stdout, "\n".join(s.strip() for s in (r.stdout, r.stderr) if s.strip())[-1000:]
+
+    def failed(short, code, text):
+        return {"event": "stop-background-failed", "session": session, "id": short, "code": code, "text": text}
+
+    code, out, text = run("agents", "--json")
+    if code != 0:
+        return failed(None, code, text)
+    try:
+        listed = json.loads(out)
+    except ValueError:
+        return failed(None, code, f"unreadable `claude agents --json`: {out[:200]}")
+    short = next((x.get("id") for x in listed if isinstance(x, dict) and x.get("sessionId") == session
+                  and x.get("kind") == "background" and x.get("id")), None)
+    if short is None:
+        return None
+    code, _, text = run("stop", short)
+    if code != 0:
+        return failed(short, code, text)
+    return {"event": "stopped-background", "session": session, "id": short, "code": code, "text": text}
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--state", required=True)
@@ -416,7 +459,11 @@ def main():
     # Claude Code and the commands it runs get the login shell's PATH (see login_path).
     env = dict(os.environ)
     env["PATH"] = merged_path(env.get("PATH", ""), login_path())
-    args = [find_claude(a.claude, env["PATH"], os.path.expanduser("~")), "-p", "--input-format", "stream-json", "--output-format", "stream-json",
+    claude_bin = find_claude(a.claude, env["PATH"], os.path.expanduser("~"))
+    stopped = stop_background(claude_bin, a.session, a.cwd, env) if a.resume else None
+    if stopped:
+        note(stopped)
+    args = [claude_bin, "-p", "--input-format", "stream-json", "--output-format", "stream-json",
             "--verbose", "--include-partial-messages", "--replay-user-messages",
             "--permission-prompt-tool", "stdio"]
     args += ["--resume", a.session] if a.resume else ["--session-id", a.session]
