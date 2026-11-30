@@ -1050,7 +1050,14 @@ export default class Chat extends View {
         .child(div().flex_1().text_size(12.5).text_color(t.dim).child(working ? "Claude is working…" : ""))
         .child(working
           ? roundButton("chat-stop", div().size(10).rounded(2).bg(t.foreground), "Stop", () => this.stop(), false)
-          : roundButton("chat-send", svg(`${ICONS}/chevron-right.svg`).size(16), "Send", (_e, cx) => this.submit(cx), true)));
+          : window()?.platform === "macos"
+            // macOS: Messages' send button, a white arrow up on the accent colour, faded while
+            // there's nothing to send. Typing redraws the composer (the "change" handler).
+            ? div().id("chat-send").size(28).flex_none().flex().items_center().justify_center().rounded_full()
+              .cursor_pointer().bg(t.accent).text_color(t.accent_foreground).opacity(this.slashText.trim() ? 1 : 0.45)
+              .hover((s) => s.opacity(0.85)).tooltip("Send").on_click((_e, cx) => this.submit(cx))
+              .child(svg(`${OWN_ICONS}/arrow-up.svg`).size(14))
+            : roundButton("chat-send", svg(`${ICONS}/chevron-right.svg`).size(16), "Send", (_e, cx) => this.submit(cx), true)));
     return div().relative().mx(24).mb(16)
       .when(Boolean(slash), (el) => el.child(this.slashMenu(t, slash)))
       .child(card);
