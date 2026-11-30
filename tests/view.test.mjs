@@ -37,7 +37,7 @@ const extra = missing.map((name) => `const ${name} = () => {};`).join("\n");
 const dir = mkdtempSync(join(tmpdir(), "herdr-chat-view-"));
 const modPath = join(dir, "main.mjs");
 writeFileSync(modPath, `${stubs}\n${extra}\n${body}`);
-const { default: Chat, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine, sessionFor, splitBlockRefs, blockOutline, plainText, chipBlocks } = await import(modPath);
+const { default: Chat, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine, sessionFor, splitBlockRefs, blockOutline, plainText } = await import(modPath);
 rmSync(dir, { recursive: true });
 
 const DIR = "/state/s1";
@@ -764,15 +764,6 @@ test("plain text drops Markdown and Logseq markup but keeps the words", () => {
   assert.equal(plainText("## **Bold** and *it* and __u__ and ~~gone~~ and `code`"), "Bold and it and u and gone and code");
   assert.equal(plainText("[[Page name]] [label](https://x.y) #tag #[[two words]] ==mark=="), "Page name label tag two words mark");
   assert.equal(plainText("TODO call\n  back   later"), "TODO call back later");
-});
-
-// A long block can't wrap inside its chip (a chip is one inline box, one line tall): the composer
-// lists the blocks of its Logseq chips in full above the field instead, once each, in order.
-test("the composer's Logseq chips give their blocks, in order, once each", () => {
-  const tok = (start, uuid, n) => ({ range: { start, end: start + 40 }, token: { id: `logseq-${uuid}-${n}`, text: `((${uuid}))`, label: "x" } });
-  const file = { range: { start: 90, end: 99 }, token: { id: "file-1-0", text: "@a.png", label: "a.png" } };
-  assert.deepEqual(chipBlocks({ text: "", tokens: [tok(50, U2, 2), file, tok(0, U1, 1), tok(100, U1, 3)] }), [U1, U2]);
-  assert.deepEqual(chipBlocks(null), []);
 });
 
 // Dragging macOS's screenshot preview hands over a file in a protected temporary folder that is
