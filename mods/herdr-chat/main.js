@@ -230,6 +230,16 @@ function plainText(md) {
     .trim();
 }
 
+// A chip's label cut to fit `width` px (what the field says is left on the line): about 7.5 px a
+// character at the chip's 13.5 px text, after 28 px of bullet and padding. A width cap on the chip
+// itself didn't hold in Herdr's field (macOS, 2026-11-30). No width given: 60 characters.
+function fitLabel(label, width) {
+  const text = String(label ?? "");
+  const max = Number.isFinite(width) && width > 0 ? Math.floor((width - 28) / 7.5) : 60;
+  if (text.length <= max) return text;
+  return max <= 1 ? "…" : `${text.slice(0, max - 1).trimEnd()}…`;
+}
+
 // One call to Logseq's local API (logseq.Editor.*). The token comes from $LOGSEQ_API_TOKEN, else
 // macOS's Keychain (service logseq-api-token), and goes to curl on stdin: never on a command line,
 // in the chat's files or its logs. Exit 3: no token; curl's own codes otherwise (7: nothing
@@ -433,7 +443,7 @@ function toolLine(name, input, cwd) {
   }
 }
 
-export { splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine, sessionFor, blockOutline, plainText, chipMarkdown };
+export { splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine, sessionFor, blockOutline, plainText, chipMarkdown, fitLabel };
 export default class Chat extends View {
   init(_props, cx) {
     const p = props() ?? {};
@@ -1399,7 +1409,7 @@ export default class Chat extends View {
       .when(width > 40, (el) => el.max_w(width - 2))
       .bg(tint(t.accent, selected ? 0.3 : 0.14)).text_color(t.foreground).text_size(13.5)
       .child(div().size(6).rounded_full().bg(t.accent).flex_none())
-      .child(div().min_w(0).truncate().child(title));
+      .child(div().min_w(0).truncate().child(fitLabel(title, width)));
   }
 
   // A Logseq block in a sent message: its page, then the block and its children (12 lines until

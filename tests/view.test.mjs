@@ -37,7 +37,7 @@ const extra = missing.map((name) => `const ${name} = () => {};`).join("\n");
 const dir = mkdtempSync(join(tmpdir(), "herdr-chat-view-"));
 const modPath = join(dir, "main.mjs");
 writeFileSync(modPath, `${stubs}\n${extra}\n${body}`);
-const { default: Chat, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine, sessionFor, blockOutline, plainText, chipMarkdown } = await import(modPath);
+const { default: Chat, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine, sessionFor, blockOutline, plainText, chipMarkdown, fitLabel } = await import(modPath);
 rmSync(dir, { recursive: true });
 
 const DIR = "/state/s1";
@@ -796,4 +796,18 @@ test("a dropped screenshot preview is copied into the chat's folder first", asyn
     assert.equal(copy.at(-2), tmp);
     assert.equal(c.input.state.text, `@"${dest}" @b.png `);
   } finally { globalThis.__exec = undefined; }
+});
+
+// The composer's chip didn't stop at the end of its line with a long block (2026-11-30: a width cap
+// on the chip didn't hold in Herdr's field), so the label itself is cut to what fits: about 7 px a
+// character at the chip's 13.5 px text, after its bullet and padding; 60 characters when the
+// field reports no width.
+test("a chip's label is cut to the width left on its line", () => {
+  const long = "Two moments stand out: a lasting step down in the week of 20 July, and the Google News tab collapsing";
+  assert.equal(fitLabel("short", 300), "short");
+  const cut = fitLabel(long, 300);
+  assert.ok(cut.endsWith("…") && cut.length <= Math.floor((300 - 28) / 7.5), cut);
+  assert.ok(long.startsWith(cut.slice(0, -1).trimEnd()));
+  assert.equal(fitLabel(long, undefined).length, 60);
+  assert.equal(fitLabel(long, 10), "…");
 });
