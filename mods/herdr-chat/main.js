@@ -1195,9 +1195,12 @@ export default class Chat extends View {
       // 2026-11-29: a drop handler on the field AND on its immediate wrapper (the wrapper's ran;
       // without the field's, drops stopped again). dropFiles ignores a repeat of the same drop.
       .child(div().id("chat-field").on_drop((e, cx) => this.dropFiles(e.paths, cx))
+        // The field's width, for chips: what Herdr reports as left on a chip's line didn't keep a
+        // long one inside the field (2026-11-30).
+        .on_size_change((size, cx) => { if (Math.abs((this.fieldWidth ?? 0) - size.width) > 1) { this.fieldWidth = size.width; cx.notify(); } })
         .child(Textarea.new(this.input).w_full().text_size(15)
           .token((tk) => (String(tk.token.id).startsWith("logseq-") ? this.blockChip : this.fileChip)
-            .call(this, t, tk.token.label ?? tk.token.text, tk.selected, tk.line_height, tk.available_width))
+            .call(this, t, tk.token.label ?? tk.token.text, tk.selected, tk.line_height, this.chipWidth(tk)))
           .on_drop((e, cx) => this.dropFiles(e.paths, cx))))
       .child(h_flex().items_center().gap(8)
         .child(modeButton)
@@ -1399,6 +1402,14 @@ export default class Chat extends View {
       this.input.replace_range_with_token({ start: f.start, end: f.end }, { id: `logseq-${f.uuid}-${Date.now()}`, text: f.text, label: b.title });
     }
     cx.notify();
+  }
+
+  // The width a chip may take: what Herdr reports as left on its line, but never more than the
+  // field less its own padding (measured; Herdr's number alone let a long chip run past it).
+  chipWidth(tk) {
+    const field = this.fieldWidth > 80 ? this.fieldWidth - 40 : null;
+    const left = Number.isFinite(tk.available_width) && tk.available_width > 0 ? tk.available_width : null;
+    return field && left ? Math.min(field, left) : field ?? left;
   }
 
   // A Logseq block in the composer: its own text as plain text, with a bullet as Logseq draws one.
