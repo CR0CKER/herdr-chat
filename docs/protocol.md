@@ -127,6 +127,15 @@ herdr-core notes a blocked terminal to the terminal that started it (`<hc>t1g is
   on its immediate wrapper; the wrapper's runs. With the wrapper's alone, drops stopped again, so
   the field's handler matters though it never ran. One drop may reach both: the chat ignores the
   same files dropped again within 500 ms. Sent messages show their `@` references as the same chips (`splitFileRefs`).
+- **PATH**: Herdr started from macOS's Dock passes on a minimal PATH (`/usr/bin:/bin:/usr/sbin:/sbin`),
+  so the bridge asks the login shell for its PATH (`$SHELL -lc 'printf "%s" "$PATH"'`, 5 s at most,
+  last line of its output), puts it first, runs Claude Code (and so its tools) with it, and finds
+  `claude` on it or in `~/.local/bin`, `~/.claude/local`, `/opt/homebrew/bin`, `/usr/local/bin`.
+  Checked on Linux with `env -i` and the minimal PATH: Claude Code started and ran a command.
+- **Pasting on macOS** (Cmd+V, `window().platform === "macos"`): `osascript -l JavaScript` runs a
+  JavaScript-for-Automation script (`MAC_CLIPBOARD` in main.js) against `NSPasteboard`: file URLs
+  (Finder) come back as paths; else PNG data (or TIFF converted to PNG) is written to
+  `<state>/pasted/<ms>.png`. Its output is `{files}`, `{image}` or `{}`. Not yet run on a Mac.
 - **Pasting files** (Ctrl+V): Herdr's clipboard reads text only (`cx.read_from_clipboard`); when
   the clipboard has none, the field fires `paste_other` and the chat asks `wl-paste`: a
   `text/uri-list` (files copied in Files) gives paths, an image type alone is saved to

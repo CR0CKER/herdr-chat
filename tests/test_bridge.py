@@ -253,5 +253,48 @@ class Usage(unittest.TestCase):
             self.assertEqual(bridge.view_records(d), [])
 
 
+class FindingClaude(unittest.TestCase):
+    """Herdr started from macOS's Dock passes on a minimal PATH (/usr/bin:/bin:/usr/sbin:/sbin):
+    the bridge takes the login shell's PATH and finds claude there or in its usual places."""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.home = self.dir.name
+
+    def tearDown(self):
+        self.dir.cleanup()
+
+    def make(self, rel):
+        path = os.path.join(self.home, rel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            f.write("#!/bin/sh\n")
+        os.chmod(path, 0o755)
+        return path
+
+    def test_the_login_shells_path_comes_first_and_the_old_one_stays(self):
+        self.assertEqual(bridge.merged_path("/usr/bin:/bin", "/opt/homebrew/bin:/usr/bin:/home/x/.local/bin"),
+                         "/opt/homebrew/bin:/usr/bin:/home/x/.local/bin:/bin")
+
+    def test_no_login_path_keeps_the_old_one(self):
+        self.assertEqual(bridge.merged_path("/usr/bin:/bin", None), "/usr/bin:/bin")
+
+    def test_claude_on_the_path_wins(self):
+        on_path = self.make("tools/claude")
+        self.make(".local/bin/claude")
+        self.assertEqual(bridge.find_claude("claude", os.path.dirname(on_path), self.home), on_path)
+
+    def test_claude_in_its_install_place_when_not_on_the_path(self):
+        local = self.make(".local/bin/claude")
+        self.assertEqual(bridge.find_claude("claude", "/usr/bin:/bin", self.home), local)
+        self.dir2 = self.make(".claude/local/claude")
+        os.unlink(local)
+        self.assertEqual(bridge.find_claude("claude", "/usr/bin:/bin", self.home), self.dir2)
+
+    def test_an_explicit_path_is_kept_and_a_missing_claude_stays_a_name(self):
+        self.assertEqual(bridge.find_claude("/opt/x/claude", "/usr/bin", self.home), "/opt/x/claude")
+        self.assertEqual(bridge.find_claude("claude", "/nonexistent", self.home), "claude")
+
+
 if __name__ == "__main__":
     unittest.main()

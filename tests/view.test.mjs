@@ -21,7 +21,10 @@ const inert = () => {};
 const div = inert, svg = inert, v_flex = inert, h_flex = inert, TextView = {}, Textarea = {}, TextareaState = {}, Popover = {};
 const ScrollHandle = { new: () => ({}) };
 const theme = () => ({}), props = () => ({}), panes = () => [], spaces = () => [], terminals = () => [];
-const run = inert, exec = inert, hc = inert, home = () => "/home/test", appHome = () => "/app";
+const run = inert, hc = inert, home = () => "/home/test", appHome = () => "/app";
+// exec and window answer as a test sets them (globalThis.__exec, globalThis.__window).
+const exec = (...args) => (globalThis.__exec ?? (async () => ({ code: 0, stdout: "", stderr: "" })))(...args);
+const window = () => globalThis.__window ?? null;
 const readTextFile = async (path) => (files.has(path) ? files.get(path) : null);
 const writeTextFile = inert, watchFolder = inert;
 `;
@@ -519,4 +522,46 @@ test("the tooltip says when each window resets", () => {
 test("no usage, no line", () => {
   assert.equal(usageLine(null, NOW), null);
   assert.equal(usageLine({}, NOW), null);
+});
+
+// Pasting files and images (Cmd+V / Ctrl+V with no text on the clipboard).
+async function pasteWith(platform, answer) {
+  const calls = [];
+  globalThis.__window = { platform };
+  globalThis.__exec = async (cmd, args) => { calls.push([cmd, ...(args ?? [])]); return answer(cmd, args ?? []); };
+  const c = chat();
+  c.input = composer("");
+  try { await c.pasteFiles(cx); } finally { delete globalThis.__exec; delete globalThis.__window; }
+  return { c, calls };
+}
+
+test("on macOS, files copied in Finder paste as references", async () => {
+  const { c, calls } = await pasteWith("macos", () => ({ code: 0, stdout: JSON.stringify({ files: ["/Users/n/a b.png", "/Users/n/c.txt"] }) }));
+  // The pasted/ folder is made first (for an image), then osascript reads the clipboard.
+  const osa = calls.find(([cmd]) => cmd === "osascript");
+  assert.deepEqual(osa.slice(1, 3), ["-l", "JavaScript"]);
+  assert.equal(c.input.state.text, '@"/Users/n/a b.png" @/Users/n/c.txt ');
+});
+
+test("on macOS, an image alone is saved in the chat's folder and pasted as a reference", async () => {
+  let out;
+  const { c, calls } = await pasteWith("macos", (cmd, args) => {
+    if (cmd === "osascript") { out = args.at(-1); return { code: 0, stdout: JSON.stringify({ image: out }) }; }
+    return { code: 0, stdout: "" };
+  });
+  assert.ok(out.startsWith(`${DIR}/pasted/`) && out.endsWith(".png"), out);
+  assert.equal(c.input.state.text, `@${out} `);
+  assert.ok(calls.some(([cmd, ...a]) => cmd === "mkdir" && a.includes(`${DIR}/pasted`)));
+});
+
+test("on macOS, nothing usable pastes nothing", async () => {
+  const { c } = await pasteWith("macos", () => ({ code: 0, stdout: "{}" }));
+  assert.equal(c.input.state.text, "");
+});
+
+test("on Linux, pasting still asks wl-paste", async () => {
+  const { c, calls } = await pasteWith("linux", (cmd, args) =>
+    args.includes("--list-types") ? { code: 0, stdout: "text/uri-list\n" } : { code: 0, stdout: "file:///home/n/My%20File.png\r\n" });
+  assert.equal(calls[0][0], "wl-paste");
+  assert.equal(c.input.state.text, '@"/home/n/My File.png" ');
 });

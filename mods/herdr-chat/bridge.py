@@ -150,6 +150,37 @@ def save_commands(ev, state):
     return True
 
 
+def login_path(timeout=5):
+    """The PATH the person's login shell sets up (None if it can't be had). Herdr started from
+    macOS's Dock passes on a minimal PATH, without Homebrew or ~/.local/bin."""
+    shell = os.environ.get("SHELL") or "/bin/sh"
+    try:
+        r = subprocess.run([shell, "-lc", 'printf "%s" "$PATH"'], capture_output=True, text=True,
+                           timeout=timeout, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    lines = r.stdout.strip().splitlines()  # a login shell may print a greeting first
+    return lines[-1] if r.returncode == 0 and lines else None
+
+
+def merged_path(old, new):
+    """The login shell's PATH first, then what the old one has besides."""
+    parts = [p for p in (new or "").split(os.pathsep) if p]
+    return os.pathsep.join(parts + [p for p in (old or "").split(os.pathsep) if p and p not in parts])
+
+
+def find_claude(name, path, home):
+    """claude's full path: on `path`, else where its installers put it; the bare name if nowhere
+    (then starting it fails with a clear message). A path given in full comes back as it is
+    (joining a folder with an absolute path gives the absolute path)."""
+    usual = [os.path.join(home, ".local", "bin", name), os.path.join(home, ".claude", "local", name),
+             f"/opt/homebrew/bin/{name}", f"/usr/local/bin/{name}"]
+    for cand in [os.path.join(d, name) for d in (path or "").split(os.pathsep) if d] + usual:
+        if os.path.isfile(cand) and os.access(cand, os.X_OK):
+            return cand
+    return name
+
+
 def blocked_status(req):
     """(kind, message) for the status a waiting request reports: a question (AskUserQuestion)
     waits on an answer, anything else on a permission."""
@@ -382,7 +413,10 @@ def main():
         events.flush()
         view.add({"k": "bridge", **obj})
 
-    args = [a.claude, "-p", "--input-format", "stream-json", "--output-format", "stream-json",
+    # Claude Code and the commands it runs get the login shell's PATH (see login_path).
+    env = dict(os.environ)
+    env["PATH"] = merged_path(env.get("PATH", ""), login_path())
+    args = [find_claude(a.claude, env["PATH"], os.path.expanduser("~")), "-p", "--input-format", "stream-json", "--output-format", "stream-json",
             "--verbose", "--include-partial-messages", "--replay-user-messages",
             "--permission-prompt-tool", "stdio"]
     args += ["--resume", a.session] if a.resume else ["--session-id", a.session]
@@ -393,7 +427,7 @@ def main():
     if a.mode and a.mode != "default":  # the CLI calls the default "manual"; leaving it out is the same
         args += ["--permission-mode", a.mode]
     try:
-        claude = subprocess.Popen(args, cwd=a.cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        claude = subprocess.Popen(args, cwd=a.cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                   stderr=subprocess.PIPE, text=True, bufsize=1, encoding="utf-8")
     except OSError as e:
         note({"event": "error", "message": f"Couldn't start Claude Code: {e}"})

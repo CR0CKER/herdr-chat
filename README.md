@@ -1,73 +1,58 @@
-# herdr-chat
+# Claude Chat View
 
 Claude Code as a chat in [Herdr](https://herdr.dev), in place of its terminal: your messages in
-bubbles, Claude's replies as rendered Markdown with code blocks, tool calls as compact rows you
-can open, permission requests as cards with Allow and Decline, and Stop. Switch any time between
-the chat and Claude Code's own terminal app: the conversation moves with you.
+bubbles, Claude's replies as rendered Markdown with code boxes and tables, tool calls as compact rows
+you can open, and permission requests, questions and plans as cards you answer with a click or a
+key. Switch a tab between the chat and Claude Code's own terminal app at any time: the conversation
+moves with you.
 
-Built with Claude Code 2.1.332 and Herdr 0.1.18 (herdr-core 0.1.22) on Linux.
+Built with Claude Code 2.1.332 and Herdr 0.1.18 (herdr-core 0.1.22) on Linux. The mod is called
+`herdr-chat`.
 
-## How it works
+Claude Chat View is unofficial. It is not affiliated with Anthropic or Herdr.
 
-A chat tab holds this mod as its only pane. A small bridge (`bridge.py`, Python standard library
-only), run by herdr-core without a pane, runs Claude Code headless in its stream-json mode, the
-same mode Anthropic's Agent SDK uses. The bridge writes what the chat shows to
-`~/.local/state/herdr-chat/<session>/` and reads your messages from an inbox folder there. Since
-its terminal has no pane, Herdr's own agent lists don't see it, so it also writes the chat's
-status and name to `status.json` there; layouts can show chats from it (Adwaita for Herdr lists
-them in the Agents list and the rail and puts a status dot on the tab). Details:
-[docs/protocol.md](docs/protocol.md).
+## What you get
 
-**Slash commands and skills**: type `/` in the composer for the session's commands with their
-descriptions, skills included; ↑↓ choose, Tab fills one in (to add arguments), Enter sends it,
-Esc closes the menu.
-
-**Files**: drop files on the chat to add them to your message: the composer shows each as a chip
-with its name, and the message carries an `@` reference to it (relative to the chat's folder when
-inside it); Claude Code reads them itself, text files and images alike. Ctrl+V does the same for
-files copied in Files and for an image on the clipboard (saved to the chat's state folder first;
-Linux, needs `wl-paste`). Sent messages show the files as chips above the text.
-
-**Long chats** draw their last 40 rows; "Show earlier messages" at the top adds more.
-
-**Questions and permissions**: when Claude asks a question with options (AskUserQuestion), the
-chat shows it as a card: numbered options (several can be picked where Claude allows), your own
-answer, Back / Next / Send. Permission requests and plans show as cards too. The newest card
-takes the keyboard while the composer is empty: digits pick or answer (permission: 1 allow,
-2 allow for this chat, 3 decline), Enter goes on or sends.
-
-**Replies**: code shows in boxes with a Copy button, tables as grids; each message has a Copy
-button while the pointer is over it. Coming back to a chat after five minutes or more, a card says
-what happened meanwhile (messages, files edited, commands run) and jumps to where you left.
-
-**Usage**: the composer shows how much of your 5-hour and 7-day usage windows is used, as Claude
-Code reports it for this chat's account (the tooltip says when each resets).
-
-**Model and effort**: the button next to the mode button shows the model and effort in use
-("Opus 5.5 · High"); its menu switches either for this chat. New chats start with the last
-choice.
-
-**Permission modes**: the composer's mode button (or Shift+Tab) switches between Ask first,
-Accept edits, Auto and Plan, as Claude Code's terminal app does; new chats start in the mode chosen
-last. In Plan mode, Claude's plan arrives as a card to approve or send back. Bypassing all
-permissions isn't offered: Claude Code allows it only for sessions started with
-`--dangerously-skip-permissions`.
-
-Switching to the terminal ends the bridge and replaces the tab by one running
-`claude --resume <session>` in the same place; switching back (between turns) replaces it by a chat
-that resumes the session headless, with its transcript as the chat's history. One mode at a time
-per conversation.
+- **A chat instead of a terminal.** Replies stream in as Claude writes them. Code shows in boxes
+  with a Copy button, tables as grids, and every message has a Copy button while the pointer is
+  over it. Tool calls are one-line rows ("Read src/main.js", "Ran npm test") that open to show their
+  input and output; Claude's thinking folds away the same way.
+- **Cards for what needs you.** A permission request shows what Claude wants to do, with Allow,
+  Allow for this chat and Decline. A question with options (AskUserQuestion) shows one question at
+  a time, with its options, several where Claude allows, and room for your own answer. In Plan
+  mode the plan arrives as a card to approve or send back. The newest card takes the keyboard
+  while the composer is empty: digits pick or answer, Enter goes on or sends.
+- **The composer.** Enter sends, Shift+Enter starts a new line, the square button stops Claude.
+  Type `/` for the session's slash commands and skills, with their descriptions (↑↓ choose, Tab
+  fills one in, Enter sends it).
+- **Files.** Drop files on the chat, or paste them (files copied in Files or Finder, or an image on
+  the clipboard): each shows as a chip with its name, and Claude Code reads it, text and images alike.
+- **Modes, model and effort.** The mode button (or Shift+Tab) switches between Ask first, Accept
+  edits, Auto and Plan. The model button shows the model and effort in use ("Opus 5.5 · High") and
+  changes either for this chat. New chats start with your last choices.
+- **Usage.** The composer shows how much of your 5-hour and 7-day usage windows is used, as Claude
+  Code reports it for the chat's account.
+- **Since you left.** Back on a chat after five minutes or more, a card says how long you were
+  away, what Claude wrote, which files it edited and how many commands it ran, and jumps to where
+  you left.
+- **Chat or terminal.** Switching to the terminal resumes the same session in Claude Code's own app
+  in the same tab; switching back resumes it as a chat, with its history.
 
 ## Requirements
 
-- Herdr with herdr-core (`hc`) on this computer, `python3`, and Claude Code (`claude`) logged in.
+- Herdr with herdr-core (`hc`) on this computer.
+- Claude Code (`claude`), logged in.
+- `python3` (the bridge uses the standard library only). On macOS it comes with the Xcode Command
+  Line Tools (`xcode-select --install`).
+- On Linux, `wl-paste` (wl-clipboard) for pasting files and images. On macOS, pasting uses
+  `osascript`, which comes with the system.
 - Local spaces only for now (not spaces on other machines).
 
 ## Install
 
 ```sh
-scripts/install.sh            # copies mods/herdr-chat into ~/.config/herdr-app/mods
-scripts/install.sh --remove
+scripts/install.sh            # copies mods/herdr-chat into ~/.config/herdr-app/mods, adds its key
+scripts/install.sh --remove   # removes it (the chats' history stays)
 ```
 
 Start a chat in the shown space, in the focused terminal's folder:
@@ -76,29 +61,47 @@ Start a chat in the shown space, in the focused terminal's folder:
 herdr-app do mod.open '{"name":"herdr-chat"}'
 ```
 
-or bind it in `keys.json`, e.g. `"ctrl-shift-j": "mod.open:herdr-chat"`. Inside a chat,
-`herdr-chat.terminal` continues it in the terminal app. Layouts can offer more: Adwaita for Herdr
-adds "Chat with Claude" to the tab bar's + menu, Claude's icon on chat tabs, and a chat/terminal
-toggle for Claude Code tabs (`adwaita-tabs.chat`).
+or bind that in `keys.json`, e.g. `"ctrl-shift-j": "mod.open:herdr-chat"`. Inside a chat,
+`herdr-chat.terminal` continues it in the terminal app.
+
+### With a layout
+
+Herdr's own layouts show a chat as an ordinary tab. Two layouts do more:
+[Adwaita for Herdr](https://github.com/CR0CKER/adwaita-for-herdr) and the
+[macOS theme for Herdr](https://github.com/CR0CKER/herdr-macos-theme) add "Chat with Claude" to the
+**+** menu, Claude's icon and the chat's status on chat tabs, a button that switches a Claude Code
+tab between chat and terminal, and chats in the Agents list and on the rail, with what a waiting
+chat waits for.
+
+## How it works
+
+A chat tab holds this mod as its only pane. A small bridge (`bridge.py`) runs Claude Code headless
+in its stream-json mode, the mode Anthropic's Agent SDK uses, as a herdr-core terminal without a
+pane. It writes what the chat shows to `~/.local/state/herdr-chat/<session>/` and reads your
+messages from an inbox folder there. Since its terminal has no pane, Herdr's own agent lists don't
+see it, so it also writes the chat's status to `status.json` there, for layouts to show.
+Everything the chat sends and receives is in [docs/protocol.md](docs/protocol.md).
+
+## Limits
+
+- The stream-json control messages are the Agent SDK's wire format, not a published API: a Claude
+  Code update can change them. `docs/protocol.md` says what was checked, and with which version.
+- One mode at a time per conversation: a session runs as a chat or in the terminal app, not both.
+- Switching a plain Claude Code tab to a chat picks the folder's most recently used session.
+- Bypassing all permissions isn't offered: Claude Code allows it only for sessions started with
+  `--dangerously-skip-permissions`.
+- A closed chat can't be reopened from Herdr yet. Its history stays in
+  `~/.local/state/herdr-chat`, and Claude Code resumes it with `claude --resume`.
+- Long chats show their last 40 rows; "Show earlier messages" adds more.
+- macOS: written for it, not yet tried on a Mac (pasting files and images, and starting Claude Code
+  when Herdr was opened from the Dock).
 
 ## Tests
 
 ```sh
-python3 -m unittest discover tests   # the bridge; standard library only
+python3 -m unittest discover tests   # the bridge
 node --test tests/view.test.mjs      # the chat view's logic (Herdr's modules stubbed)
 ```
-
-## Limits
-
-- Claude Code's stream-json control messages are the SDK's wire format, not a published API;
-  a Claude Code update can change them (the protocol notes say what was checked, and when).
-- Switching a terminal to a chat picks the folder's most recently used Claude Code session when
-  the tab wasn't a chat before.
-- A chat's bridge has no pane, so Herdr's built-in layouts don't list chats as agents; layouts that
-  read `status.json` do (Adwaita for Herdr).
-- Closing a chat's tab doesn't end its bridge by itself; Adwaita for Herdr stops bridges whose tab
-  is gone. There is no list of past chats yet: their history stays in `~/.local/state/herdr-chat`
-  and in Claude Code's own sessions (`claude --resume`).
 
 ## License
 

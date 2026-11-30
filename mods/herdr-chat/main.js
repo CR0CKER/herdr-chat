@@ -17,7 +17,7 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle, TextView, Textarea, TextareaState, Popover } from "gpui-base";
 import { theme, props, panes, spaces, terminals, run, exec, hc, home, appHome, readTextFile, writeTextFile, watchFolder,
-  closeOverlay, openOverlay, checking, settings, notify, nextCommand, shared, setShared } from "herdr";
+  closeOverlay, openOverlay, checking, settings, notify, nextCommand, shared, setShared, window } from "herdr";
 
 const ICONS = "mods/workspace-chrome"; // Herdr's own icons, in every install
 const OWN_ICONS = "mods/herdr-chat/icons"; // icons Herdr doesn't ship (copy)
@@ -196,6 +196,26 @@ function splitBlocks(text) {
   flush();
   return blocks;
 }
+
+// macOS's clipboard, read with JavaScript for Automation (osascript ships with macOS): copied files
+// (Finder) as paths; otherwise an image (PNG, or TIFF converted to PNG) saved to argv[0]. Prints
+// {files} or {image}, or {} when the clipboard has neither.
+const MAC_CLIPBOARD = String.raw`function run(argv) {
+  ObjC.import("AppKit");
+  const pb = $.NSPasteboard.generalPasteboard;
+  const urls = pb.readObjectsForClassesOptions($([$.NSURL]), $({ NSPasteboardURLReadingFileURLsOnlyKey: true }));
+  const files = [];
+  if (urls && !urls.isNil()) for (let i = 0; i < urls.count; i++) files.push(urls.objectAtIndex(i).path.js);
+  if (files.length) return JSON.stringify({ files: files });
+  let data = pb.dataForType($.NSPasteboardTypePNG);
+  if (!data || data.isNil()) {
+    const tiff = pb.dataForType($.NSPasteboardTypeTIFF);
+    // 4: NSBitmapImageFileTypePNG
+    if (tiff && !tiff.isNil()) data = $.NSBitmapImageRep.imageRepWithData(tiff).representationUsingTypeProperties(4, $({}));
+  }
+  if (data && !data.isNil() && data.writeToFileAtomically(argv[0], true)) return JSON.stringify({ image: argv[0] });
+  return JSON.stringify({});
+}`;
 
 // Since you left: the card shows when the chat's tab comes back after this long, with new rows.
 const AWAY_MS = 5 * 60 * 1000;
@@ -688,8 +708,19 @@ export default class Chat extends View {
   // image alone (a screenshot copied, say) is saved to the chat's state folder first.
   async pasteFiles(cx) {
     try {
-      const types = (await exec("wl-paste", ["--list-types"])).stdout.split("\n").map((x) => x.trim()).filter(Boolean);
       let paths = [];
+      if (window()?.platform === "macos") {
+        // macOS: osascript (JavaScript for Automation) reads the clipboard; see MAC_CLIPBOARD.
+        await exec("mkdir", ["-p", `${this.dir}/pasted`]);
+        const r = await exec("osascript", ["-l", "JavaScript", "-e", MAC_CLIPBOARD, `${this.dir}/pasted/${Date.now()}.png`]);
+        let got = {};
+        try { got = JSON.parse(String(r.stdout ?? "").trim() || "{}"); } catch { /* nothing usable */ }
+        paths = Array.isArray(got.files) ? got.files.filter((p) => typeof p === "string" && p) : typeof got.image === "string" ? [got.image] : [];
+        if (paths.length) this.dropFiles(paths, cx);
+        else notify({ title: "Nothing to paste", body: "The clipboard holds no text, files or image.", level: "info" });
+        return;
+      }
+      const types = (await exec("wl-paste", ["--list-types"])).stdout.split("\n").map((x) => x.trim()).filter(Boolean);
       if (types.includes("text/uri-list")) {
         const list = (await exec("wl-paste", ["--no-newline", "--type", "text/uri-list"])).stdout;
         paths = list.split(/\r?\n/).map((u) => u.trim()).filter((u) => u.startsWith("file://"))
