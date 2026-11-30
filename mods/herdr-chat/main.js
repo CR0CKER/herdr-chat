@@ -33,6 +33,11 @@ const MAX_WIDTH = 760;                  // the conversation's column, as Claude'
 const SWITCHER = (tab) => ({ mod: "herdr-chat", kind: "popup", width: 2, height: 2, frame: "none", props: { switch: tab } });
 const tint = (hex, a) => String(hex ?? "#000000").slice(0, 7) + Math.round(a * 255).toString(16).padStart(2, "0");
 const stateDir = (session) => `${home()}/.local/state/herdr-chat/${session}`;
+// A chat's folder is named after the session it started with (`chat`); after a /clear, Claude Code
+// goes on under a new session (`session`, what Resume and the terminal app continue).
+const chatDir = (m) => stateDir(m.chat ?? m.session);
+// /clear as typed, with its aliases (Claude Code's command list, 2.1.332).
+const CLEAR = /^\/(clear|reset|new)(\s|$)/;
 const bridgePath = () => `${appHome()}/mods/herdr-chat/bridge.py`;
 const sleep = (cx, ms) => cx.sleep(ms);
 
@@ -53,9 +58,9 @@ async function until(cx, test, ms = 5000) {
 // herdr.tab labels, so it never gets a pane (adopting it into the tab and parking it after showed
 // the tab split for a moment). Herdr's own agent lists don't see it either way; the bridge writes
 // the chat's status to status.json, which layouts can show (Adwaita for Herdr does).
-async function startBridge(cx, { session, cwd, resume, importing, mode, model, effort }) {
-  const args = ["run", "--bg", "--json", "--no-parent", "--label", `herdr-chat=${session}`,
-    "--", "python3", bridgePath(), "--state", stateDir(session), "--session", session, "--cwd", cwd];
+async function startBridge(cx, { session, chat, cwd, resume, importing, mode, model, effort }) {
+  const args = ["run", "--bg", "--json", "--no-parent", "--label", `herdr-chat=${chat ?? session}`,
+    "--", "python3", bridgePath(), "--state", chatDir({ session, chat }), "--session", session, "--cwd", cwd];
   if (resume) args.push("--resume");
   if (importing) args.push("--import");
   if (mode && mode !== "default") args.push("--mode", mode);
@@ -67,8 +72,8 @@ async function startBridge(cx, { session, cwd, resume, importing, mode, model, e
 }
 
 // Writes a chat's record (writeTextFile replaces a file only given its current text).
-async function saveMeta(session, meta) {
-  const path = `${stateDir(session)}/meta.json`;
+async function saveMeta(meta) {
+  const path = `${chatDir(meta)}/meta.json`;
   await writeTextFile(path, JSON.stringify(meta), await readTextFile(path));
 }
 
@@ -559,7 +564,7 @@ export default class Chat extends View {
     if (!p.session) { if (!checking()) this.launch(cx); return; }
     this.session = p.session;
     this.cwd = p.cwd;
-    this.dir = stateDir(p.session);
+    this.dir = chatDir(p);
     this.chunks = [];        // view files read so far (the last one may still grow)
     // Each record is parsed once, as it arrives; `version` counts arrivals, so the rows are rebuilt
     // only when something new came (not on every frame: typing redraws the chat on each key).
@@ -712,7 +717,7 @@ export default class Chat extends View {
       await until(cx, () => (tab = (spaces().find((s) => s.id === space.id)?.tabs ?? []).find((t) => !before.has(t.id))?.id ?? null), 4000);
       if (!tab) throw new Error("The chat tab didn't appear");
       const bridge = await startBridge(cx, { session, cwd, space: space.id, tab, resume: false, mode: defaultMode(), model: lastModel(), effort: lastEffort() });
-      await saveMeta(session, { session, cwd, space: space.id, tab, bridge, mode: "chat" });
+      await saveMeta({ session, cwd, space: space.id, tab, bridge, mode: "chat" });
     } catch (e) {
       notify({ title: "Couldn't start a chat", body: String(e?.message ?? e), level: "error" });
     } finally {
@@ -758,7 +763,7 @@ export default class Chat extends View {
           if (!gone) throw new Error("Claude Code didn't stop");
         }
         const fresh = await this.replaceTab(cx, tab, { folder: meta.cwd, argv: ["claude", "--resume", meta.session] }, null);
-        await saveMeta(meta.session, { ...meta, ...fresh, mode: "terminal", bridge: null });
+        await saveMeta({ ...meta, ...fresh, mode: "terminal", bridge: null });
       } else {
         // Terminal → chat: only between turns, on the session the tab runs (see sessionFor).
         const cli = inTab.find((x) => x.terminal && (x.app === "claude-code" || x.program?.key === "claude"));
@@ -767,12 +772,14 @@ export default class Chat extends View {
         const found = await sessionFor(cli.terminal, meta?.session);
         const { session, resume } = found;
         const cwd = found.cwd || meta?.cwd || cli.cwd;
-        await exec("mkdir", ["-p", `${stateDir(session)}/inbox`]);
-        const fresh = await this.replaceTab(cx, tab, { mod: "herdr-chat", props: { session, cwd } }, "Chat");
+        // Back in the chat it came from (its folder is named after its first session, see chatDir).
+        const chat = meta?.session === session ? meta.chat : undefined;
+        await exec("mkdir", ["-p", `${chatDir({ session, chat })}/inbox`]);
+        const fresh = await this.replaceTab(cx, tab, { mod: "herdr-chat", props: { session, chat, cwd } }, "Chat");
         // Closing the old tab ended the terminal app; then the session is free to resume headless.
         await until(cx, () => !alive(cli.terminal), 5000);
-        const bridge = await startBridge(cx, { session, cwd, ...fresh, resume, importing: resume, mode: defaultMode(), model: lastModel(), effort: lastEffort() });
-        await saveMeta(session, { session, cwd, ...fresh, bridge, mode: "chat" });
+        const bridge = await startBridge(cx, { session, chat, cwd, ...fresh, resume, importing: resume, mode: defaultMode(), model: lastModel(), effort: lastEffort() });
+        await saveMeta({ session, chat, cwd, ...fresh, bridge, mode: "chat" });
       }
     } catch (e) {
       notify({ title: "Couldn't switch", body: String(e?.message ?? e), level: "error" });
@@ -837,7 +844,19 @@ export default class Chat extends View {
       else (this.appeared ??= new Set()).add(waiting);
       if (!this.input?.value?.().trim()) { try { this.cardFocus?.focus(); } catch { /* not drawn yet */ } }
     }
+    await this.keepSession();
     cx.notify();
+  }
+
+  // After a /clear Claude Code goes on under a new session (the latest init's): the chat's record
+  // follows it, so Resume and the terminal app continue the conversation as it is now, not the one
+  // before the clear. The record stays in the chat's folder (`chat`: the session it started with).
+  async keepSession() {
+    const now = this.built?.init?.session;
+    const m = this.meta;
+    if (!m || !now || now === m.session) return;
+    this.meta = { ...m, session: now, chat: m.chat ?? m.session };
+    try { await saveMeta(this.meta); } catch { this.meta = m; /* tried again on the next load */ }
   }
 
   // What the chat shows: the rows built from the records (again only when new ones arrived), then
@@ -881,6 +900,8 @@ export default class Chat extends View {
       if (r.k === "bridge" && r.event === "start") { running = true; ended = null; working = false; }
       if (r.k === "bridge" && r.event === "exit") { running = false; working = false; ended = r; }
       if (r.k === "bridge" && r.event === "error") items.push({ kind: "error", text: r.message });
+      // /clear: what came before is gone from Claude Code's context, so from the chat too.
+      if (r.k === "reset") { items.length = 0; userCount = 0; }
       if (r.k === "init") { init = r; mode = r.mode ?? mode; }
       if (r.k === "mode") mode = r.mode;
       if (r.k === "init" && r.model) modelId = r.model;
@@ -921,6 +942,8 @@ export default class Chat extends View {
         const r = this.recs[i];
         if (r.at !== undefined && r.at < (p.at ?? 0) - 1000) break;
         if (r.k === "user" && r.text === p.text && !claimed.has(r)) { claimed.add(r); return false; }
+        // A /clear is never echoed: Claude Code's reset stands for it.
+        if (r.k === "reset" && CLEAR.test(p.text) && !claimed.has(r)) { claimed.add(r); return false; }
       }
       return true;
     });
@@ -1322,7 +1345,7 @@ export default class Chat extends View {
     const m = this.meta;
     if (!m) return;
     // The chat goes on with the model and effort it had.
-    try { m.bridge = await startBridge(cx, { ...m, resume: true, mode: this.mode, model: this.currentModel, effort: this.currentEffort }); await saveMeta(this.session, m); }
+    try { m.bridge = await startBridge(cx, { ...m, resume: true, mode: this.mode, model: this.currentModel, effort: this.currentEffort }); await saveMeta(m); }
     catch (e) { notify({ title: "Couldn't resume the chat", body: String(e?.message ?? e), level: "error" }); }
   }
 

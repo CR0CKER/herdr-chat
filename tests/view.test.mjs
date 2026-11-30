@@ -28,7 +28,7 @@ const hc = (...args) => (globalThis.__hc ?? (async () => ({ code: 1, stdout: "",
 const exec = (...args) => (globalThis.__exec ?? (async () => ({ code: 0, stdout: "", stderr: "" })))(...args);
 const window = () => globalThis.__window ?? null;
 const readTextFile = async (path) => (files.has(path) ? files.get(path) : null);
-const writeTextFile = inert, watchFolder = inert;
+const writeTextFile = (...args) => (globalThis.__writeTextFile ?? inert)(...args), watchFolder = inert;
 `;
 const body = source.replace(/^import[\s\S]*?from\s+"[^"]+";\s*$/gm, "");
 const missing = [...source.matchAll(/^import\s*\{([\s\S]*?)\}\s*from/gm)].flatMap((m) => m[1].split(",").map((x) => x.trim()).filter(Boolean))
@@ -122,6 +122,74 @@ test("pending messages still show until echoed, with cached rows", async () => {
   await c.load(cx);
   assert.deepEqual(c.model().items.map((i) => i.text), ["first", "second"]);
   assert.deepEqual(c.pending, []);
+});
+
+// /clear: Claude Code answers with a reset (no echo of the command) and goes on under a new session.
+const BEFORE_CLEAR = [{ k: "init", session: "s1" }, { k: "user", text: "hi" },
+  { k: "assistant", id: "m1", blocks: [{ type: "text", text: "hello" }] }, { k: "result", subtype: "success" }];
+const CLEARED = [...BEFORE_CLEAR, { k: "state", state: "running" }, { k: "reset", trigger: "clear" },
+  { k: "init", session: "s2" }, { k: "result", subtype: "success" }, { k: "state", state: "idle" }];
+
+test("a /clear empties the chat, and it isn't left working", async () => {
+  reset();
+  const c = chat();
+  files.set(view(1), CLEARED.map(line).join(""));
+  await c.load(cx);
+  const { items, working } = c.model();
+  assert.deepEqual(items, []);
+  assert.equal(working, false);
+});
+
+test("messages after a /clear show as usual", async () => {
+  reset();
+  const c = chat();
+  files.set(view(1), [...CLEARED, { k: "user", text: "again" }].map(line).join(""));
+  await c.load(cx);
+  assert.deepEqual(c.model().items.map((i) => i.text), ["again"]);
+});
+
+test("a sent /clear stops pending once Claude Code resets", async () => {
+  reset();
+  const c = chat();
+  files.set(view(1), BEFORE_CLEAR.map(line).join(""));
+  await c.load(cx);
+  c.pending = [{ text: "/clear", at: Date.now() }];
+  assert.equal(c.model().working, true);
+  files.set(view(1), CLEARED.map((r) => line({ ...r, at: Date.now() })).join(""));
+  await c.load(cx);
+  assert.deepEqual(c.pending, []);
+  assert.equal(c.model().working, false);
+});
+
+test("a reset settles the pending /clear (or its alias), not another slash command", async () => {
+  reset();
+  const c = chat();
+  files.set(view(1), BEFORE_CLEAR.map(line).join(""));
+  await c.load(cx);
+  const at = Date.now();
+  c.pending = [{ text: "/hello-marker", at }, { text: "/new", at }];
+  files.set(view(1), CLEARED.map((r) => line({ ...r, at })).join(""));
+  await c.load(cx);
+  assert.deepEqual(c.pending.map((p) => p.text), ["/hello-marker"]);
+});
+
+test("after a /clear the chat's record keeps the new session, in the same folder", async () => {
+  reset();
+  const writes = [];
+  globalThis.__writeTextFile = async (path, text) => { writes.push({ path, meta: JSON.parse(text) }); files.set(path, text); };
+  try {
+    // The chat reads its record from its own folder, where saveMeta writes it.
+    const dir = "/home/test/.local/state/herdr-chat/s1";
+    const c = Object.assign(chat(), { dir, session: "s1" });
+    files.set(`${dir}/meta.json`, JSON.stringify({ session: "s1", cwd: "/work/demo", tab: "t1", mode: "chat" }));
+    files.set(`${dir}/view-0001.jsonl`, CLEARED.map(line).join(""));
+    await c.load(cx);
+    assert.equal(writes.length, 1);
+    assert.equal(writes[0].path, "/home/test/.local/state/herdr-chat/s1/meta.json");
+    assert.deepEqual(writes[0].meta, { session: "s2", chat: "s1", cwd: "/work/demo", tab: "t1", mode: "chat" });
+    await c.load(cx);           // nothing new to save
+    assert.equal(writes.length, 1);
+  } finally { delete globalThis.__writeTextFile; }
 });
 
 // A text field as Herdr's behaves (probed 2026-11-29 with a throwaway mod): replace and

@@ -62,6 +62,13 @@ class Compact(unittest.TestCase):
         bridge.compact(ev, self.view)
         self.assertEqual(records(self.dir.name), [])
 
+    def test_a_clear_is_recorded_as_a_reset(self):
+        # Headless Claude Code doesn't echo a /clear: it says conversation_reset (2.1.332, 2026-11-30).
+        ev = {"type": "conversation_reset", "new_conversation_id": "c2", "uuid": "c2", "trigger": "clear",
+              "user_message_uuid": "u1", "session_id": "s1"}
+        bridge.compact(ev, self.view)
+        self.assertEqual(records(self.dir.name), [{"k": "reset", "trigger": "clear"}])
+
     def test_other_refusals_still_show(self):
         ev = {"type": "control_response", "response": {"subtype": "error", "request_id": "mode-1", "error": "no"}}
         bridge.compact(ev, self.view)

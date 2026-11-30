@@ -364,6 +364,10 @@ def compact(ev, view):
                   "suggestions": r.get("permission_suggestions") or [],
                   # Claude Code asks that no "always" rule be offered for this one (ChmaraX/herdr-chat).
                   "suppress": bool(r.get("suppress_always_allow_rule"))})
+    elif t == "conversation_reset":
+        # /clear: headless Claude Code doesn't echo the command, it says this, then goes on under a
+        # new session id (the next system/init's). The chat starts its view over from here.
+        view.add({"k": "reset", "trigger": ev.get("trigger")})
     elif t == "control_cancel_request":
         # Claude Code took a request back (the turn moved on): its card closes as withdrawn.
         view.add({"k": "answer", "request": ev.get("request_id"), "behavior": "cancelled"})

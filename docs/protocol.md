@@ -93,6 +93,14 @@ turn, a resumed session):
   A slash command comes back wrapped: `<command-message>name</command-message>\n<command-name>/name</command-name>`
   plus `\n<command-args>…</command-args>` when it had arguments (the terminal app's transcripts put
   `<command-name>` first). The bridge shows it as typed (`/name args`).
+- `conversation_reset` (checked 2026-11-30): what a `/clear` gets instead of an echo:
+  `{trigger: "clear", new_conversation_id, user_message_uuid, session_id}` (the old session).
+  Claude Code then goes on under a **new session id**: the next `system/init`'s `session_id` (not
+  `new_conversation_id`), with its own transcript file from the start, which `--resume` takes
+  even when nothing was sent after the clear. The bridge records `{"k":"reset"}`; the chat drops
+  the rows before it, counts it as the echo of a pending `/clear` (or its aliases `/reset`, `/new`), and puts the new session
+  in `meta.json` (`session`; `chat` keeps the session the chat started with, which names its
+  folder), so Resume and the terminal app go on after the clear.
 - `control_request` / `can_use_tool`: `request_id`, `request.tool_name`, `input`, `description`,
   `display_name`, `tool_use_id`, `permission_suggestions`. The CLI waits for the answer.
 - `control_response`: acknowledgements of our requests (`subtype: success`, our `request_id`).
