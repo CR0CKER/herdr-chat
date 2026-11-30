@@ -443,5 +443,35 @@ class TakingBack(unittest.TestCase):
         self.assertIsNone(bridge.unqueued_record({}, ok))
 
 
+class OneWriter(unittest.TestCase):
+    """Two Claude Code processes on one session both write its transcript; Claude Code doesn't stop
+    it. Its registry (~/.claude/sessions/<pid>.json: pid, sessionId, kind, entrypoint) says who has
+    a session open (ChmaraX/herdr-chat's approach)."""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+
+    def tearDown(self):
+        self.dir.cleanup()
+
+    def entry(self, pid, session, entrypoint="cli"):
+        with open(os.path.join(self.dir.name, f"{pid}.json"), "w") as f:
+            json.dump({"pid": pid, "sessionId": session, "kind": "interactive", "entrypoint": entrypoint}, f)
+
+    def test_live_processes_on_the_session_hold_it(self):
+        self.entry(101, "s1")
+        self.entry(102, "s1")
+        self.entry(103, "other")
+        alive = {101: True, 102: False, 103: True}
+        self.assertEqual(bridge.session_holders("s1", self.dir.name, lambda pid: alive[pid]),
+                         [{"pid": 101, "entrypoint": "cli"}])
+
+    def test_no_registry_and_broken_entries_hold_nothing(self):
+        self.assertEqual(bridge.session_holders("s1", os.path.join(self.dir.name, "missing"), lambda pid: True), [])
+        with open(os.path.join(self.dir.name, "7.json"), "w") as f:
+            f.write("{not json")
+        self.assertEqual(bridge.session_holders("s1", self.dir.name, lambda pid: True), [])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -60,6 +60,12 @@ One JSON object per line in both directions.
   idle}`: `idle` comes after the turn's `result` and is the real end of a turn (a queued message
   can start another turn after a `result`); `NODE_OPTIONS` is removed (it breaks the CLI on Node).
   The bridge records states as `{"k":"state"}`; the chat's "working" follows them when present.
+- **One writer per session**: two Claude Code processes on one session both write its transcript,
+  and Claude Code doesn't stop it. Its registry `~/.claude/sessions/<pid>.json` (`pid`,
+  `sessionId`, `kind`, `entrypoint`: `cli` for the terminal app, `sdk-cli` headless; both `kind:
+  "interactive"`) says who has a session open. Before resuming, the bridge waits up to 8 s for
+  other live holders (pid alive and named claude) to go, then refuses with the holder's pid; the
+  chat offers Resume (checked 2026-11-30 with a headless holder).
 - **Messages while Claude works** (ChmaraX/herdr-chat's finding, checked 2026-11-30): a `user`
   record with `"priority": "next"` folds into the running turn at its next tool step (steering);
   `"priority": "later"` runs as its own turn afterwards (the session stays `running` between).

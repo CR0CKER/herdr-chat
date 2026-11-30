@@ -445,6 +445,42 @@ def import_transcript(session, cwd, state, view):
     return taken
 
 
+def claude_alive(pid):
+    """Whether `pid` runs and is Claude Code (a reused pid of another program doesn't count)."""
+    try:
+        os.kill(pid, 0)
+    except (OSError, ValueError):
+        return False
+    try:
+        r = subprocess.run(["ps", "-o", "comm=", "-p", str(pid)], capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        return True  # can't tell: count it, so two writers never meet
+    return "claude" in r.stdout.lower()
+
+
+def session_holders(session, sessions_dir, alive=claude_alive):
+    """The live Claude Code processes registered on `session` in its registry
+    (~/.claude/sessions/<pid>.json), as [{pid, entrypoint}] ("cli": the terminal app; "sdk-cli":
+    headless, a chat; both register with kind "interactive"). Two processes on one session both write its
+    transcript, and Claude Code doesn't stop that (ChmaraX/herdr-chat's finding)."""
+    out = []
+    try:
+        names = os.listdir(sessions_dir)
+    except OSError:
+        return out
+    for name in sorted(names):
+        if not name.endswith(".json"):
+            continue
+        try:
+            with open(os.path.join(sessions_dir, name), encoding="utf-8") as f:
+                e = json.load(f)
+        except (OSError, ValueError):
+            continue
+        if isinstance(e, dict) and e.get("sessionId") == session and isinstance(e.get("pid"), int) and alive(e["pid"]):
+            out.append({"pid": e["pid"], "entrypoint": e.get("entrypoint")})
+    return out
+
+
 def stop_background(claude_bin, session, cwd, env):
     """Stop a background copy of `session` with `claude stop`, and say what came of it.
 
@@ -520,6 +556,24 @@ def main():
     env = claude_env(os.environ, login_path())
     claude_bin = find_claude(a.claude, env["PATH"], os.path.expanduser("~"))
     stopped = stop_background(claude_bin, a.session, a.cwd, env) if a.resume else None
+    # One writer per session: another Claude Code with it open (the terminal app in another tab)
+    # would write the same transcript. A closing one gets a few seconds; one that stays, keeps it.
+    if a.resume:
+        sessions_dir = os.path.join(os.path.expanduser("~"), ".claude", "sessions")
+        holders = session_holders(a.session, sessions_dir)
+        for _ in range(16):
+            if not holders:
+                break
+            time.sleep(0.5)
+            holders = session_holders(a.session, sessions_dir)
+        if holders:
+            h = holders[0]
+            where = "Claude Code's terminal app" if h.get("entrypoint") == "cli" else "another chat or Claude Code run"
+            note({"event": "error", "message": f"This conversation is open in {where} (process {h['pid']}). "
+                                               "Close it there, then Resume here."})
+            report("error", msg="Open in another Claude Code")
+            write_status(state="ended")
+            return 1
     if stopped:
         note(stopped)
     args = claude_args(a, claude_bin)
