@@ -43,6 +43,12 @@ One JSON object per line in both directions.
   as a message also works ("Set effort level to low (this session only)") but would show as a turn.
   The bridge records `{"k":"model"}` / `{"k":"effort"}` when Claude Code accepts a change, and the
   effort it was started with.
+- **Launch details** (found by ChmaraX/herdr-chat, checked here 2026-11-30): `--thinking-display
+  summarized` (hidden flag; without it thinking blocks arrive empty); environment
+  `CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS=1` adds `system/session_state_changed {state: running |
+  idle}`: `idle` comes after the turn's `result` and is the real end of a turn (a queued message
+  can start another turn after a `result`); `NODE_OPTIONS` is removed (it breaks the CLI on Node).
+  The bridge records states as `{"k":"state"}`; the chat's "working" follows them when present.
 - Interrupt the running turn:
   `{"type":"control_request","request_id":"<id>","request":{"subtype":"interrupt"}}`
 - Answer a permission request (echo its `request_id`):
@@ -161,6 +167,13 @@ herdr-core notes a blocked terminal to the terminal that started it (`<hc>t1g is
   can make TextView text unselectable (0.1.13–0.1.16); popups size to their content and ignore a
   height (use `kind: "window"` with `frame: "none"`); "a `mod:<name>` section in keys.json stopped
   every key" for them (ours works; watch for it).
+- **Keys after a keymap rebuild**: Herdr rebuilds its keymap whenever `keys.json` is written and
+  drops every binding mods made with `cx.bind_keys` (ChmaraX/herdr-chat, their issue #6; our own
+  install.sh writes keys.json). The chat watches the app home and binds again a second after
+  `keys.json`'s text or modification time changes; one chat claims each rebind (module state is
+  shared by every chat).
+- **Stop that doesn't stop**: if Claude Code hasn't ended a running turn 8 s after an interrupt,
+  the bridge ends it and says so; the chat offers Resume.
 - **Slash commands**: the bridge writes the `initialize` answer to `<state>/commands.json`
   (`[{name, description, hint}]`, replaced whole) for the composer's "/" menu; the menu falls
   back to `system/init`'s names when it's missing (a bridge started by an older version). Up,

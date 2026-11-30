@@ -660,3 +660,46 @@ test("where value() has the token's text already, it isn't doubled (Linux)", () 
   c.submit(cx);
   assert.equal(sent.message.content, "see @/work/x.png");
 });
+
+// Turn state (system/session_state_changed, recorded by the bridge as {k:"state"}).
+test("with session states, a result alone doesn't end working; idle does", async () => {
+  reset();
+  const c = chat();
+  files.set(view(1), line({ k: "bridge", event: "start" }) + line({ k: "state", state: "running" })
+    + line({ k: "user", text: "hi" }) + line({ k: "result", subtype: "success" }));
+  await c.load(cx);
+  assert.equal(c.model().working, true);                 // a queued turn may follow
+  files.set(view(1), line({ k: "bridge", event: "start" }) + line({ k: "state", state: "running" })
+    + line({ k: "user", text: "hi" }) + line({ k: "result", subtype: "success" }) + line({ k: "state", state: "idle" }));
+  await c.load(cx);
+  assert.equal(c.model().working, false);
+});
+
+test("without session states (older bridges), the result ends working as before", async () => {
+  reset();
+  const c = chat();
+  files.set(view(1), line({ k: "bridge", event: "start" }) + line({ k: "user", text: "hi" }) + line({ k: "result", subtype: "success" }));
+  await c.load(cx);
+  assert.equal(c.model().working, false);
+});
+
+// Herdr rebuilds its keymap whenever keys.json is written and drops every mod's bindings
+// (ChmaraX/herdr-chat's finding); the chat binds again once per change of keys.json's text.
+test("the keys are bound again once per change of keys.json, by one chat", () => {
+  delete globalThis.__herdrChatKeysText;
+  const a = chat(), b = chat();
+  assert.equal(a.claimKeys('{"a":1}'), true);    // first look: bind
+  assert.equal(b.claimKeys('{"a":1}'), false);   // same text: another chat leaves it
+  assert.equal(b.claimKeys('{"a":2}'), true);    // keys.json changed: bind again
+  assert.equal(a.claimKeys('{"a":2}'), false);
+});
+
+test("binding asks Herdr once for the whole set", () => {
+  const calls = [];
+  const c = chat();
+  assert.equal(c.bindKeys({ bind_keys: (list) => { calls.push(list); } }), true);
+  assert.equal(calls.length, 1);
+  assert.ok(calls[0].some((k) => k.keystroke === "shift-tab" && k.context === "HerdrChat"));
+  assert.ok(calls[0].some((k) => k.keystroke === "escape" && k.context === "HerdrChatSlash > Input"));
+  assert.equal(c.bindKeys({ bind_keys: () => { throw new Error("bad chord"); } }), false);
+});

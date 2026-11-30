@@ -272,6 +272,24 @@ const MAC_CLIPBOARD = String.raw`function run(argv) {
   return JSON.stringify({});
 }`;
 
+// The chat's own keys (bound with cx.bind_keys; see bindKeys). Shift+Tab cycles the permission
+// mode, in the chat and in its text fields: a focused field (gpui-component's Input) binds Shift+Tab
+// itself, and only a binding in an enclosing context ("Parent > Child"; a space doesn't parse)
+// beats it. The field's context name isn't documented, so every name it may have is bound. While
+// the "/" menu is open the composer's context is HerdrChatSlash, where Up, Down, Tab and Esc move
+// through the menu.
+const KEY_BINDINGS = [
+  { keystroke: "shift-tab", action: "herdr-chat-cycle-mode", context: "HerdrChat" },
+  ...["Input", "TextArea", "Textarea", "Editor"].flatMap((c) => [
+    { keystroke: "shift-tab", action: "herdr-chat-cycle-mode", context: `HerdrChatComposer > ${c}` },
+    { keystroke: "shift-tab", action: "herdr-chat-cycle-mode", context: `HerdrChatSlash > ${c}` },
+    { keystroke: "up", action: "herdr-chat-slash-up", context: `HerdrChatSlash > ${c}` },
+    { keystroke: "down", action: "herdr-chat-slash-down", context: `HerdrChatSlash > ${c}` },
+    { keystroke: "tab", action: "herdr-chat-slash-fill", context: `HerdrChatSlash > ${c}` },
+    { keystroke: "escape", action: "herdr-chat-slash-close", context: `HerdrChatSlash > ${c}` },
+  ]),
+];
+
 // Since you left: the card shows when the chat's tab comes back after this long, with new rows.
 const AWAY_MS = 5 * 60 * 1000;
 const EDIT_TOOLS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"]);
@@ -431,24 +449,24 @@ export default class Chat extends View {
     // While the "/" menu is open the composer's context is "HerdrChatSlash" instead, where Up, Down,
     // Tab and Esc move through the menu (the text field binds them too, so they're scoped the same
     // way as Shift+Tab).
-    if (!checking() && !globalThis.__herdrChatKeys4) {
-      globalThis.__herdrChatKeys4 = true;
-      // The field's own context name isn't documented: bound under the names it may have (2026-11-28:
-      // one of them catches Shift+Tab with the cursor in the composer; "Parent > Child" is GPUI's
-      // syntax, a space between them doesn't parse).
-      try {
-        cx.bind_keys([
-          { keystroke: "shift-tab", action: "herdr-chat-cycle-mode", context: "HerdrChat" },
-          ...["Input", "TextArea", "Textarea", "Editor"].flatMap((c) => [
-            { keystroke: "shift-tab", action: "herdr-chat-cycle-mode", context: `HerdrChatComposer > ${c}` },
-            { keystroke: "shift-tab", action: "herdr-chat-cycle-mode", context: `HerdrChatSlash > ${c}` },
-            { keystroke: "up", action: "herdr-chat-slash-up", context: `HerdrChatSlash > ${c}` },
-            { keystroke: "down", action: "herdr-chat-slash-down", context: `HerdrChatSlash > ${c}` },
-            { keystroke: "tab", action: "herdr-chat-slash-fill", context: `HerdrChatSlash > ${c}` },
-            { keystroke: "escape", action: "herdr-chat-slash-close", context: `HerdrChatSlash > ${c}` },
-          ]),
-        ]);
-      } catch { globalThis.__herdrChatKeys4 = false; }
+    // The keymap is the application's and Herdr rebuilds it whenever keys.json is written, dropping
+    // every mod's bindings (ChmaraX/herdr-chat found it; our own install.sh writes keys.json). So the
+    // keys are bound when the first chat opens and again after each change of keys.json's text,
+    // by whichever chat sees the change first (module state is shared by every chat).
+    if (!checking()) {
+      if (globalThis.__herdrChatKeysText === undefined) { globalThis.__herdrChatKeysText = null; this.bindKeys(cx); }
+      cx.spawn(async (cx) => {
+        const file = `${appHome()}/keys.json`;
+        // A write of the same text may rebuild the keymap too: its modification time counts as well
+        // (`date -r` gives it on GNU and BSD alike).
+        const state = async () => `${(await exec("date", ["-r", file, "+%s"]).catch(() => null))?.stdout?.trim() ?? ""}\n${(await readTextFile(file).catch(() => null)) ?? ""}`;
+        const first = await state();
+        if (globalThis.__herdrChatKeysText === null) globalThis.__herdrChatKeysText = first;
+        for (;;) {
+          await watchFolder(appHome());
+          if (this.claimKeys(await state())) { await sleep(cx, 1000); this.bindKeys(cx); } // after Herdr's rebuild
+        }
+      });
     }
     if (checking()) return;
     // A chat opened by a switch starts its bridge a moment later: the "not running" bar waits a
@@ -661,6 +679,7 @@ export default class Chat extends View {
   history() {
     const items = [], results = new Map(), answers = new Map();
     let working = false, running = false, init = null, ended = null, mode = null, userCount = 0, modelId = null, effort = null;
+    let states = false; // Claude Code reports session states: then idle, not a result, ends a turn
     const recs = this.recs;
     for (const r of recs) {
       if (r.k === "tool_result") results.set(r.id, r);
@@ -684,8 +703,9 @@ export default class Chat extends View {
         if (b.type === "tool_use") items.push({ kind: "tool", id: b.id, name: b.name, input: b.input, result: results.get(b.id) });
       }
       if (r.k === "permission") items.push({ kind: "permission", ...r, answer: answers.get(r.request)?.behavior, answers: answers.get(r.request)?.answers });
+      if (r.k === "state") { states = true; if (r.state === "running") working = true; if (r.state === "idle") working = false; }
       if (r.k === "result") {
-        working = false;
+        if (!states) working = false;
         if (r.error && r.reason !== "aborted_streaming") items.push({ kind: "error", text: `The turn ended with an error (${r.subtype}).` });
         if (r.reason === "aborted_streaming") items.push({ kind: "note", text: "Stopped" });
       }
@@ -858,6 +878,19 @@ export default class Chat extends View {
       ? { behavior: "allow", updatedInput: item.input ?? {}, ...(always && item.suggestions?.length ? { updatedPermissions: item.suggestions } : {}) }
       : { behavior: "deny", message: message ?? "The user declined this." };
     this.send({ type: "control_response", response: { subtype: "success", request_id: item.request, response } });
+  }
+
+  // ---- key bindings ------------------------------------------------------------------------------
+
+  // Whether this chat binds the keys for keys.json's `text`: the first to see a new text does.
+  claimKeys(text) {
+    if (globalThis.__herdrChatKeysText === text) return false;
+    globalThis.__herdrChatKeysText = text;
+    return true;
+  }
+
+  bindKeys(cx) {
+    try { cx.bind_keys(KEY_BINDINGS); return true; } catch { return false; }
   }
 
   // ---- waiting cards: questions and keys --------------------------------------------------------

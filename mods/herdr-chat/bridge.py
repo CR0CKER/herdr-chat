@@ -181,6 +181,41 @@ def find_claude(name, path, home):
     return name
 
 
+def claude_env(base, login):
+    """Claude Code's environment: the login shell's PATH first (see login_path); session state
+    events on (system/session_state_changed: running / idle, the real end of a turn); NODE_OPTIONS
+    left out (it breaks the CLI when it runs on Node). The last two from ChmaraX/herdr-chat."""
+    env = dict(base)
+    env["PATH"] = merged_path(env.get("PATH", ""), login)
+    env["CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS"] = "1"
+    env.pop("NODE_OPTIONS", None)
+    return env
+
+
+def claude_args(a, claude_bin):
+    """Claude Code's command line for a chat. --thinking-display summarized: without it thinking
+    blocks arrive empty (checked 2026-11-30)."""
+    args = [claude_bin, "-p", "--input-format", "stream-json", "--output-format", "stream-json",
+            "--verbose", "--include-partial-messages", "--replay-user-messages",
+            "--permission-prompt-tool", "stdio", "--thinking-display", "summarized"]
+    args += ["--resume", a.session] if a.resume else ["--session-id", a.session]
+    if a.model:
+        args += ["--model", a.model]
+    if a.effort:
+        args += ["--effort", a.effort]
+    if a.mode and a.mode != "default":  # the CLI calls the default "manual"; leaving it out is the same
+        args += ["--permission-mode", a.mode]
+    return args
+
+
+INTERRUPT_GRACE = 8.0  # seconds Claude Code gets to stop a turn before the bridge ends it
+
+
+def interrupt_overdue(sent, ended, now):
+    """Whether a stop sent at `sent` has gone unanswered too long: no turn ended since."""
+    return (ended is None or ended < sent) and now - sent >= INTERRUPT_GRACE
+
+
 def blocked_status(req):
     """(kind, message) for the status a waiting request reports: a question (AskUserQuestion)
     waits on an answer, anything else on a permission."""
@@ -263,6 +298,8 @@ def compact(ev, view):
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump({**usage, "at": int(time.time() * 1000)}, f)
         os.replace(tmp, os.path.join(view.state, "usage.json"))
+    if t == "system" and ev.get("subtype") == "session_state_changed" and ev.get("state"):
+        view.add({"k": "state", "state": ev["state"]})  # running / idle: the turn's real start and end
     if t == "system" and ev.get("subtype") == "init":
         view.add({"k": "init", "session": ev.get("session_id"), "model": ev.get("model"), "cwd": ev.get("cwd"),
                   "mode": ev.get("permissionMode"), "commands": ev.get("slash_commands") or [],
@@ -457,22 +494,12 @@ def main():
         view.add({"k": "bridge", **obj})
 
     # Claude Code and the commands it runs get the login shell's PATH (see login_path).
-    env = dict(os.environ)
-    env["PATH"] = merged_path(env.get("PATH", ""), login_path())
+    env = claude_env(os.environ, login_path())
     claude_bin = find_claude(a.claude, env["PATH"], os.path.expanduser("~"))
     stopped = stop_background(claude_bin, a.session, a.cwd, env) if a.resume else None
     if stopped:
         note(stopped)
-    args = [claude_bin, "-p", "--input-format", "stream-json", "--output-format", "stream-json",
-            "--verbose", "--include-partial-messages", "--replay-user-messages",
-            "--permission-prompt-tool", "stdio"]
-    args += ["--resume", a.session] if a.resume else ["--session-id", a.session]
-    if a.model:
-        args += ["--model", a.model]
-    if a.effort:
-        args += ["--effort", a.effort]
-    if a.mode and a.mode != "default":  # the CLI calls the default "manual"; leaving it out is the same
-        args += ["--permission-mode", a.mode]
+    args = claude_args(a, claude_bin)
     try:
         claude = subprocess.Popen(args, cwd=a.cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                   stderr=subprocess.PIPE, text=True, bufsize=1, encoding="utf-8")
@@ -489,6 +516,9 @@ def main():
     if a.effort:  # Claude Code doesn't report the effort; the chat shows what it was started with
         view.add({"k": "effort", "effort": a.effort})
     changes = {}  # the chat's model / effort requests waiting for Claude Code's answer
+    # The turn: whether Claude Code reports session states (then idle, not result, ends a turn),
+    # whether one runs, and when the last one ended (for the stop watchdog).
+    turn = {"states": False, "running": False, "ended": None}
     # Named after its first message, once there is one (an imported or resumed chat has it already).
     first = next((r.get("text") for r in view_records(a.state) if r.get("k") == "user" and r.get("text")), None)
     title(first or "Chat")
@@ -520,6 +550,7 @@ def main():
                 note({"event": "error", "message": f"view: {e}"})
             t = ev.get("type")
             if t == "stream_event" and ev.get("event", {}).get("type") == "message_start":
+                turn["running"] = True
                 report("working")
                 say("herdr-chat · working")
             elif t == "control_request" and ev.get("request", {}).get("subtype") == "can_use_tool":
@@ -536,9 +567,20 @@ def main():
                     save_models(ev, a.state)
                 except OSError as e:
                     note({"event": "error", "message": f"commands: {e}"})
+            elif t == "system" and ev.get("subtype") == "session_state_changed":
+                turn["states"] = True
+                if ev.get("state") == "running":
+                    turn["running"] = True
+                elif ev.get("state") == "idle":
+                    turn["running"], turn["ended"] = False, time.time()
+                    report("done")
+                    say("herdr-chat · ready")
             elif t == "result":
-                report("done")
-                say("herdr-chat · ready")
+                turn["ended"] = time.time()
+                if not turn["states"]:  # an older Claude Code: the result ends the turn
+                    turn["running"] = False
+                    report("done")
+                    say("herdr-chat · ready")
 
     def read_err():
         for line in claude.stderr:
@@ -586,6 +628,16 @@ def main():
                     if not named["done"] and isinstance(content, str):
                         named["done"] = True
                         title(content)
+                elif msg.get("type") == "control_request" and (msg.get("request") or {}).get("subtype") == "interrupt" \
+                        and turn["running"]:
+                    # Stop: if Claude Code hasn't ended the turn after INTERRUPT_GRACE, end Claude
+                    # Code (the chat then offers Resume) rather than leave the chat stuck.
+                    def watch(sent=time.time()):
+                        time.sleep(INTERRUPT_GRACE)
+                        if interrupt_overdue(sent, turn["ended"], time.time()) and claude.poll() is None:
+                            note({"event": "error", "message": f"Claude Code didn't stop within {INTERRUPT_GRACE:.0f} s, so it was ended. Resume to go on."})
+                            claude.kill()
+                    threading.Thread(target=watch, daemon=True).start()
                 elif settings_change(msg):
                     rid, kind, value = settings_change(msg)
                     changes[rid] = (kind, value)
