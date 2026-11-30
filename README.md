@@ -36,6 +36,13 @@ answer, Back / Next / Send. Permission requests and plans show as cards too. The
 takes the keyboard while the composer is empty: digits pick or answer (permission: 1 allow,
 2 allow for this chat, 3 decline), Enter goes on or sends.
 
+**Replies**: code shows in boxes with a Copy button, tables as grids; each message has a Copy
+button while the pointer is over it. Coming back to a chat after five minutes or more, a card says
+what happened meanwhile (messages, files edited, commands run) and jumps to where you left.
+
+**Usage**: the composer shows how much of your 5-hour and 7-day usage windows is used, as Claude
+Code reports it for this chat's account (the tooltip says when each resets).
+
 **Model and effort**: the button next to the mode button shows the model and effort in use
 ("Opus 5.5 · High"); its menu switches either for this chat. New chats start with the last
 choice.

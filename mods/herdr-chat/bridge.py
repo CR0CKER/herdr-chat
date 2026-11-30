@@ -25,7 +25,7 @@ Standard library only. Ends when claude ends, or on SIGTERM/SIGHUP (it ends clau
 import argparse, json, os, re, signal, subprocess, sys, threading, time
 
 APP = "herdr-chat"
-STATUS = {"path": None, "state": "idle", "kind": None, "title": "Chat"}
+STATUS = {"path": None, "state": "idle", "kind": None, "title": "Chat", "msg": None}
 # The request id of the "initialize" control request the bridge sends at start: its answer lists
 # the session's slash commands (skills included) with descriptions, for the chat's "/" menu.
 COMMANDS_REQUEST = "herdr-chat-commands"
@@ -41,7 +41,7 @@ def write_status(**changes):
         return
     tmp = STATUS["path"] + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
-        json.dump({"state": STATUS["state"], "kind": STATUS["kind"], "title": STATUS["title"],
+        json.dump({"state": STATUS["state"], "kind": STATUS["kind"], "title": STATUS["title"], "msg": STATUS["msg"],
                    "pid": os.getpid(), "at": int(time.time() * 1000)}, f, ensure_ascii=False)
     os.replace(tmp, STATUS["path"])
 CHUNK = 256 * 1024       # bytes per view file
@@ -211,9 +211,27 @@ def settings_record(pending, ev):
     return {"k": "effort", "effort": value}
 
 
+def usage_info(ev):
+    """The usage windows from a rate_limit_event ({"five_hour": {used, resets, status}, ...}), for
+    the chat's usage line; None for other events or without any window's share."""
+    if ev.get("type") != "rate_limit_event":
+        return None
+    windows = (ev.get("rate_limit_info") or {}).get("unifiedWindows") or {}
+    out = {name: {"used": w["utilization"], "resets": w.get("resetsAt"), "status": w.get("status")}
+           for name, w in windows.items() if isinstance(w, dict) and isinstance(w.get("utilization"), (int, float))}
+    return out or None
+
+
 def compact(ev, view):
     """Adds what the chat shows from one claude event to the view."""
     t = ev.get("type")
+    usage = usage_info(ev)
+    if usage:
+        # Replaced whole each time, beside the view (not a record: only the latest matters).
+        tmp = os.path.join(view.state, "usage.json.tmp")
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({**usage, "at": int(time.time() * 1000)}, f)
+        os.replace(tmp, os.path.join(view.state, "usage.json"))
     if t == "system" and ev.get("subtype") == "init":
         view.add({"k": "init", "session": ev.get("session_id"), "model": ev.get("model"), "cwd": ev.get("cwd"),
                   "mode": ev.get("permissionMode"), "commands": ev.get("slash_commands") or [],
@@ -270,13 +288,13 @@ def report(state, kind=None, msg=None):
     if kind:
         fields.append(f"kind={kind}")
     fields.append(f"app={APP}")
-    if msg:
-        clean = "".join(c for c in msg if c.isprintable() and c not in ":\x07\x1b")[:120]
-        if clean:
-            fields.append(f"msg={clean}")
+    clean = "".join(c for c in msg if c.isprintable() and c not in ":\x07\x1b")[:120] if msg else ""
+    if clean:
+        fields.append(f"msg={clean}")
     sys.stdout.write("\x1b]7501;" + ":".join(fields) + "\x07")
     sys.stdout.flush()
-    write_status(state=state, kind=kind)
+    # status.json also says what a waiting chat waits for (layouts show it under the chat's row).
+    write_status(state=state, kind=kind, msg=(msg or "")[:200] or None)
 
 
 def title(text):

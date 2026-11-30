@@ -1,7 +1,9 @@
 """Tests for bridge.py (standard library only: python3 -m unittest discover tests)."""
 import importlib.util
+import io
 import json
 import os
+import sys
 import tempfile
 import unittest
 
@@ -193,6 +195,62 @@ class ModelAndEffort(unittest.TestCase):
         self.assertIsNone(bridge.settings_record({"m1": ("model", "nonsense")}, ev))
         ev = {"type": "control_response", "response": {"subtype": "success", "request_id": "other"}}
         self.assertIsNone(bridge.settings_record({"m1": ("model", "sonnet")}, ev))
+
+
+class StatusFile(unittest.TestCase):
+    """status.json carries what a waiting chat waits for, for layouts' agent lists."""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.old_path, self.old_out = bridge.STATUS["path"], sys.stdout
+        bridge.STATUS["path"] = os.path.join(self.dir.name, "status.json")
+        sys.stdout = io.StringIO()  # report() also prints Herdr's escape sequence
+
+    def tearDown(self):
+        sys.stdout = self.old_out
+        bridge.STATUS["path"] = self.old_path
+        self.dir.cleanup()
+
+    def status(self):
+        with open(bridge.STATUS["path"], encoding="utf-8") as f:
+            return json.load(f)
+
+    def test_a_waiting_chat_says_what_it_waits_for(self):
+        bridge.report("blocked", "question", "Which colour?")
+        self.assertEqual((self.status()["state"], self.status()["kind"], self.status()["msg"]), ("blocked", "question", "Which colour?"))
+
+    def test_the_line_goes_once_the_chat_moves_on(self):
+        bridge.report("blocked", "permission", "Allow Bash?")
+        bridge.report("working")
+        self.assertEqual((self.status()["state"], self.status()["msg"]), ("working", None))
+
+
+class Usage(unittest.TestCase):
+    """rate_limit_event, as Claude Code 2.1.332 sends it: unifiedWindows with five_hour and seven_day,
+    each with utilization (0-1), resetsAt (seconds) and status."""
+
+    EV = {"type": "rate_limit_event", "rate_limit_info": {"status": "allowed_warning", "rateLimitType": "five_hour",
+          "unifiedWindows": {"five_hour": {"utilization": 0.98, "resetsAt": 1796004600, "status": "allowed_warning", "surpassedThreshold": 0.9},
+                             "seven_day": {"utilization": 0.81, "resetsAt": 1796155200, "status": "allowed"}}}}
+
+    def test_each_window_gives_its_share_reset_and_status(self):
+        self.assertEqual(bridge.usage_info(self.EV), {
+            "five_hour": {"used": 0.98, "resets": 1796004600, "status": "allowed_warning"},
+            "seven_day": {"used": 0.81, "resets": 1796155200, "status": "allowed"}})
+
+    def test_other_events_and_windows_without_a_share_give_nothing(self):
+        self.assertIsNone(bridge.usage_info({"type": "result"}))
+        self.assertIsNone(bridge.usage_info({"type": "rate_limit_event", "rate_limit_info": {"status": "allowed"}}))
+        ev = {"type": "rate_limit_event", "rate_limit_info": {"unifiedWindows": {"five_hour": {"status": "allowed"}}}}
+        self.assertIsNone(bridge.usage_info(ev))
+
+    def test_the_view_gets_a_usage_file_not_a_record(self):
+        with tempfile.TemporaryDirectory() as d:
+            view = bridge.View(d)
+            bridge.compact(self.EV, view)
+            with open(os.path.join(d, "usage.json"), encoding="utf-8") as f:
+                self.assertEqual(json.load(f)["five_hour"]["used"], 0.98)
+            self.assertEqual(bridge.view_records(d), [])
 
 
 if __name__ == "__main__":

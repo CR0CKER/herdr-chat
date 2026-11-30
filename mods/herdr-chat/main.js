@@ -20,6 +20,7 @@ import { theme, props, panes, spaces, terminals, run, exec, hc, home, appHome, r
   closeOverlay, openOverlay, checking, settings, notify, nextCommand, shared, setShared } from "herdr";
 
 const ICONS = "mods/workspace-chrome"; // Herdr's own icons, in every install
+const OWN_ICONS = "mods/herdr-chat/icons"; // icons Herdr doesn't ship (copy)
 // Rows drawn at once, from the end; "Show earlier messages" adds this many more (as Orca loads older
 // history on request). Drawing a long history in full made every frame slow: typing lagged and Herdr
 // cut redraws off ("This view could not be re-rendered").
@@ -150,6 +151,104 @@ function questionAnswers(questions, picks) {
   return out;
 }
 
+// A reply in blocks: prose (Markdown, drawn by TextView), fenced code and pipe tables, which
+// TextView draws plainly (no box, no grid; Flockbook found the same), so the chat draws those.
+// A fence closes with a fence of its own character at least as long; one still open (a reply
+// being streamed) runs to the end. A table needs a separator row (|---|---|) under its header.
+const FENCE = /^ {0,3}(`{3,}|~{3,})\s*([^\s`]*)/;
+const TABLE_RULE = /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)+\|?\s*$/;
+function tableCells(line) {
+  return line.trim().replace(/^\|/, "").replace(/(?<!\\)\|$/, "").split(/(?<!\\)\|/).map((c) => c.trim().replace(/\\\|/g, "|"));
+}
+// A separator row's alignment per column: ":--" left, "--:" right, ":-:" centre, "--" none.
+function tableAlign(rule) {
+  return tableCells(rule).map((c) => (c.startsWith(":") && c.endsWith(":") ? "center" : c.endsWith(":") ? "right" : c.startsWith(":") ? "left" : null));
+}
+function splitBlocks(text) {
+  const lines = String(text ?? "").split("\n");
+  const blocks = [];
+  let prose = [];
+  const flush = () => { if (prose.join("\n").trim()) blocks.push({ type: "md", text: prose.join("\n") }); prose = []; };
+  for (let i = 0; i < lines.length; i++) {
+    const fence = lines[i].match(FENCE);
+    if (fence) {
+      flush();
+      const [mark, lang] = [fence[1], fence[2]];
+      const body = [];
+      let j = i + 1;
+      const closes = (l) => { const m = l.match(/^ {0,3}(`{3,}|~{3,})\s*$/); return m && m[1][0] === mark[0] && m[1].length >= mark.length; };
+      for (; j < lines.length && !closes(lines[j]); j++) body.push(lines[j]);
+      blocks.push({ type: "code", lang, text: body.join("\n"), open: j >= lines.length });
+      i = j;
+      continue;
+    }
+    if (lines[i].includes("|") && i + 1 < lines.length && TABLE_RULE.test(lines[i + 1])) {
+      flush();
+      const rows = [tableCells(lines[i])];
+      let j = i + 2;
+      for (; j < lines.length && lines[j].includes("|") && lines[j].trim(); j++) rows.push(tableCells(lines[j]));
+      blocks.push({ type: "table", rows, align: tableAlign(lines[i + 1]) });
+      i = j - 1;
+      continue;
+    }
+    prose.push(lines[i]);
+  }
+  flush();
+  return blocks;
+}
+
+// Since you left: the card shows when the chat's tab comes back after this long, with new rows.
+const AWAY_MS = 5 * 60 * 1000;
+const EDIT_TOOLS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"]);
+
+// What happened from row `from` on: Claude's messages, files edited (each once, by name),
+// commands run.
+function sinceFacts(items, from) {
+  const later = (items ?? []).slice(from);
+  const files = later.filter((i) => i.kind === "tool" && EDIT_TOOLS.has(i.name))
+    .map((i) => i.input?.file_path ?? i.input?.notebook_path).filter(Boolean).map((p) => p.split("/").pop());
+  return {
+    messages: later.filter((i) => i.kind === "text").length,
+    files: [...new Set(files)],
+    commands: later.filter((i) => i.kind === "tool" && i.name === "Bash").length,
+  };
+}
+
+function awayText(ms) {
+  const min = Math.round(ms / 60000);
+  if (min < 60) return `${min} min`;
+  const h = Math.floor(min / 60), m = min % 60;
+  if (h < 48) return m ? `${h} h ${m} min` : `${h} h`;
+  return `${Math.floor(h / 24)} days`;
+}
+
+// Usage windows, from usage.json (the bridge writes Claude Code's rate_limit_event there): the
+// share used of the 5-hour and the 7-day window. A window past its reset time counts as fresh (the
+// file may be older); one at 90% or flagged by Claude Code (status other than "allowed") warns.
+const USAGE_WINDOWS = [["five_hour", "5h", "5-hour window"], ["seven_day", "7d", "7-day window"]];
+function inText(ms) {
+  const min = Math.max(0, Math.round(ms / 60000));
+  if (min < 60) return `${min} min`;
+  const h = Math.round(min / 60);
+  return h < 48 ? `${h} h` : `${Math.round(h / 24)} days`;
+}
+function usageLine(usage, now) {
+  const parts = [], tips = [];
+  let warn = false;
+  for (const [key, short, long] of USAGE_WINDOWS) {
+    const w = usage?.[key];
+    if (!w || typeof w.used !== "number") continue;
+    const reset = typeof w.resets === "number" ? w.resets * 1000 : null;
+    const over = reset !== null && reset <= now;
+    const used = over ? 0 : w.used;
+    if (!over && (used >= 0.9 || (w.status && w.status !== "allowed"))) warn = true;
+    const pct = Math.round(used * 100);
+    parts.push(`${short} ${pct}%`);
+    tips.push(`${long}: ${pct}% used${reset !== null && !over ? `, resets in ${inText(reset - now)}` : ""}`);
+  }
+  return parts.length ? { text: parts.join(" · "), warn, tip: tips.join("\n") } : null;
+}
+
 // Effort levels as Claude Code names them, for people.
 const EFFORT_LABELS = { low: "Low", medium: "Medium", high: "High", xhigh: "Extra high", max: "Max", auto: "Auto" };
 
@@ -187,7 +286,7 @@ function toolLine(name, input, cwd) {
   }
 }
 
-export { splitFileRefs, questionAnswers, modelLabel, menuModels };
+export { splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine };
 export default class Chat extends View {
   init(_props, cx) {
     const p = props() ?? {};
@@ -294,6 +393,17 @@ export default class Chat extends View {
       for (;;) {
         await watchFolder(this.dir);
         await this.load(cx);
+      }
+    });
+    // Since you left: whether this chat's tab is the one shown (unknown tab: counted as shown).
+    cx.spawn(async (cx) => {
+      for (;;) {
+        await sleep(cx, 2000);
+        const tab = this.meta?.tab;
+        const shownTab = spaces().find((sp) => sp.active)?.tabs?.find((tb) => tb.active)?.id;
+        const before = this.since;
+        this.noteShown(!tab || shownTab === tab, Date.now(), this.model().items.length);
+        if (this.since !== before) cx.notify();
       }
     });
   }
@@ -418,6 +528,8 @@ export default class Chat extends View {
     }
     try { this.live = JSON.parse((await readTextFile(`${this.dir}/live.json`)) || "{}"); } catch { this.live = {}; }
     try { this.meta = JSON.parse((await readTextFile(`${this.dir}/meta.json`)) || "null"); } catch { /* keep */ }
+    // Usage windows (a small file the bridge replaces whole; absent with an older bridge).
+    try { this.usage = JSON.parse((await readTextFile(`${this.dir}/usage.json`)) || "null"); } catch { /* keep */ }
     // The session's slash commands (the bridge asks Claude Code at start; a restart may change them).
     const bridges = this.bridges;
     if (!this.models?.length || bridges !== this.modelsFor) {
@@ -438,6 +550,9 @@ export default class Chat extends View {
     const waiting = [...this.model().items].reverse().find((x) => x.kind === "permission" && !x.answer)?.request ?? null;
     if (waiting && waiting !== this.focusedCard) {
       this.focusedCard = waiting;
+      // The card fades in: drawn clear first, shown a frame later (its opacity has a transition).
+      if (cx.timer?.after) cx.timer.after(16, (cx) => { (this.appeared ??= new Set()).add(waiting); cx.notify(); });
+      else (this.appeared ??= new Set()).add(waiting);
       if (!this.input?.value?.().trim()) { try { this.cardFocus?.focus(); } catch { /* not drawn yet */ } }
     }
     cx.notify();
@@ -603,10 +718,21 @@ export default class Chat extends View {
     if (!text) return;
     this.input.set_value("");
     this.stick = this.follow = true;
+    this.since = null;
     // Shown at once, as Claude's apps do, until Claude Code echoes it back (then it's in the records).
     (this.pending ??= []).push(text);
     this.echoBase ??= this.userCount ?? 0; // user messages echoed before the first pending one
-    this.send({ type: "user", message: { role: "user", content: text }, parent_tool_use_id: null });
+    // If the message can't be handed to the bridge, it goes back into the composer (before anything
+    // typed since) instead of being lost.
+    Promise.resolve(this.send({ type: "user", message: { role: "user", content: text }, parent_tool_use_id: null })).catch((e) => {
+      const at = (this.pending ?? []).indexOf(text);
+      if (at >= 0) this.pending.splice(at, 1);
+      if (!this.pending?.length) this.echoBase = null;
+      const now = this.input.value();
+      this.input.set_value(now.trim() ? `${text}\n${now}` : text);
+      notify({ title: "Message not sent", body: String(e?.message ?? e), level: "error" });
+      try { cx.notify(); } catch { /* the chat redraws on its next change */ }
+    });
     cx.notify();
   }
 
@@ -786,6 +912,7 @@ export default class Chat extends View {
         .bg(t.raised).border_1().border_color(t.border)
         .child(div().flex_1().text_color(t.muted).child("Claude Code isn't running for this chat."))
         .child(this.button(t, "chat-resume", "Resume", false, (_e, cx) => this.resume(cx))))))
+      .when(Boolean(this.since), (el) => el.child(column(this.sinceCard(t, items))))
       .child(column(this.composer(t, working)));
   }
 
@@ -862,6 +989,7 @@ export default class Chat extends View {
         .on_click((_e, cx) => { this.modelMenuOpen = !this.modelMenuOpen; cx.notify(); })
         .child(modelLabel(this.models, this.currentModel, this.currentEffort)).child(svg(`${ICONS}/chevron-down.svg`).size(12)))
       .content(modelMenu);
+    const usage = usageLine(this.usage, Date.now());
     const card = v_flex().id("chat-composer").p(10).gap(6).rounded(18).bg(t.raised).border_1().border_color(t.border)
       .key_context(slash ? "HerdrChatSlash" : "HerdrChatComposer")
       .on_action("herdr-chat-slash-up", (_e, cx) => this.slashMove(-1, cx))
@@ -886,6 +1014,8 @@ export default class Chat extends View {
           .when(!working && Boolean(this.meta?.tab), (el) => el.on_click(() => openOverlay(SWITCHER(this.meta.tab))))
           .when(working, (el) => el.opacity(0.4))
           .child(svg(`${ICONS}/terminal.svg`).size(14)).child("Terminal"))
+        .when(Boolean(usage), (el) => el.child(div().id("chat-usage").flex_none().px(6).text_size(12.5)
+          .text_color(usage.warn ? t.blocked : t.dim).tooltip(usage.tip).child(usage.text)))
         .child(div().flex_1().text_size(12.5).text_color(t.dim).child(working ? "Claude is working…" : ""))
         .child(working
           ? roundButton("chat-stop", div().size(10).rounded(2).bg(t.foreground), "Stop", () => this.stop(), false)
@@ -893,6 +1023,122 @@ export default class Chat extends View {
     return div().relative().mx(24).mb(16)
       .when(Boolean(slash), (el) => el.child(this.slashMenu(t, slash)))
       .child(card);
+  }
+
+  // ---- since you left -------------------------------------------------------------------------
+
+  // Called every 2 s with whether the chat's tab is shown: leaving notes when and how many rows
+  // there were; coming back after AWAY_MS to new rows brings the card.
+  noteShown(shown, now, count) {
+    if (!shown) {
+      if (this.visible !== false) { this.visible = false; this.leftAt = now; this.leftCount = count; }
+      return;
+    }
+    if (this.visible === false && now - this.leftAt >= AWAY_MS && count > this.leftCount) {
+      this.since = { away: now - this.leftAt, from: this.leftCount };
+    }
+    this.visible = true;
+  }
+
+  // Shows the conversation from the row before the first new one (the window grows to reach it).
+  jumpToSince(itemCount, cx) {
+    const from = Math.max(0, (this.since?.from ?? 0) - 1);
+    this.shown = Math.max(WINDOW, itemCount - from);
+    this.since = null;
+    this.stick = false;
+    this.scroll.scroll_to_item(0); // the conversation's top: now the row where you left
+    cx.notify();
+  }
+
+  sinceCard(t, items) {
+    const f = sinceFacts(items, this.since.from);
+    const facts = [
+      f.messages ? `${f.messages} message${f.messages === 1 ? "" : "s"} from Claude` : null,
+      f.files.length ? `edited ${f.files.length > 3 ? `${f.files.length} files` : f.files.join(", ")}` : null,
+      f.commands ? `ran ${f.commands} command${f.commands === 1 ? "" : "s"}` : null,
+    ].filter(Boolean);
+    return h_flex().mx(24).mb(8).px(14).py(10).gap(10).items_center().rounded(12).bg(t.raised).border_1().border_color(t.border)
+      .child(v_flex().flex_1().min_w(0).gap(2)
+        .child(div().font_bold().text_size(14).child(`Since you left · ${awayText(this.since.away)}`))
+        .when(facts.length > 0, (el) => el.child(div().text_size(13).text_color(t.muted).child(facts.join(" · ")))))
+      .child(this.button(t, "chat-since-jump", "Jump to where you left", false, (_e, cx) => this.jumpToSince(items.length, cx)))
+      .child(div().id("chat-since-close").size(24).flex_none().flex().items_center().justify_center().rounded(6).cursor_pointer()
+        .text_color(t.dim).hover((s) => s.bg(tint(t.foreground, 0.08))).tooltip("Close")
+        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+        .on_click((_e, cx) => { this.since = null; cx.notify(); })
+        .child(svg(`${ICONS}/x.svg`).size(13)));
+  }
+
+  // ---- replies: prose, code boxes, tables, Copy -------------------------------------------------
+
+  // Copies text, and shows a check on the button that did it for a moment.
+  copy(key, text, cx) {
+    cx.write_to_clipboard(String(text ?? ""));
+    this.copied = key;
+    cx.notify();
+    cx.timer.after(1500, (cx) => { if (this.copied === key) { this.copied = null; cx.notify(); } });
+  }
+
+  copyButton(t, key, tip, text) {
+    return div().id(key).size(24).flex_none().flex().items_center().justify_center().rounded(6).cursor_pointer()
+      .text_color(this.copied === key ? t.accent : t.dim).hover((s) => s.bg(tint(t.foreground, 0.08)).text_color(t.foreground))
+      .tooltip(tip).on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .on_click((_e, cx) => this.copy(key, text, cx))
+      .child(svg(this.copied === key ? `${ICONS}/check.svg` : `${OWN_ICONS}/copy.svg`).size(14));
+  }
+
+  // The Copy row under a message, shown while the pointer is over the message (Herdr has no
+  // group hover: on_hover marks the message). Its height is kept so nothing moves.
+  copyRow(t, id, text, end) {
+    return h_flex().h(24).w_full().when(Boolean(end), (el) => el.justify_end())
+      .when(this.hovered === id || this.copied === `${id}-copy`, (el) => el.child(this.copyButton(t, `${id}-copy`, "Copy message", text)));
+  }
+
+  hoverOf(id) {
+    return (h, cx) => {
+      const next = h ? id : this.hovered === id ? null : this.hovered;
+      if (next !== this.hovered) { this.hovered = next; cx.notify(); }
+    };
+  }
+
+  reply(it, id, t) {
+    const blocks = splitBlocks(it.text);
+    return v_flex().id(id).w_full().gap(10).on_hover(this.hoverOf(id))
+      .children(blocks.map((b, i) => this.block(b, `${id}-b${i}`, t)))
+      .when(!it.live, (el) => el.child(this.copyRow(t, id, it.text)));
+  }
+
+  block(b, key, t) {
+    if (b.type === "code") {
+      const mono = settings()?.font_family;
+      const code = b.text.replace(/\t/g, "    ");
+      return v_flex().id(key).w_full().rounded(10).border_1().border_color(t.border).bg(tint(t.foreground, 0.04)).overflow_hidden()
+        .child(h_flex().pl(12).pr(4).h(30).items_center().border_b_1().border_color(t.border)
+          .child(div().flex_1().text_size(12).text_color(t.dim).child(b.lang || "code"))
+          .when(!b.open, (el) => el.child(this.copyButton(t, `${key}-copy`, "Copy code", b.text))))
+        .child(div().id(`${key}-scroll`).w_full().overflow_x_scroll()
+          .child(div().px(12).py(10).whitespace_nowrap().font_family(mono).text_size(13).child(code)));
+    }
+    if (b.type === "table") {
+      // Fixed column widths: a TextView in a flexible cell keeps its one-line width and spills out
+      // (Flockbook's finding). Widths from the longest cell, within limits; wide tables scroll.
+      // TextView draws at 16px whatever size is set around it (a mod can't change it): about 9px a
+      // character, 10 in the bold header; 10 per character plus the cell's 20px padding.
+      const cols = Math.max(...b.rows.map((r) => r.length));
+      const widths = Array.from({ length: cols }, (_, c) =>
+        Math.max(64, Math.min(400, 24 + 10 * Math.max(...b.rows.map((r) => String(r[c] ?? "").length)))));
+      return div().id(`${key}-scroll`).w_full().overflow_x_scroll()
+        .child(v_flex().flex_none().rounded(8).border_1().border_color(t.border).overflow_hidden().text_size(14)
+          .children(b.rows.map((r, ri) => h_flex().items_start()
+            .when(ri === 0, (el) => el.bg(tint(t.foreground, 0.06)))
+            .when(ri > 0, (el) => el.border_t_1().border_color(t.border))
+            // Aligned columns (from the separator row): the cell aligns its text and its content.
+            .children(widths.map((w, ci) => h_flex().w(w).flex_none().px(10).py(6)
+              .when(b.align?.[ci] === "right", (el) => el.justify_end().text_right())
+              .when(b.align?.[ci] === "center", (el) => el.justify_center().text_center())
+              .child(TextView.markdown(`${key}-${ri}-${ci}`, ri === 0 && r[ci] ? `**${r[ci]}**` : String(r[ci] ?? "")).selectable(true)))))));
+    }
+    return TextView.markdown(key, b.text).selectable(true);
   }
 
   // A file as a chip (its name, a file icon): in the composer and in sent messages alike.
@@ -931,13 +1177,15 @@ export default class Chat extends View {
     const id = `chat-${i}`;
     if (it.kind === "user") {
       const { files, text } = splitFileRefs(it.text);
-      return v_flex().id(id).w_full().items_end().gap(6)
+      return v_flex().id(id).w_full().items_end().gap(6).on_hover(this.hoverOf(id))
         .when(files.length > 0, (el) => el.child(h_flex().max_w(560).flex_wrap().justify_end().gap(6)
           .children(files.map((f, n) => div().id(`${id}-file-${n}`).tooltip(f.path).child(this.fileChip(t, f.name))))))
         .when(Boolean(text), (el) => el.child(div().max_w(560).px(16).py(10).rounded(18).bg(tint(t.foreground, 0.08))
-          .child(TextView.markdown(`${id}-md`, text).selectable(true))));
+          // Code and tables in your message draw as in Claude's replies.
+          .child(v_flex().gap(10).children(splitBlocks(text).map((b, i) => this.block(b, `${id}-b${i}`, t))))))
+        .child(this.copyRow(t, id, it.text, true));
     }
-    if (it.kind === "text") return div().id(id).w_full().child(TextView.markdown(`${id}-md`, it.text).selectable(true));
+    if (it.kind === "text") return this.reply(it, id, t);
     if (it.kind === "thinking") {
       const open = this.open.has(`think-${it.id}`);
       return v_flex().id(id).gap(6)
@@ -952,7 +1200,7 @@ export default class Chat extends View {
       if (it.answer || it.request !== this.waiting) return card;
       // The waiting card: keys answer it while it has the keyboard (not while its own-answer field
       // has it: typing there mustn't pick options). A press on it gives it the keyboard.
-      return card.track_focus(this.cardFocus)
+      return card.opacity(this.appeared?.has(it.request) ? 1 : 0).transition("opacity", 180).track_focus(this.cardFocus)
         .on_mouse_down("left", (_e, cx) => { this.cardFocus.focus(); cx.stop_propagation(); })
         .on_key_down((e, cx) => { if (this.cardFocus.is_focused?.() !== false) this.cardKey(it, e, cx); });
     }

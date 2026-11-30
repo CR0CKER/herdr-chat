@@ -69,7 +69,13 @@ turn, a resumed session):
 - `result`: one per turn: `subtype` (`success`; `error_during_execution` with
   `terminal_reason: aborted_streaming` after an interrupt), `is_error`, `result` (final text),
   `duration_ms`, `num_turns`, `total_cost_usd`, `usage`, `session_id`.
-- `rate_limit_event`: ignorable.
+- `rate_limit_event`: the account's usage windows, after each request:
+  `rate_limit_info.unifiedWindows.five_hour` and `.seven_day`, each `{utilization: 0–1, resetsAt:
+  <seconds>, status: allowed | allowed_warning | rejected, surpassedThreshold?}` (the top-level
+  `utilization` is missing on plain `allowed` events; the windows always had it, 120 events
+  checked 2026-11-30). The bridge writes them to `<state>/usage.json`; the composer shows
+  "5h 81% · 7d 53%" (warning colour at 90% or when not `allowed`; a window past its reset counts
+  as 0%; the tooltip says when each resets).
 
 ## Herdr agent status (OSC 7501)
 
@@ -130,6 +136,22 @@ herdr-core notes a blocked terminal to the terminal that started it (`<hc>t1g is
   plus `on_key_down`): digits answer or pick, Enter goes on or sends. The handler acts only while
   the card itself has the keyboard (`is_focused()`), not its own-answer field. A question's
   status for layouts is `blocked` with kind `question` (OSC 7501 and `status.json`).
+- **Replies in blocks**: `TextView.markdown` takes no style and draws code and tables plainly (no
+  box, no grid; Flockbook found the same), so replies are split (`splitBlocks`) into prose (TextView),
+  fenced code (a box in the terminal font with Copy; an unclosed fence while streaming runs to the
+  end) and pipe tables (a grid). A TextView in a flexible cell keeps its one-line width and spills
+  out, so table columns get fixed widths. Herdr has no group hover: a message's Copy row shows
+  while `on_hover` marks it.
+- **Since you left**: every 2 s the chat checks whether its tab is shown; back after 5 min or more
+  with new rows, a card above the composer says how long, Claude's messages, files edited and
+  commands run, with "Jump to where you left" (the window grows to that row and the scroll area
+  goes to its top: `scroll_to_item(0)`, as a plain `ScrollHandle` reaches only direct children).
+- **Fading in**: `.opacity(0)` on the first frame, then `.opacity(1)` with
+  `.transition("opacity", ms)` a frame later (`cx.timer.after(16, …)`), as Flockbook's cards.
+- **Other Herdr notes** (from Flockbook's RECIPE): `stop_propagation` on a press in an ancestor
+  can make TextView text unselectable (0.1.13–0.1.16); popups size to their content and ignore a
+  height (use `kind: "window"` with `frame: "none"`); "a `mod:<name>` section in keys.json stopped
+  every key" for them (ours works; watch for it).
 - **Slash commands**: the bridge writes the `initialize` answer to `<state>/commands.json`
   (`[{name, description, hint}]`, replaced whole) for the composer's "/" menu; the menu falls
   back to `system/init`'s names when it's missing (a bridge started by an older version). Up,

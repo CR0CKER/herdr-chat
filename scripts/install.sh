@@ -15,6 +15,8 @@ command -v python3 >/dev/null || { echo "herdr-chat needs python3" >&2; exit 1; 
 command -v claude >/dev/null || echo "warning: claude (Claude Code) is not on PATH; chats can't start without it" >&2
 mkdir -p "$HOME_DIR/mods/herdr-chat"
 cp "$REPO"/mods/herdr-chat/{main.js,mod.json,bridge.py} "$HOME_DIR/mods/herdr-chat/"
+mkdir -p "$HOME_DIR/mods/herdr-chat/icons"
+cp "$REPO"/mods/herdr-chat/icons/*.svg "$HOME_DIR/mods/herdr-chat/icons/"
 # keys.json: add our section (Shift+Tab switches the chat's permission mode); other keys stay.
 python3 -I - "$REPO/keys.json" "$HOME_DIR/keys.json" <<'PY'
 import json, os, sys

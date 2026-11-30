@@ -32,7 +32,7 @@ const extra = missing.map((name) => `const ${name} = () => {};`).join("\n");
 const dir = mkdtempSync(join(tmpdir(), "herdr-chat-view-"));
 const modPath = join(dir, "main.mjs");
 writeFileSync(modPath, `${stubs}\n${extra}\n${body}`);
-const { default: Chat, splitFileRefs, questionAnswers, modelLabel, menuModels } = await import(modPath);
+const { default: Chat, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine } = await import(modPath);
 rmSync(dir, { recursive: true });
 
 const DIR = "/state/s1";
@@ -356,4 +356,167 @@ test("choosing a model or effort asks Claude Code and shows it at once", async (
   c.model();
   assert.equal(c.pendingModel ?? null, null);
   assert.equal(c.pendingEffort ?? null, null);
+});
+
+// Claude's replies split into prose, code and tables (Herdr's TextView draws code and tables
+// plainly, so the chat draws those itself).
+test("prose, a code block and a table come apart in order", () => {
+  const text = "Intro text.\n\n```js\nconst a = 1;\n  indented();\n```\n\nThen a table:\n\n| Name | Size |\n|------|-----:|\n| a.js | 10 |\n| b \\| c | 20 |\n\nThe end.";
+  assert.deepEqual(splitBlocks(text), [
+    { type: "md", text: "Intro text.\n" },
+    { type: "code", lang: "js", text: "const a = 1;\n  indented();", open: false },
+    { type: "md", text: "\nThen a table:\n" },
+    { type: "table", rows: [["Name", "Size"], ["a.js", "10"], ["b | c", "20"]], align: [null, "right"] },
+    { type: "md", text: "\nThe end." },
+  ]);
+});
+
+test("a code block still streaming (no closing fence yet) runs to the end", () => {
+  assert.deepEqual(splitBlocks("Look:\n```python\nprint(1)\nprint(2"), [
+    { type: "md", text: "Look:" },
+    { type: "code", lang: "python", text: "print(1)\nprint(2", open: true },
+  ]);
+});
+
+test("a fence closes only with a fence of its kind at least as long", () => {
+  assert.deepEqual(splitBlocks("````md\n```js\ninner\n```\n````"), [
+    { type: "code", lang: "md", text: "```js\ninner\n```", open: false },
+  ]);
+  assert.deepEqual(splitBlocks("~~~\na\n```\n~~~"), [{ type: "code", lang: "", text: "a\n```", open: false }]);
+});
+
+test("pipes without a separator row stay prose", () => {
+  assert.deepEqual(splitBlocks("a | b\nc | d"), [{ type: "md", text: "a | b\nc | d" }]);
+});
+
+test("a table without outer pipes is a table too", () => {
+  assert.deepEqual(splitBlocks("x | y\n--|--\n1 | 2"), [{ type: "table", rows: [["x", "y"], ["1", "2"]], align: [null, null] }]);
+});
+
+test("plain text is one prose block", () => {
+  assert.deepEqual(splitBlocks("Just **text**."), [{ type: "md", text: "Just **text**." }]);
+  assert.deepEqual(splitBlocks(""), []);
+});
+
+// Since you left: what happened while the chat's tab wasn't shown (5 minutes or more).
+const ROWS = [
+  { kind: "user", text: "fix it" },
+  { kind: "text", text: "On it." },
+  { kind: "tool", name: "Edit", input: { file_path: "/w/src/a.js" } },
+  { kind: "tool", name: "Bash", input: { command: "npm test" } },
+  { kind: "tool", name: "Write", input: { file_path: "/w/README.md" } },
+  { kind: "tool", name: "Edit", input: { file_path: "/w/src/a.js" } },
+  { kind: "text", text: "Done." },
+];
+
+test("the summary counts Claude's messages, files edited once each, and commands", () => {
+  assert.deepEqual(sinceFacts(ROWS, 1), { messages: 2, files: ["a.js", "README.md"], commands: 1 });
+  assert.deepEqual(sinceFacts(ROWS, 7), { messages: 0, files: [], commands: 0 });
+});
+
+test("time away reads as minutes, hours or days", () => {
+  assert.equal(awayText(5 * 60e3), "5 min");
+  assert.equal(awayText(125 * 60e3), "2 h 5 min");
+  assert.equal(awayText(3 * 3600e3), "3 h");
+  assert.equal(awayText(50 * 3600e3), "2 days");
+});
+
+test("coming back after 5 minutes with new rows brings the card; a short look away doesn't", () => {
+  const c = chat();
+  const t0 = 1_000_000;
+  c.noteShown(true, t0, 3);
+  c.noteShown(false, t0 + 1000, 3);
+  c.noteShown(true, t0 + 1000 + 4 * 60e3, 6);          // 4 minutes: no card
+  assert.equal(c.since ?? null, null);
+  c.noteShown(false, t0 + 10 * 60e3, 6);
+  c.noteShown(true, t0 + 20 * 60e3, 9);                // 10 minutes, 3 new rows
+  assert.deepEqual(c.since, { away: 10 * 60e3, from: 6 });
+});
+
+test("coming back to nothing new brings no card", () => {
+  const c = chat();
+  c.noteShown(true, 0, 4);
+  c.noteShown(false, 1000, 4);
+  c.noteShown(true, 1000 + 30 * 60e3, 4);
+  assert.equal(c.since ?? null, null);
+});
+
+test("time away counts from the first check that found the tab hidden", () => {
+  const c = chat();
+  c.noteShown(true, 0, 2);
+  for (let t = 2000; t <= 10 * 60e3; t += 2000) c.noteShown(false, t, 2 + Math.floor(t / 60e3));
+  c.noteShown(true, 10 * 60e3 + 2000, 12);
+  assert.deepEqual(c.since, { away: 10 * 60e3, from: 2 });
+});
+
+test("a message that couldn't be handed over comes back into the composer", async () => {
+  const c = chat();
+  c.input = composer("please fix the tests");
+  c.send = () => Promise.reject(new Error("disk full"));
+  c.submit(cx);
+  assert.equal(c.input.state.text, "");          // cleared at once, as on success
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(c.input.state.text, "please fix the tests");
+  assert.deepEqual(c.pending, []);
+});
+
+test("text typed meanwhile stays after the returned message", async () => {
+  const c = chat();
+  c.input = composer("first");
+  let fail;
+  c.send = () => new Promise((_, reject) => { fail = reject; });
+  c.submit(cx);
+  c.input.state.text = "second";
+  fail(new Error("no"));
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(c.input.state.text, "first\nsecond");
+});
+
+test("a new waiting card fades in: drawn clear first, then shown", async () => {
+  reset();
+  const c = chat();
+  const timers = [];
+  const tcx = { notify() {}, timer: { after: (ms, f) => timers.push([ms, f]) } };
+  files.set(view(1), line({ k: "permission", request: "p1", tool: "Bash", input: { command: "ls" } }));
+  await c.load(tcx);
+  assert.equal(c.appeared?.has("p1") ?? false, false);
+  assert.equal(timers.length, 1);
+  timers[0][1](tcx);
+  assert.equal(c.appeared.has("p1"), true);
+});
+
+test("a table's separator row sets each column's alignment", () => {
+  const [table] = splitBlocks("| a | b | c | d |\n|:--|--:|:-:|---|\n| 1 | 2 | 3 | 4 |");
+  assert.deepEqual(table.align, ["left", "right", "center", null]);
+});
+
+// Usage windows (usage.json from Claude Code's rate_limit_event).
+const NOW = Date.UTC(2026, 10, 30, 10, 0) ;
+const USAGE = { five_hour: { used: 0.81, resets: NOW / 1000 + 3600, status: "allowed" },
+                seven_day: { used: 0.53, resets: NOW / 1000 + 4 * 86400, status: "allowed" } };
+
+test("the usage line shows each window's share used", () => {
+  assert.equal(usageLine(USAGE, NOW).text, "5h 81% · 7d 53%");
+  assert.equal(usageLine(USAGE, NOW).warn, false);
+});
+
+test("a window at 90% or flagged by Claude Code warns", () => {
+  assert.equal(usageLine({ ...USAGE, five_hour: { ...USAGE.five_hour, used: 0.9 } }, NOW).warn, true);
+  assert.equal(usageLine({ ...USAGE, seven_day: { ...USAGE.seven_day, status: "allowed_warning" } }, NOW).warn, true);
+});
+
+test("a window past its reset time counts as fresh", () => {
+  const old = { ...USAGE, five_hour: { used: 1, resets: NOW / 1000 - 60, status: "rejected" } };
+  assert.equal(usageLine(old, NOW).text, "5h 0% · 7d 53%");
+  assert.equal(usageLine(old, NOW).warn, false);
+});
+
+test("the tooltip says when each window resets", () => {
+  const tip = usageLine(USAGE, NOW).tip;
+  assert.match(tip, /^5-hour window: 81% used, resets in 1 h\n7-day window: 53% used, resets in 4 days$/);
+});
+
+test("no usage, no line", () => {
+  assert.equal(usageLine(null, NOW), null);
+  assert.equal(usageLine({}, NOW), null);
 });
