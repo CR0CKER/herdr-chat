@@ -218,6 +218,17 @@ function plainText(md) {
     .trim();
 }
 
+// The blocks of the composer's Logseq chips (tokens with a logseq- id), in order, once each.
+function chipBlocks(content) {
+  const out = [];
+  for (const { token } of [...(content?.tokens ?? [])].sort((a, b) => a.range.start - b.range.start)) {
+    if (!String(token?.id).startsWith("logseq-")) continue;
+    const uuid = /\(\(([0-9a-f-]{36})\)\)/i.exec(token.text ?? "")?.[1]?.toLowerCase();
+    if (uuid && !out.includes(uuid)) out.push(uuid);
+  }
+  return out;
+}
+
 // One call to Logseq's local API (logseq.Editor.*). The token comes from $LOGSEQ_API_TOKEN, else
 // macOS's Keychain (service logseq-api-token), and goes to curl on stdin: never on a command line,
 // in the chat's files or its logs. Exit 3: no token; curl's own codes otherwise (7: nothing
@@ -421,7 +432,7 @@ function toolLine(name, input, cwd) {
   }
 }
 
-export { splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine, sessionFor, splitBlockRefs, blockOutline, plainText };
+export { splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine, sessionFor, splitBlockRefs, blockOutline, plainText, chipBlocks };
 export default class Chat extends View {
   init(_props, cx) {
     const p = props() ?? {};
@@ -801,13 +812,33 @@ export default class Chat extends View {
   // the chat's folder when inside it, as Orca writes them. Each is an inline token: the composer
   // shows a chip with the file's name, while the field's text (what is sent) has the reference.
   dropFiles(paths, cx) {
-    const root = (this.cwd ?? "").replace(/\/+$/, "");
     const files = (paths ?? []).filter((p) => typeof p === "string" && p);
     if (!files.length) return;
     // One drop can reach more than one handler (the field and its wrapper): take it once.
     const key = files.join("\n"), now = Date.now();
     if (this.lastDrop && this.lastDrop.key === key && now - this.lastDrop.at < 500) return;
     this.lastDrop = { key, at: now };
+    // macOS's screenshot preview, dragged, is a file in a protected temporary folder that is
+    // deleted soon after (Claude Code couldn't read it): copied into the chat's folder first.
+    const fleeting = (p) => /\/TemporaryItems\/NSIRD_screencaptureui_[^/]+\//.test(p);
+    if (!files.some(fleeting)) return this.insertFiles(files, cx);
+    return (async () => {
+      const kept = [];
+      for (const p of files) {
+        if (!fleeting(p)) { kept.push(p); continue; }
+        const dest = `${this.dir}/pasted/${Date.now()}-${p.split("/").pop()}`;
+        await exec("mkdir", ["-p", `${this.dir}/pasted`]);
+        const r = await exec("cp", ["--", p, dest]);
+        if (r.code === 0) kept.push(dest);
+        else notify({ title: "Couldn't keep the screenshot", body: String(r.stderr ?? "").trim() || p, level: "error" });
+      }
+      if (kept.length) this.insertFiles(kept, cx);
+    })();
+  }
+
+  // Files as @ reference chips at the cursor (see dropFiles).
+  insertFiles(files, cx) {
+    const root = (this.cwd ?? "").replace(/\/+$/, "");
     const v = this.input.value();
     const { start, end } = this.input.selected_range();
     const before = v.slice(0, start), after = v.slice(end);
@@ -1152,10 +1183,17 @@ export default class Chat extends View {
       // itself and the chat's handler never hears them. The arrangement tested by hand on
       // 2026-11-29: a drop handler on the field AND on its immediate wrapper (the wrapper's ran;
       // without the field's, drops stopped again). dropFiles ignores a repeat of the same drop.
+      // The composer's Logseq blocks in full: a chip holds only what fits on its line.
+      .children(chipBlocks(this.input.content?.()).map((uuid, n) => {
+        const b = this.blocks?.get(uuid);
+        return h_flex().id(`chat-block-${n}`).items_start().gap(8).px(4).text_size(13).text_color(t.muted)
+          .child(div().mt(6).size(6).rounded_full().bg(t.accent).flex_none())
+          .child(div().flex_1().min_w(0).child(b?.state === "ok" ? b.title : `((${uuid}))`));
+      }))
       .child(div().id("chat-field").on_drop((e, cx) => this.dropFiles(e.paths, cx))
         .child(Textarea.new(this.input).w_full().text_size(15)
           .token((tk) => (String(tk.token.id).startsWith("logseq-") ? this.blockChip : this.fileChip)
-            .call(this, t, tk.token.label ?? tk.token.text, tk.selected, tk.line_height))
+            .call(this, t, tk.token.label ?? tk.token.text, tk.selected, tk.line_height, tk.available_width))
           .on_drop((e, cx) => this.dropFiles(e.paths, cx))))
       .child(h_flex().items_center().gap(8)
         .child(modeButton)
@@ -1360,11 +1398,14 @@ export default class Chat extends View {
   }
 
   // A Logseq block in the composer: its own text as plain text, with a bullet as Logseq draws one.
-  blockChip(t, title, selected = false, lineHeight = 24) {
-    return h_flex().h(Math.max(18, lineHeight - 2)).px(6).gap(5).items_center().rounded(6)
+  // A chip is one inline box, one line tall: it never gets wider than what's left of its line, and
+  // the composer shows the whole block above the field (see composer).
+  blockChip(t, title, selected = false, lineHeight = 24, width = null) {
+    return h_flex().h(Math.max(18, lineHeight - 2)).px(6).gap(5).items_center().rounded(6).overflow_hidden()
+      .when(width > 40, (el) => el.max_w(width - 2))
       .bg(tint(t.accent, selected ? 0.3 : 0.14)).text_color(t.foreground).text_size(13.5)
       .child(div().size(6).rounded_full().bg(t.accent).flex_none())
-      .child(title);
+      .child(div().min_w(0).truncate().child(title));
   }
 
   // A Logseq block in a sent message: its page, then the block and its children (12 lines until
