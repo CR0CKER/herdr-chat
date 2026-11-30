@@ -1480,7 +1480,7 @@ export default class Chat extends View {
           .child(svg(`${ICONS}/terminal.svg`).size(14)).child("Terminal"))
         .when(Boolean(usage), (el) => el.child(div().id("chat-usage").flex_none().px(6).text_size(12.5)
           .text_color(usage.warn ? t.blocked : t.dim).tooltip(usage.tip).child(usage.text)))
-        .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(t.dim).child(working ? "Enter adds to this turn · Alt+Enter queues" : ""))
+        .child(div().flex_1()) // keeps Send / Stop at the right (the keys are in the README)
         .child(working
           ? window()?.platform === "macos"
             // macOS: the send button's circle, with a white stop square.
