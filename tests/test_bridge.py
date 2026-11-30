@@ -1,4 +1,5 @@
 """Tests for bridge.py (standard library only: python3 -m unittest discover tests)."""
+import argparse
 import importlib.util
 import io
 import json
@@ -359,6 +360,117 @@ class StoppingTheBackgroundCopy(unittest.TestCase):
         got = bridge.stop_background(os.path.join(self.dir.name, "missing"), "s1", self.dir.name, dict(os.environ))
         self.assertEqual((got["event"], got["code"]), ("stop-background-failed", None))
         self.assertTrue(got["text"])
+
+
+class Launch(unittest.TestCase):
+    """How Claude Code is started (flags and environment found by ChmaraX/herdr-chat, checked
+    against Claude Code 2.1.332 on 2026-11-30)."""
+
+    def args(self, **kw):
+        base = {"resume": False, "session": "s1", "model": None, "effort": None, "mode": None}
+        base.update(kw)
+        return bridge.claude_args(argparse.Namespace(**base), "/bin/claude")
+
+    def test_thinking_comes_as_summaries(self):
+        a = self.args()
+        self.assertIn("--thinking-display", a)
+        self.assertEqual(a[a.index("--thinking-display") + 1], "summarized")
+
+    def test_a_new_session_and_a_resumed_one(self):
+        self.assertEqual(self.args()[self.args().index("--session-id") + 1], "s1")
+        r = self.args(resume=True)
+        self.assertEqual(r[r.index("--resume") + 1], "s1")
+        self.assertNotIn("--session-id", r)
+
+    def test_model_effort_and_mode_pass_through(self):
+        a = self.args(model="sonnet", effort="low", mode="plan")
+        for flag, value in (("--model", "sonnet"), ("--effort", "low"), ("--permission-mode", "plan")):
+            self.assertEqual(a[a.index(flag) + 1], value)
+        self.assertNotIn("--permission-mode", self.args(mode="default"))
+
+    def test_the_environment_asks_for_turn_states_and_drops_node_options(self):
+        env = bridge.claude_env({"PATH": "/usr/bin", "NODE_OPTIONS": "--max-old-space-size=1"}, "/x/bin")
+        self.assertEqual(env["CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS"], "1")
+        self.assertNotIn("NODE_OPTIONS", env)
+        self.assertEqual(env["PATH"], "/x/bin:/usr/bin")
+
+
+class TurnState(unittest.TestCase):
+    def test_session_state_changes_become_records(self):
+        with tempfile.TemporaryDirectory() as d:
+            view = bridge.View(d)
+            bridge.compact({"type": "system", "subtype": "session_state_changed", "state": "running"}, view)
+            bridge.compact({"type": "system", "subtype": "session_state_changed", "state": "idle"}, view)
+            self.assertEqual([(r["k"], r["state"]) for r in bridge.view_records(d)], [("state", "running"), ("state", "idle")])
+
+    def test_an_interrupt_is_overdue_after_eight_seconds_without_an_end(self):
+        self.assertFalse(bridge.interrupt_overdue(sent=100.0, ended=None, now=107.9))
+        self.assertTrue(bridge.interrupt_overdue(sent=100.0, ended=None, now=108.0))
+        self.assertTrue(bridge.interrupt_overdue(sent=100.0, ended=99.0, now=109.0))   # an end before the stop doesn't count
+        self.assertFalse(bridge.interrupt_overdue(sent=100.0, ended=103.0, now=120.0))
+
+
+class Requests(unittest.TestCase):
+    def test_a_permission_keeps_the_no_rule_flag(self):
+        with tempfile.TemporaryDirectory() as d:
+            view = bridge.View(d)
+            bridge.compact({"type": "control_request", "request_id": "r1", "request": {
+                "subtype": "can_use_tool", "tool_name": "Bash", "input": {"command": "rm -rf x"},
+                "permission_suggestions": [], "suppress_always_allow_rule": True}}, view)
+            self.assertIs(bridge.view_records(d)[0]["suppress"], True)
+
+    def test_a_withdrawn_request_closes_its_card(self):
+        with tempfile.TemporaryDirectory() as d:
+            view = bridge.View(d)
+            bridge.compact({"type": "control_cancel_request", "request_id": "r1"}, view)
+            self.assertEqual([(r["k"], r["request"], r["behavior"]) for r in bridge.view_records(d)], [("answer", "r1", "cancelled")])
+
+
+class TakingBack(unittest.TestCase):
+    """A queued message taken back: cancel_async_message {message_uuid} answers {cancelled: bool}
+    (checked against Claude Code 2.1.332, 2026-11-30)."""
+
+    def test_a_take_back_request_is_remembered(self):
+        msg = {"type": "control_request", "request_id": "c1", "request": {"subtype": "cancel_async_message", "message_uuid": "u1"}}
+        self.assertEqual(bridge.take_back(msg), ("c1", "u1"))
+        self.assertIsNone(bridge.take_back({"type": "control_request", "request_id": "x", "request": {"subtype": "interrupt"}}))
+
+    def test_the_answer_says_whether_it_was_in_time(self):
+        ok = {"type": "control_response", "response": {"subtype": "success", "request_id": "c1", "response": {"cancelled": True}}}
+        late = {"type": "control_response", "response": {"subtype": "success", "request_id": "c1", "response": {"cancelled": False}}}
+        self.assertEqual(bridge.unqueued_record({"c1": "u1"}, ok), {"k": "unqueued", "uuid": "u1", "ok": True})
+        self.assertEqual(bridge.unqueued_record({"c1": "u1"}, late), {"k": "unqueued", "uuid": "u1", "ok": False})
+        self.assertIsNone(bridge.unqueued_record({}, ok))
+
+
+class OneWriter(unittest.TestCase):
+    """Two Claude Code processes on one session both write its transcript; Claude Code doesn't stop
+    it. Its registry (~/.claude/sessions/<pid>.json: pid, sessionId, kind, entrypoint) says who has
+    a session open (ChmaraX/herdr-chat's approach)."""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+
+    def tearDown(self):
+        self.dir.cleanup()
+
+    def entry(self, pid, session, entrypoint="cli"):
+        with open(os.path.join(self.dir.name, f"{pid}.json"), "w") as f:
+            json.dump({"pid": pid, "sessionId": session, "kind": "interactive", "entrypoint": entrypoint}, f)
+
+    def test_live_processes_on_the_session_hold_it(self):
+        self.entry(101, "s1")
+        self.entry(102, "s1")
+        self.entry(103, "other")
+        alive = {101: True, 102: False, 103: True}
+        self.assertEqual(bridge.session_holders("s1", self.dir.name, lambda pid: alive[pid]),
+                         [{"pid": 101, "entrypoint": "cli"}])
+
+    def test_no_registry_and_broken_entries_hold_nothing(self):
+        self.assertEqual(bridge.session_holders("s1", os.path.join(self.dir.name, "missing"), lambda pid: True), [])
+        with open(os.path.join(self.dir.name, "7.json"), "w") as f:
+            f.write("{not json")
+        self.assertEqual(bridge.session_holders("s1", self.dir.name, lambda pid: True), [])
 
 
 if __name__ == "__main__":

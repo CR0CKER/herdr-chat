@@ -24,6 +24,17 @@ One JSON object per line in both directions.
   `system/init`'s `slash_commands` has the names only), plus models, agents, account.
 - A slash command is sent as an ordinary user message (`"content":"/name args"`): Claude Code
   expands it (a skill loads) as in the terminal app.
+- **Permission suggestions** (`permission_suggestions` on `can_use_tool`, seen 2026-11-30 for a
+  Bash command): `addRules` with `destination: "localSettings"` (saved to the project for good),
+  `addDirectories` (session), and `setMode acceptEdits` (session). "Allow for this chat" sends only
+  the rules and folders, each with `destination: "session"`: Claude Code then allowed the same
+  command again without asking, wrote no settings file and kept the mode. Not offered when the
+  request has `suppress_always_allow_rule`. A decline's `message` reaches Claude word for word.
+- **Plans** (`ExitPlanMode`, no suggestions): Approve sends `updatedPermissions: [{type: "setMode",
+  mode: "default" | "acceptEdits", destination: "session"}]` (checked: Claude Code switched to
+  acceptEdits and did the work); Keep planning denies with the typed feedback.
+- **Withdrawn requests**: `{"type":"control_cancel_request","request_id":…}` (ChmaraX/herdr-chat's
+  finding, not provoked here) closes the card as withdrawn.
 - **AskUserQuestion** (a question with options) arrives as a `can_use_tool` request like a
   permission (`tool_name: "AskUserQuestion"`, `requires_user_interaction: true`, `input.questions`:
   up to 4 of `{question, header, options: [{label, description}], multiSelect}`). Answer with
@@ -43,6 +54,25 @@ One JSON object per line in both directions.
   as a message also works ("Set effort level to low (this session only)") but would show as a turn.
   The bridge records `{"k":"model"}` / `{"k":"effort"}` when Claude Code accepts a change, and the
   effort it was started with.
+- **Launch details** (found by ChmaraX/herdr-chat, checked here 2026-11-30): `--thinking-display
+  summarized` (hidden flag; without it thinking blocks arrive empty); environment
+  `CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS=1` adds `system/session_state_changed {state: running |
+  idle}`: `idle` comes after the turn's `result` and is the real end of a turn (a queued message
+  can start another turn after a `result`); `NODE_OPTIONS` is removed (it breaks the CLI on Node).
+  The bridge records states as `{"k":"state"}`; the chat's "working" follows them when present.
+- **One writer per session**: two Claude Code processes on one session both write its transcript,
+  and Claude Code doesn't stop it. Its registry `~/.claude/sessions/<pid>.json` (`pid`,
+  `sessionId`, `kind`, `entrypoint`: `cli` for the terminal app, `sdk-cli` headless; both `kind:
+  "interactive"`) says who has a session open. Before resuming, the bridge waits up to 8 s for
+  other live holders (pid alive and named claude) to go, then refuses with the holder's pid; the
+  chat offers Resume (checked 2026-11-30 with a headless holder).
+- **Messages while Claude works** (ChmaraX/herdr-chat's finding, checked 2026-11-30): a `user`
+  record with `"priority": "next"` folds into the running turn at its next tool step (steering);
+  `"priority": "later"` runs as its own turn afterwards (the session stays `running` between).
+  With a `"uuid"`, `{"subtype":"cancel_async_message","message_uuid":…}` takes it back; the
+  answer says `{"cancelled": true}` if it was in time. Claude Code's echo carries its own uuid, so
+  the chat matches pending messages to echoes by text (recorded at most a second before sending).
+  The bridge records take-back answers as `{"k":"unqueued","uuid","ok"}`.
 - Interrupt the running turn:
   `{"type":"control_request","request_id":"<id>","request":{"subtype":"interrupt"}}`
 - Answer a permission request (echo its `request_id`):
@@ -161,6 +191,21 @@ herdr-core notes a blocked terminal to the terminal that started it (`<hc>t1g is
   can make TextView text unselectable (0.1.13–0.1.16); popups size to their content and ignore a
   height (use `kind: "window"` with `frame: "none"`); "a `mod:<name>` section in keys.json stopped
   every key" for them (ours works; watch for it).
+- **Keys after a keymap rebuild**: Herdr rebuilds its keymap whenever `keys.json` is written and
+  drops every binding mods made with `cx.bind_keys` (ChmaraX/herdr-chat, their issue #6; our own
+  install.sh writes keys.json). The chat watches the app home and binds again a second after
+  `keys.json`'s text or modification time changes; one chat claims each rebind (module state is
+  shared by every chat).
+- **Stop that doesn't stop**: if Claude Code hasn't ended a running turn 8 s after an interrupt,
+  the bridge ends it and says so; the chat offers Resume.
+- **Composer contexts**: the composer's key context follows its state: `HerdrChatSlash` ("/"
+  menu), `HerdrChatFiles` (the `@` picker: the word after an `@` at the cursor; files from
+  `git ls-files` in a repository, else a capped `find`, kept 30 s), `HerdrChatRecall` (empty, or
+  an untouched recalled message: Up/Down walk the sent messages), else `HerdrChatComposer`. Each
+  has its keys bound as `<context> > <Input context>`; Shift+Tab is bound in all of them. Enter
+  in the picker picks instead of sending.
+- **Edits as diffs**: Edit, MultiEdit and Write rows show removed/added lines (Write capped at 200)
+  and "+N −M" on the closed row; a permission card for an edit shows the diff before it's allowed.
 - **Slash commands**: the bridge writes the `initialize` answer to `<state>/commands.json`
   (`[{name, description, hint}]`, replaced whole) for the composer's "/" menu; the menu falls
   back to `system/init`'s names when it's missing (a bridge started by an older version). Up,

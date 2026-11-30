@@ -352,6 +352,34 @@ const MAC_CLIPBOARD = String.raw`function run(argv) {
   return JSON.stringify({});
 }`;
 
+// The chat's own keys (bound with cx.bind_keys; see bindKeys). Shift+Tab cycles the permission
+// mode, in the chat and in its text fields: a focused field (gpui-component's Input) binds Shift+Tab
+// itself, and only a binding in an enclosing context ("Parent > Child"; a space doesn't parse)
+// beats it. The field's context name isn't documented, so every name it may have is bound. While
+// the "/" menu is open the composer's context is HerdrChatSlash, where Up, Down, Tab and Esc move
+// through the menu.
+const KEY_BINDINGS = [
+  { keystroke: "shift-tab", action: "herdr-chat-cycle-mode", context: "HerdrChat" },
+  ...["Input", "TextArea", "Textarea", "Editor"].flatMap((c) => [
+    { keystroke: "shift-tab", action: "herdr-chat-cycle-mode", context: `HerdrChatComposer > ${c}` },
+    { keystroke: "alt-enter", action: "herdr-chat-queue", context: `HerdrChatComposer > ${c}` },
+    { keystroke: "shift-tab", action: "herdr-chat-cycle-mode", context: `HerdrChatSlash > ${c}` },
+    { keystroke: "shift-tab", action: "herdr-chat-cycle-mode", context: `HerdrChatRecall > ${c}` },
+    { keystroke: "shift-tab", action: "herdr-chat-cycle-mode", context: `HerdrChatFiles > ${c}` },
+    { keystroke: "up", action: "herdr-chat-file-up", context: `HerdrChatFiles > ${c}` },
+    { keystroke: "down", action: "herdr-chat-file-down", context: `HerdrChatFiles > ${c}` },
+    { keystroke: "tab", action: "herdr-chat-file-pick", context: `HerdrChatFiles > ${c}` },
+    { keystroke: "escape", action: "herdr-chat-file-close", context: `HerdrChatFiles > ${c}` },
+    { keystroke: "alt-enter", action: "herdr-chat-queue", context: `HerdrChatRecall > ${c}` },
+    { keystroke: "up", action: "herdr-chat-recall-up", context: `HerdrChatRecall > ${c}` },
+    { keystroke: "down", action: "herdr-chat-recall-down", context: `HerdrChatRecall > ${c}` },
+    { keystroke: "up", action: "herdr-chat-slash-up", context: `HerdrChatSlash > ${c}` },
+    { keystroke: "down", action: "herdr-chat-slash-down", context: `HerdrChatSlash > ${c}` },
+    { keystroke: "tab", action: "herdr-chat-slash-fill", context: `HerdrChatSlash > ${c}` },
+    { keystroke: "escape", action: "herdr-chat-slash-close", context: `HerdrChatSlash > ${c}` },
+  ]),
+];
+
 // Since you left: the card shows when the chat's tab comes back after this long, with new rows.
 const AWAY_MS = 5 * 60 * 1000;
 const EDIT_TOOLS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"]);
@@ -404,6 +432,57 @@ function usageLine(usage, now) {
   return parts.length ? { text: parts.join(" · "), warn, tip: tips.join("\n") } : null;
 }
 
+// "Allow for this chat": of a request's permission suggestions only rules and folders, each scoped to
+// the session. Claude Code suggests a rule saved to the project's local settings and a switch to
+// Accept edits too (seen 2026-11-30); passing those made "for this chat" permanent and changed the
+// mode. A session rule was honoured for the rest of the session, with no settings file written.
+function chatRules(suggestions) {
+  return (suggestions ?? []).filter((s) => s && (s.type === "addRules" || s.type === "addDirectories"))
+    .map((s) => ({ ...s, destination: "session" }));
+}
+
+// The rules as Claude Code writes them ("Bash(touch x)"), and the folders.
+function ruleText(suggestions) {
+  return chatRules(suggestions).flatMap((s) => s.type === "addRules"
+    ? (s.rules ?? []).map((r) => (r.ruleContent ? `${r.toolName}(${r.ruleContent})` : r.toolName))
+    : (s.directories ?? [])).join(" · ");
+}
+
+// An edit as diff lines ([sign, text]): Edit and MultiEdit as removed then added lines per change,
+// Write as all added (at most EDIT_LINES drawn; `more` counts the rest). null for other tools.
+const EDIT_LINES = 200;
+function editLines(name, input) {
+  const split = (text) => (text ? String(text).replace(/\n$/, "").split("\n") : []);
+  let changes;
+  if (name === "Edit") changes = [input ?? {}];
+  else if (name === "MultiEdit") changes = input?.edits ?? [];
+  else if (name === "Write") changes = [{ old_string: "", new_string: input?.content ?? "" }];
+  else return null;
+  const all = changes.flatMap((c) => [...split(c.old_string).map((l) => ["-", l]), ...split(c.new_string).map((l) => ["+", l])]);
+  return { lines: all.slice(0, EDIT_LINES), more: Math.max(0, all.length - EDIT_LINES),
+    added: all.filter(([s]) => s === "+").length, removed: all.filter(([s]) => s === "-").length };
+}
+
+// The @ file picker: the word typed after an @ (at the start or after a space) up to the cursor.
+function mentionAt(text, cursor) {
+  const m = String(text ?? "").slice(0, cursor).match(/(^|\s)@([^\s@"]*)$/);
+  if (!m) return null;
+  const after = String(text).slice(cursor);
+  if (after && !/^\s/.test(after)) return null; // the cursor is inside a word
+  return { at: cursor - m[2].length - 1, query: m[2] };
+}
+
+// Files matching the query: names starting with it, then names containing it, then paths.
+function fileMatches(files, query) {
+  const q = String(query ?? "").toLowerCase();
+  if (!q) return [...files];
+  const name = (f) => f.split("/").pop().toLowerCase();
+  const rank = (f) => (name(f).startsWith(q) ? 0 : name(f).includes(q) ? 1 : f.toLowerCase().includes(q) ? 2 : -1);
+  // Ties: shorter paths first (the top-level file is usually the one meant), then by name.
+  return files.map((f) => [rank(f), f]).filter(([r]) => r >= 0)
+    .sort((a, b) => a[0] - b[0] || a[1].length - b[1].length || a[1].localeCompare(b[1])).map(([, f]) => f);
+}
+
 // Effort levels as Claude Code names them, for people.
 const EFFORT_LABELS = { low: "Low", medium: "Medium", high: "High", xhigh: "Extra high", max: "Max", auto: "Auto" };
 
@@ -443,7 +522,7 @@ function toolLine(name, input, cwd) {
   }
 }
 
-export { splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine, sessionFor, blockOutline, plainText, chipMarkdown, fitLabel };
+export { mentionAt, fileMatches, editLines, chatRules, ruleText, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine, sessionFor, blockOutline, plainText, chipMarkdown, fitLabel };
 export default class Chat extends View {
   init(_props, cx) {
     const p = props() ?? {};
@@ -481,6 +560,10 @@ export default class Chat extends View {
     this.input.on("change", (_e, cx) => {
       const v = this.input.value();
       if (v !== this.slashText) { this.slashText = v; this.slashSel = 0; this.slashTop = 0; cx.notify(); }
+      // The @ file picker follows the word after an @ at the cursor.
+      const mention = mentionAt(v, this.input.selected_range?.()?.end ?? v.length);
+      if (JSON.stringify(mention) !== JSON.stringify(this.mention)) { this.mention = mention; this.fileSel = 0; this.fileTop = 0; cx.notify(); }
+      if (mention && !(this.files && Date.now() - this.files.at < 30000)) cx.spawn(async (cx) => this.loadFiles(cx));
       // A Logseq block reference typed or pasted turns into a chip once Logseq answers.
       if (v.includes("((")) cx.spawn(async (cx) => this.blockRefsToChips(cx));
     });
@@ -510,27 +593,35 @@ export default class Chat extends View {
       cx.notify();
     });
     this.otherInput.on("submit", (_e, cx) => { if (this.asking) this.questionEnter(this.asking.it, cx); });
+    // The waiting permission or plan card's reason field: sent with Decline / Keep planning.
+    this.reasonInput = TextareaState.new({ placeholder: "Why not? (optional, sent with Decline)" });
+    this.reasonInput.set_auto_grow?.(1, 4);
+    this.reasonInput.on("submit", (_e, cx) => {
+      const it = this.waitingItem;
+      if (it?.tool === "ExitPlanMode") this.keepPlanning(it); else if (it) this.decline(it);
+      cx.notify();
+    });
     // While the "/" menu is open the composer's context is "HerdrChatSlash" instead, where Up, Down,
     // Tab and Esc move through the menu (the text field binds them too, so they're scoped the same
     // way as Shift+Tab).
-    if (!checking() && !globalThis.__herdrChatKeys4) {
-      globalThis.__herdrChatKeys4 = true;
-      // The field's own context name isn't documented: bound under the names it may have (2026-11-28:
-      // one of them catches Shift+Tab with the cursor in the composer; "Parent > Child" is GPUI's
-      // syntax, a space between them doesn't parse).
-      try {
-        cx.bind_keys([
-          { keystroke: "shift-tab", action: "herdr-chat-cycle-mode", context: "HerdrChat" },
-          ...["Input", "TextArea", "Textarea", "Editor"].flatMap((c) => [
-            { keystroke: "shift-tab", action: "herdr-chat-cycle-mode", context: `HerdrChatComposer > ${c}` },
-            { keystroke: "shift-tab", action: "herdr-chat-cycle-mode", context: `HerdrChatSlash > ${c}` },
-            { keystroke: "up", action: "herdr-chat-slash-up", context: `HerdrChatSlash > ${c}` },
-            { keystroke: "down", action: "herdr-chat-slash-down", context: `HerdrChatSlash > ${c}` },
-            { keystroke: "tab", action: "herdr-chat-slash-fill", context: `HerdrChatSlash > ${c}` },
-            { keystroke: "escape", action: "herdr-chat-slash-close", context: `HerdrChatSlash > ${c}` },
-          ]),
-        ]);
-      } catch { globalThis.__herdrChatKeys4 = false; }
+    // The keymap is the application's and Herdr rebuilds it whenever keys.json is written, dropping
+    // every mod's bindings (ChmaraX/herdr-chat found it; our own install.sh writes keys.json). So the
+    // keys are bound when the first chat opens and again after each change of keys.json's text,
+    // by whichever chat sees the change first (module state is shared by every chat).
+    if (!checking()) {
+      if (globalThis.__herdrChatKeysText4 === undefined) { globalThis.__herdrChatKeysText4 = null; this.bindKeys(cx); }
+      cx.spawn(async (cx) => {
+        const file = `${appHome()}/keys.json`;
+        // A write of the same text may rebuild the keymap too: its modification time counts as well
+        // (`date -r` gives it on GNU and BSD alike).
+        const state = async () => `${(await exec("date", ["-r", file, "+%s"]).catch(() => null))?.stdout?.trim() ?? ""}\n${(await readTextFile(file).catch(() => null)) ?? ""}`;
+        const first = await state();
+        if (globalThis.__herdrChatKeysText4 === null) globalThis.__herdrChatKeysText4 = first;
+        for (;;) {
+          await watchFolder(appHome());
+          if (this.claimKeys(await state())) { await sleep(cx, 1000); this.bindKeys(cx); } // after Herdr's rebuild
+        }
+      });
     }
     if (checking()) return;
     // A chat opened by a switch starts its bridge a moment later: the "not running" bar waits a
@@ -728,14 +819,12 @@ export default class Chat extends View {
     let working = busy;
     const items = rows.slice();
     // Sent messages Claude Code hasn't echoed yet: shown at the end, and the chat counts as working.
-    // Claude Code echoes them in order, so each new echo retires the oldest pending one.
+    // Each ends with its own echo (the same text, recorded at most a second before it was sent: a
+    // steered message can overtake a queued one, and echoes carry Claude Code's own uuid) or when
+    // Claude Code confirms it was taken back in time.
     this.userCount = userCount;
-    if (this.pending?.length) {
-      const arrived = Math.max(0, this.userCount - (this.echoBase ?? this.userCount));
-      if (arrived) { this.pending.splice(0, arrived); this.echoBase += arrived; }
-      if (!this.pending.length) this.echoBase = null;
-    }
-    for (const text of this.pending ?? []) { items.push({ kind: "user", text }); working = true; }
+    if (this.pending?.length) this.pending = this.settlePending(this.pending.map((p) => (typeof p === "string" ? { text: p, at: 0 } : p)));
+    for (const p of this.pending ?? []) { items.push({ kind: "user", text: p.text, pending: p }); working = true; }
     this.mode = this.pendingMode ?? mode ?? "default";
     if (this.pendingMode && this.pendingMode === mode) this.pendingMode = null;
     this.initCommands = this.built.initCommands;
@@ -751,6 +840,7 @@ export default class Chat extends View {
   history() {
     const items = [], results = new Map(), answers = new Map();
     let working = false, running = false, init = null, ended = null, mode = null, userCount = 0, modelId = null, effort = null;
+    let states = false; // Claude Code reports session states: then idle, not a result, ends a turn
     const recs = this.recs;
     for (const r of recs) {
       if (r.k === "tool_result") results.set(r.id, r);
@@ -774,8 +864,9 @@ export default class Chat extends View {
         if (b.type === "tool_use") items.push({ kind: "tool", id: b.id, name: b.name, input: b.input, result: results.get(b.id) });
       }
       if (r.k === "permission") items.push({ kind: "permission", ...r, answer: answers.get(r.request)?.behavior, answers: answers.get(r.request)?.answers });
+      if (r.k === "state") { states = true; if (r.state === "running") working = true; if (r.state === "idle") working = false; }
       if (r.k === "result") {
-        working = false;
+        if (!states) working = false;
         if (r.error && r.reason !== "aborted_streaming") items.push({ kind: "error", text: `The turn ended with an error (${r.subtype}).` });
         if (r.reason === "aborted_streaming") items.push({ kind: "note", text: "Stopped" });
       }
@@ -785,6 +876,110 @@ export default class Chat extends View {
   }
 
   // ---- sending ------------------------------------------------------------------------------
+
+  // The pending messages still waiting: echoes and take-backs since they were sent settle them.
+  settlePending(pending) {
+    const gone = new Set(), claimed = new Set();
+    const oldest = Math.min(...pending.map((p) => p.at ?? 0)) - 1000;
+    for (let i = this.recs.length - 1; i >= 0; i--) {
+      const r = this.recs[i];
+      if (r.at !== undefined && r.at < oldest) break;
+      if (r.k === "unqueued" && r.ok) gone.add(r.uuid);
+    }
+    return pending.filter((p) => {
+      if (p.uuid && gone.has(p.uuid)) return false;
+      for (let i = this.recs.length - 1; i >= 0; i--) {
+        const r = this.recs[i];
+        if (r.at !== undefined && r.at < (p.at ?? 0) - 1000) break;
+        if (r.k === "user" && r.text === p.text && !claimed.has(r)) { claimed.add(r); return false; }
+      }
+      return true;
+    });
+  }
+
+  // ---- the @ file picker -------------------------------------------------------------------------
+
+  // The chat folder's files (git's list in a repository, else a capped find), kept 30 s.
+  async loadFiles(cx) {
+    if (this.filesLoading) return;
+    this.filesLoading = true;
+    try {
+      const script = 'git -C "$1" ls-files --cached --others --exclude-standard 2>/dev/null | head -20000 && [ "$(git -C "$1" rev-parse --is-inside-work-tree 2>/dev/null)" = true ] || ' +
+        '(cd "$1" && find . -type f -not -path "*/.git/*" -not -path "*/node_modules/*" 2>/dev/null | sed "s|^\\./||" | head -5000)';
+      const r = await exec("sh", ["-c", script, "sh", this.cwd || "."]);
+      this.files = { list: String(r.stdout ?? "").split("\n").filter(Boolean), at: Date.now() };
+    } catch { this.files = { list: [], at: Date.now() }; }
+    this.filesLoading = false;
+    cx?.notify?.();
+  }
+
+  // The picker's files for the @ query, or null when it's closed.
+  fileList() {
+    if (!this.mention || !this.files?.list?.length || this.mentionClosed === this.slashText) return null;
+    const list = fileMatches(this.files.list, this.mention.query).slice(0, 50);
+    return list.length ? list : null;
+  }
+
+  // Puts the file in as a chip where "@query" was typed.
+  pickFile(path, cx) {
+    const { at, query } = this.mention ?? {};
+    if (at === undefined) return;
+    const end = at + 1 + query.length;
+    const after = this.input.value().slice(end);
+    this.input.set_selected_range({ start: at, end });
+    const text = /[\s"'\\]/.test(path) ? `@"${path.replace(/"/g, '\\"')}"` : `@${path}`;
+    this.input.replace_with_token({ id: `file-${Date.now()}`, text, label: path.split("/").pop() || path });
+    if (!/^\s/.test(after)) this.input.replace(" ");
+    this.mention = null;
+    this.input.focus?.();
+    cx?.notify?.();
+  }
+
+  fileMove(step, cx) {
+    const list = this.fileList();
+    if (!list) return;
+    this.fileSel = ((this.fileSel ?? 0) + step + list.length) % list.length;
+    cx.notify();
+  }
+
+  // ---- recalling sent messages ----------------------------------------------------------------
+
+  // The messages you sent, oldest first (repeats in a row once).
+  sentPrompts() {
+    const out = [];
+    for (const it of this.built?.rows ?? []) if (it.kind === "user" && it.text && out.at(-1) !== it.text) out.push(it.text);
+    return out;
+  }
+
+  // Whether Up / Down walk the sent messages: the field is empty, or holds a recalled one untouched.
+  recalling() {
+    const text = this.slashText ?? "";
+    return !text.trim() || (this.recall != null && text === this.recall.text);
+  }
+
+  // step -1: an older message; +1: a newer one, and past the newest, an empty field again.
+  recallMove(step, cx) {
+    const list = this.sentPrompts();
+    if (!list.length) return;
+    let i = this.recall ? this.recall.i + step : step < 0 ? list.length - 1 : null;
+    if (i === null) return;
+    if (i >= list.length) { this.recall = null; this.input.set_value(""); this.slashText = ""; cx?.notify?.(); return; }
+    i = Math.max(0, i);
+    const text = list[i];
+    this.recall = { i, text };
+    this.input.set_value(text);
+    this.input.set_selected_range?.({ start: text.length, end: text.length });
+    this.slashText = text;
+    cx?.notify?.();
+  }
+
+  // Takes a steered or queued message back, if Claude Code hasn't taken it in yet.
+  takeBack(p, cx) {
+    if (!p?.uuid) return;
+    p.takingBack = true;
+    this.send({ type: "control_request", request_id: `takeback-${Date.now()}`, request: { subtype: "cancel_async_message", message_uuid: p.uuid } });
+    cx?.notify?.();
+  }
 
   async send(obj) {
     const name = `${Date.now()}-${String(this.sent++).padStart(4, "0")}.json`;
@@ -904,8 +1099,13 @@ export default class Chat extends View {
 
   slashClose(cx) { this.slashClosed = this.slashText; cx.notify(); }
 
-  submit(cx) {
+  // mode: while Claude works, "steer" (Enter: into this turn, at its next step) or "queue"
+  // (Alt+Enter: a turn of its own after this one). Idle, a message is sent as it is.
+  submit(cx, mode = "steer") {
     // Enter with the "/" menu open sends the chosen command, as Claude Code's terminal app does.
+    const file = this.fileList()?.[this.fileSel ?? 0];
+    if (file) { this.pickFile(file, cx); return; } // Enter in the @ picker picks, it doesn't send
+    this.recall = null;
     const chosen = this.slashList()?.[this.slashSel];
     const text = chosen ? `/${chosen.name}` : composedText(this.input).trim();
     if (!text) return;
@@ -913,14 +1113,16 @@ export default class Chat extends View {
     this.stick = this.follow = true;
     this.since = null;
     // Shown at once, as Claude's apps do, until Claude Code echoes it back (then it's in the records).
-    (this.pending ??= []).push(text);
-    this.echoBase ??= this.userCount ?? 0; // user messages echoed before the first pending one
+    const busy = this.model().working;
+    const p = { text, at: Date.now(), ...(busy ? { uuid: uuid(), priority: mode === "queue" ? "later" : "next" } : {}) };
+    (this.pending ??= []).push(p);
     // If the message can't be handed to the bridge, it goes back into the composer (before anything
     // typed since) instead of being lost.
-    Promise.resolve(this.send({ type: "user", message: { role: "user", content: text }, parent_tool_use_id: null })).catch((e) => {
-      const at = (this.pending ?? []).indexOf(text);
+    const msg = { type: "user", message: { role: "user", content: text }, parent_tool_use_id: null,
+      ...(p.uuid ? { uuid: p.uuid, priority: p.priority } : {}) };
+    Promise.resolve(this.send(msg)).catch((e) => {
+      const at = (this.pending ?? []).indexOf(p);
       if (at >= 0) this.pending.splice(at, 1);
-      if (!this.pending?.length) this.echoBase = null;
       const now = this.input.value();
       this.input.set_value(now.trim() ? `${text}\n${now}` : text);
       notify({ title: "Message not sent", body: String(e?.message ?? e), level: "error" });
@@ -963,11 +1165,44 @@ export default class Chat extends View {
 
   stop() { this.send({ type: "control_request", request_id: `stop-${Date.now()}`, request: { subtype: "interrupt" } }); }
 
-  answer(item, behavior, always, message) {
+  // Allow (with the given permission changes, or for this chat the session rules) or decline (with
+  // a message Claude reads word for word).
+  answer(item, behavior, always, message, permissions) {
+    const perms = permissions ?? (always ? chatRules(item.suggestions) : []);
     const response = behavior === "allow"
-      ? { behavior: "allow", updatedInput: item.input ?? {}, ...(always && item.suggestions?.length ? { updatedPermissions: item.suggestions } : {}) }
+      ? { behavior: "allow", updatedInput: item.input ?? {}, ...(perms.length ? { updatedPermissions: perms } : {}) }
       : { behavior: "deny", message: message ?? "The user declined this." };
     this.send({ type: "control_response", response: { subtype: "success", request_id: item.request, response } });
+  }
+
+  // What was typed in the waiting card's reason field (then cleared).
+  takeReason() {
+    const text = String(this.reasonInput?.value?.() ?? "").trim();
+    if (text) this.reasonInput.set_value("");
+    return text;
+  }
+
+  decline(it) { this.answer(it, "deny", false, this.takeReason() || undefined); }
+
+  // A plan: approved into a mode for the session, or sent back with the typed feedback.
+  approvePlan(it, mode) { this.takeReason(); this.answer(it, "allow", false, undefined, [{ type: "setMode", mode, destination: "session" }]); }
+
+  keepPlanning(it) {
+    const feedback = this.takeReason();
+    this.answer(it, "deny", false, feedback ? `${KEEP_PLANNING} Their feedback: ${feedback}` : KEEP_PLANNING);
+  }
+
+  // ---- key bindings ------------------------------------------------------------------------------
+
+  // Whether this chat binds the keys for keys.json's `text`: the first to see a new text does.
+  claimKeys(text) {
+    if (globalThis.__herdrChatKeysText4 === text) return false;
+    globalThis.__herdrChatKeysText4 = text;
+    return true;
+  }
+
+  bindKeys(cx) {
+    try { cx.bind_keys(KEY_BINDINGS); return true; } catch { return false; }
   }
 
   // ---- waiting cards: questions and keys --------------------------------------------------------
@@ -1030,14 +1265,15 @@ export default class Chat extends View {
       return;
     }
     if (it.tool === "ExitPlanMode") {
-      if (n === 1) this.answer(it, "allow", true);
-      if (n === 2) this.answer(it, "deny", false, KEEP_PLANNING);
+      if (n === 1) this.approvePlan(it, "default");
+      if (n === 2) this.approvePlan(it, "acceptEdits");
+      if (n === 3) this.keepPlanning(it);
       return;
     }
-    const always = it.suggestions?.length > 0;
+    const always = !it.suppress && chatRules(it.suggestions).length > 0;
     if (n === 1) this.answer(it, "allow", false);
     else if (n === 2 && always) this.answer(it, "allow", true);
-    else if (n === (always ? 3 : 2)) this.answer(it, "deny");
+    else if (n === (always ? 3 : 2)) this.decline(it);
   }
 
   async resume(cx) {
@@ -1061,7 +1297,8 @@ export default class Chat extends View {
     // After a wheel turn: still at the end? (Read here, once the scroll has moved.)
     if (this.wheeled) { this.wheeled = false; this.stick = this.atEnd(); }
     const column = (el) => h_flex().w_full().justify_center().child(el.w_full().max_w(MAX_WIDTH));
-    this.waiting = [...items].reverse().find((x) => x.kind === "permission" && !x.answer)?.request ?? null;
+    this.waitingItem = [...items].reverse().find((x) => x.kind === "permission" && !x.answer) ?? null;
+    this.waiting = this.waitingItem?.request ?? null;
     if (!this.waiting) this.asking = null;
     const from = Math.max(0, items.length - this.shown);
     const rows = items.slice(from).map((it, i) => this.item(it, from + i, t));
@@ -1148,6 +1385,7 @@ export default class Chat extends View {
         .child(current.label).child(svg(`${ICONS}/chevron-down.svg`).size(12)))
       .content(menu);
     const slash = this.slashList();
+    const files = slash ? null : this.fileList();
     const choices = menuModels(this.models, this.currentModel);
     const efforts = (this.models ?? []).find((m) => m.resolved === this.currentModel && m.value !== "default")?.efforts ?? [];
     // Wide enough for every effort level in one row (five at 13px: about 330px).
@@ -1184,11 +1422,20 @@ export default class Chat extends View {
       .content(modelMenu);
     const usage = usageLine(this.usage, Date.now());
     const card = v_flex().id("chat-composer").p(10).gap(6).rounded(18).bg(t.raised).border_1().border_color(t.border)
-      .key_context(slash ? "HerdrChatSlash" : "HerdrChatComposer")
+      // "/" menu open: HerdrChatSlash; empty or an untouched recalled message: HerdrChatRecall (Up and
+      // Down walk the sent messages); else HerdrChatComposer.
+      .key_context(slash ? "HerdrChatSlash" : files ? "HerdrChatFiles" : this.recalling() ? "HerdrChatRecall" : "HerdrChatComposer")
+      .on_action("herdr-chat-file-up", (_e, cx) => this.fileMove(-1, cx))
+      .on_action("herdr-chat-file-down", (_e, cx) => this.fileMove(1, cx))
+      .on_action("herdr-chat-file-pick", (_e, cx) => { const f = this.fileList()?.[this.fileSel ?? 0]; if (f) this.pickFile(f, cx); })
+      .on_action("herdr-chat-file-close", (_e, cx) => { this.mentionClosed = this.slashText; cx.notify(); })
+      .on_action("herdr-chat-recall-up", (_e, cx) => this.recallMove(-1, cx))
+      .on_action("herdr-chat-recall-down", (_e, cx) => this.recallMove(1, cx))
       .on_action("herdr-chat-slash-up", (_e, cx) => this.slashMove(-1, cx))
       .on_action("herdr-chat-slash-down", (_e, cx) => this.slashMove(1, cx))
       .on_action("herdr-chat-slash-fill", (_e, cx) => { const c = this.slashList()?.[this.slashSel]; if (c) this.slashFill(c, cx); })
       .on_action("herdr-chat-slash-close", (_e, cx) => this.slashClose(cx))
+      .on_action("herdr-chat-queue", (_e, cx) => this.submit(cx, "queue"))
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       // The field draws dropped files as chips (token renderer); with one it takes drops over
       // itself and the chat's handler never hears them. The arrangement tested by hand on
@@ -1213,7 +1460,7 @@ export default class Chat extends View {
           .child(svg(`${ICONS}/terminal.svg`).size(14)).child("Terminal"))
         .when(Boolean(usage), (el) => el.child(div().id("chat-usage").flex_none().px(6).text_size(12.5)
           .text_color(usage.warn ? t.blocked : t.dim).tooltip(usage.tip).child(usage.text)))
-        .child(div().flex_1().text_size(12.5).text_color(t.dim).child(working ? "Claude is working…" : ""))
+        .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(t.dim).child(working ? "Enter adds to this turn · Alt+Enter queues" : ""))
         .child(working
           ? window()?.platform === "macos"
             // macOS: the send button's circle, with a white stop square.
@@ -1231,6 +1478,7 @@ export default class Chat extends View {
             : roundButton("chat-send", svg(`${ICONS}/chevron-right.svg`).size(16), "Send", (_e, cx) => this.submit(cx), true)));
     return div().relative().mx(24).mb(16)
       .when(Boolean(slash), (el) => el.child(this.slashMenu(t, slash)))
+      .when(Boolean(files), (el) => el.child(this.fileMenu(t, files)))
       .child(card);
   }
 
@@ -1470,6 +1718,31 @@ export default class Chat extends View {
       .child(name);
   }
 
+  // The @ picker's menu, above the composer like the "/" menu: a window of SLASH_ROWS rows.
+  fileMenu(t, list) {
+    this.fileSel = Math.min(this.fileSel ?? 0, list.length - 1);
+    this.fileTop = this.fileTop ?? 0;
+    if (this.fileSel < this.fileTop) this.fileTop = this.fileSel;
+    if (this.fileSel >= this.fileTop + SLASH_ROWS) this.fileTop = this.fileSel - SLASH_ROWS + 1;
+    this.fileTop = Math.max(0, Math.min(this.fileTop, list.length - SLASH_ROWS));
+    return v_flex().id("chat-files").absolute().bottom_full().left(0).right(0).mb(6).p(6).rounded(12)
+      .bg(t.popover).border_1().border_color(t.border).shadow_lg().text_size(14)
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .children(list.slice(this.fileTop, this.fileTop + SLASH_ROWS).map((f, i) => {
+        const at = this.fileTop + i;
+        const slash = f.lastIndexOf("/");
+        return h_flex().id(`chat-file-${at}`).px(10).py(6).gap(8).rounded(8).items_center().cursor_pointer()
+          .when(at === this.fileSel, (el) => el.bg(tint(t.accent, 0.14)))
+          .hover((s) => s.bg(tint(t.foreground, 0.08)))
+          .on_click((_e, cx) => this.pickFile(f, cx))
+          .child(svg(`${ICONS}/file-text.svg`).size(14).flex_none().text_color(t.dim))
+          .child(div().flex_none().font_bold().child(f.slice(slash + 1)))
+          .when(slash > 0, (el) => el.child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(t.dim).child(f.slice(0, slash))));
+      }))
+      .child(div().px(10).pt(4).pb(2).text_size(12).text_color(t.dim)
+        .child(`${list.length === 50 ? "50+" : list.length} file${list.length === 1 ? "" : "s"} · ↑↓ choose · Tab or Enter adds · Esc closes`));
+  }
+
   // Floats above the composer: the matching commands, a window of SLASH_ROWS around the choice.
   slashMenu(t, list) {
     this.slashSel = Math.min(this.slashSel, list.length - 1);
@@ -1509,7 +1782,13 @@ export default class Chat extends View {
           .child(v_flex().gap(10).children(splitBlocks(text).map((b, i) => (b.type === "code" || b.type === "table")
             ? this.block(b, `${id}-b${i}`, t) : this.userText(b.text, `${id}-b${i}`, t, toggle))))))
         .children(opened.map((uuid, n) => this.blockCard(t, uuid, `${id}-block-${n}`)))
-        .child(this.copyRow(t, id, it.text, true));
+        .when(Boolean(it.pending?.priority), (el) => el.child(h_flex().gap(8).items_center().text_size(12).text_color(t.dim)
+          .child(it.pending.priority === "later" ? "Queued for after this turn" : "Added to this turn at Claude's next step")
+          .child(div().id(`${id}-take-back`).cursor_pointer().text_color(t.accent).hover((s) => s.opacity(0.8))
+            .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+            .when(!it.pending.takingBack, (el) => el.on_click((_e, cx) => this.takeBack(it.pending, cx)))
+            .child(it.pending.takingBack ? "Taking back…" : "Take back"))))
+        .when(!it.pending?.priority, (el) => el.child(this.copyRow(t, id, it.text, true)));
     }
     if (it.kind === "text") return this.reply(it, id, t);
     if (it.kind === "thinking") {
@@ -1536,15 +1815,30 @@ export default class Chat extends View {
 
   // Plan mode's end: Claude's plan, to approve (it then works in the mode it asks to switch to) or
   // to send back.
+  // The reason / feedback field of the waiting card (one at a time, so one field serves).
+  reasonField(t, id, placeholder) {
+    return div().id(`${id}-reason`).px(10).py(6).rounded(8).bg(tint(t.foreground, 0.05))
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .child(Textarea.new(this.reasonInput).w_full().text_size(14));
+  }
+
+  done(t, id, ok, label) {
+    return h_flex().id(id).gap(8).items_center().text_size(13).text_color(t.dim)
+      .child(svg(`${ICONS}/${ok ? "check" : "x"}.svg`).size(13)).child(label);
+  }
+
   planCard(it, id, t) {
-    if (it.answer) return h_flex().id(id).gap(8).items_center().text_size(13).text_color(t.dim)
-      .child(svg(`${ICONS}/${it.answer === "allow" ? "check" : "x"}.svg`).size(13)).child(it.answer === "allow" ? "Plan approved" : "Kept planning");
+    if (it.answer) return this.done(t, id, it.answer === "allow", it.answer === "allow" ? "Plan approved" : it.answer === "cancelled" ? "Plan withdrawn" : "Kept planning");
+    const waiting = it.request === this.waiting;
     return v_flex().id(id).p(16).gap(12).rounded(12).bg(t.raised).border_1().border_color(tint(t.accent, 0.5))
       .child(div().font_bold().child("Claude's plan"))
       .child(TextView.markdown(`${id}-plan`, String(it.input?.plan ?? "")).selectable(true))
-      .child(h_flex().gap(8)
-        .child(this.button(t, `${id}-approve`, "Approve plan", true, () => this.answer(it, "allow", true)))
-        .child(this.button(t, `${id}-keep`, "Keep planning", false, () => this.answer(it, "deny", false, KEEP_PLANNING))));
+      .when(waiting, (el) => el.child(this.reasonField(t, id)))
+      .child(h_flex().gap(8).flex_wrap()
+        .child(this.button(t, `${id}-approve`, "Approve", true, () => this.approvePlan(it, "default")))
+        .child(this.button(t, `${id}-approve-edits`, "Approve, accept edits", false, () => this.approvePlan(it, "acceptEdits")))
+        .child(this.button(t, `${id}-keep`, "Keep planning", false, () => this.keepPlanning(it)))
+        .when(waiting, (el) => el.child(div().flex_1()).child(div().text_size(12).text_color(t.dim).child("1 · 2 · 3, or type feedback and Enter"))));
   }
 
   // AskUserQuestion: one question at a time (up to 4), options as numbered rows (one answer, or
@@ -1601,19 +1895,29 @@ export default class Chat extends View {
     const mono = settings()?.font_family;
     const block = (text) => div().w_full().px(12).py(8).rounded(8).bg(tint(t.foreground, 0.05)).font_family(mono).text_size(12.5)
       .text_color(t.muted).child(String(text ?? ""));
-    const diff = (it.name === "Edit" && it.input?.old_string != null) ? v_flex().w_full().rounded(8).overflow_hidden().font_family(mono).text_size(12.5)
-      .children([...String(it.input.old_string).split("\n").map((l, k) => div().id(`${id}-o${k}`).px(12).bg(tint(t.ansi1, 0.12)).child(`− ${l}`)),
-        ...String(it.input.new_string ?? "").split("\n").map((l, k) => div().id(`${id}-n${k}`).px(12).bg(tint(t.ansi2, 0.12)).child(`+ ${l}`))]) : null;
+    const edit = editLines(it.name, it.input);
+    const diff = edit ? this.diffView(edit, id, t) : null;
     return v_flex().id(id).gap(6)
       .child(h_flex().id(`${id}-head`).gap(8).items_center().cursor_pointer().text_size(13.5).text_color(failed ? t.ansi1 : t.muted)
         .on_click((_e, cx) => { open ? this.open.delete(it.id) : this.open.add(it.id); cx.notify(); })
         .child(done ? svg(icon.includes("/") ? icon : `${ICONS}/${icon}.svg`).size(14).flex_none() : svg(`${ICONS}/spinner.svg`).size(14).flex_none().text_color(t.working).spin(900))
         .child(div().flex_1().min_w(0).truncate().child(line))
+        // How much an edit changes, as Claude's apps show it.
+        .when(Boolean(edit) && edit.added + edit.removed > 0, (el) => el.child(h_flex().flex_none().gap(4).text_size(12.5)
+          .child(div().text_color(t.ansi2).child(`+${edit.added}`)).child(div().text_color(t.ansi1).child(`−${edit.removed}`))))
         .child(svg(`${ICONS}/chevron-${open ? "down" : "right"}.svg`).size(12).flex_none().text_color(t.dim)))
       .when(open, (el) => el.child(v_flex().pl(22).gap(6)
         .when(Boolean(diff), (e) => e.child(diff))
         .when(!diff && it.input && Object.keys(it.input).length > 0, (e) => e.child(block(it.name === "Bash" ? it.input.command : JSON.stringify(it.input, null, 2))))
         .when(Boolean(it.result?.text), (e) => e.child(block(it.result.text)))));
+  }
+
+  // Diff lines in the terminal font: removed on red, added on green.
+  diffView(edit, id, t) {
+    return v_flex().w_full().rounded(8).overflow_hidden().font_family(settings()?.font_family).text_size(12.5)
+      .children(edit.lines.map(([sign, text], k) => div().id(`${id}-d${k}`).px(12).whitespace_nowrap()
+        .bg(tint(sign === "+" ? t.ansi2 : t.ansi1, 0.12)).child(`${sign === "+" ? "+" : "−"} ${text}`)))
+      .when(edit.more > 0, (el) => el.child(div().px(12).py(2).text_color(t.dim).child(`… ${edit.more} more lines`)));
   }
 
   permission(it, id, t) {
@@ -1622,14 +1926,22 @@ export default class Chat extends View {
     const [line] = toolLine(it.tool, it.input, this.cwd);
     const mono = settings()?.font_family;
     const detail = it.tool === "Bash" ? it.input?.command : it.input?.file_path ?? JSON.stringify(it.input ?? {});
-    if (it.answer) return h_flex().id(id).gap(8).items_center().text_size(13).text_color(t.dim)
-      .child(svg(`${ICONS}/${it.answer === "allow" ? "check" : "x"}.svg`).size(13)).child(`${it.answer === "allow" ? "Allowed" : "Declined"}: ${line}`);
+    if (it.answer) return this.done(t, id, it.answer === "allow", `${it.answer === "allow" ? "Allowed" : it.answer === "cancelled" ? "Withdrawn" : "Declined"}: ${line}`);
+    const waiting = it.request === this.waiting;
+    const always = !it.suppress && chatRules(it.suggestions).length > 0;
     return v_flex().id(id).p(14).gap(10).rounded(12).bg(t.raised).border_1().border_color(tint(t.blocked, 0.6))
       .child(div().font_bold().child(`Allow Claude to ${it.description ? it.description.charAt(0).toLowerCase() + it.description.slice(1) : line}?`))
       .child(div().px(12).py(8).rounded(8).bg(tint(t.foreground, 0.05)).font_family(mono).text_size(12.5).text_color(t.muted).child(String(detail ?? "")))
-      .child(h_flex().gap(8)
+      // An edit shows what it changes before it's allowed (scrolls when long).
+      .when(Boolean(editLines(it.tool, it.input)), (el) => el.child(div().id(`${id}-diff`).max_h(240).overflow_y_scroll()
+        .child(this.diffView(editLines(it.tool, it.input), id, t))))
+      .when(waiting, (el) => el.child(this.reasonField(t, id)))
+      .child(h_flex().gap(8).flex_wrap().items_center()
         .child(this.button(t, `${id}-allow`, "Allow", true, () => this.answer(it, "allow", false)))
-        .when(it.suggestions?.length > 0, (el) => el.child(this.button(t, `${id}-always`, "Allow for this chat", false, () => this.answer(it, "allow", true))))
-        .child(this.button(t, `${id}-deny`, "Decline", false, () => this.answer(it, "deny"))));
+        .when(always, (el) => el.child(this.button(t, `${id}-always`, "Allow for this chat", false, () => this.answer(it, "allow", true))))
+        .child(this.button(t, `${id}-deny`, "Decline", false, () => this.decline(it)))
+        .when(waiting, (el) => el.child(div().flex_1()).child(div().text_size(12).text_color(t.dim).child(always ? "1 · 2 · 3" : "1 · 2"))))
+      // What "for this chat" covers, as Claude Code writes rules.
+      .when(always, (el) => el.child(div().text_size(12).text_color(t.dim).child(`For this chat: ${ruleText(it.suggestions)}`)));
   }
 }

@@ -37,7 +37,7 @@ const extra = missing.map((name) => `const ${name} = () => {};`).join("\n");
 const dir = mkdtempSync(join(tmpdir(), "herdr-chat-view-"));
 const modPath = join(dir, "main.mjs");
 writeFileSync(modPath, `${stubs}\n${extra}\n${body}`);
-const { default: Chat, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine, sessionFor, blockOutline, plainText, chipMarkdown, fitLabel } = await import(modPath);
+const { default: Chat, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine, sessionFor, chatRules, ruleText, editLines, mentionAt, fileMatches, blockOutline, plainText, chipMarkdown, fitLabel } = await import(modPath);
 rmSync(dir, { recursive: true });
 
 const DIR = "/state/s1";
@@ -810,4 +810,262 @@ test("a chip's label is cut to the width left on its line", () => {
   assert.ok(long.startsWith(cut.slice(0, -1).trimEnd()));
   assert.equal(fitLabel(long, undefined).length, 60);
   assert.equal(fitLabel(long, 10), "…");
+});
+
+// Turn state (system/session_state_changed, recorded by the bridge as {k:"state"}).
+test("with session states, a result alone doesn't end working; idle does", async () => {
+  reset();
+  const c = chat();
+  files.set(view(1), line({ k: "bridge", event: "start" }) + line({ k: "state", state: "running" })
+    + line({ k: "user", text: "hi" }) + line({ k: "result", subtype: "success" }));
+  await c.load(cx);
+  assert.equal(c.model().working, true);                 // a queued turn may follow
+  files.set(view(1), line({ k: "bridge", event: "start" }) + line({ k: "state", state: "running" })
+    + line({ k: "user", text: "hi" }) + line({ k: "result", subtype: "success" }) + line({ k: "state", state: "idle" }));
+  await c.load(cx);
+  assert.equal(c.model().working, false);
+});
+
+test("without session states (older bridges), the result ends working as before", async () => {
+  reset();
+  const c = chat();
+  files.set(view(1), line({ k: "bridge", event: "start" }) + line({ k: "user", text: "hi" }) + line({ k: "result", subtype: "success" }));
+  await c.load(cx);
+  assert.equal(c.model().working, false);
+});
+
+// Herdr rebuilds its keymap whenever keys.json is written and drops every mod's bindings
+// (ChmaraX/herdr-chat's finding); the chat binds again once per change of keys.json's text.
+test("the keys are bound again once per change of keys.json, by one chat", () => {
+  delete globalThis.__herdrChatKeysText4;
+  const a = chat(), b = chat();
+  assert.equal(a.claimKeys('{"a":1}'), true);    // first look: bind
+  assert.equal(b.claimKeys('{"a":1}'), false);   // same text: another chat leaves it
+  assert.equal(b.claimKeys('{"a":2}'), true);    // keys.json changed: bind again
+  assert.equal(a.claimKeys('{"a":2}'), false);
+});
+
+test("binding asks Herdr once for the whole set", () => {
+  const calls = [];
+  const c = chat();
+  assert.equal(c.bindKeys({ bind_keys: (list) => { calls.push(list); } }), true);
+  assert.equal(calls.length, 1);
+  assert.ok(calls[0].some((k) => k.keystroke === "shift-tab" && k.context === "HerdrChat"));
+  assert.ok(calls[0].some((k) => k.keystroke === "escape" && k.context === "HerdrChatSlash > Input"));
+  assert.equal(c.bindKeys({ bind_keys: () => { throw new Error("bad chord"); } }), false);
+});
+
+// Permission suggestions as Claude Code 2.1.332 sends them for `touch marker.txt` (2026-11-30):
+// a rule saved to the project's local settings, the folder, and a switch to Accept edits.
+const SUGGESTIONS = [
+  { type: "addRules", rules: [{ toolName: "Bash", ruleContent: "touch marker.txt" }], behavior: "allow", destination: "localSettings" },
+  { type: "addDirectories", directories: ["/w/proj"], destination: "session" },
+  { type: "setMode", mode: "acceptEdits", destination: "session" },
+];
+
+test("allowing for this chat keeps only rules and folders, scoped to the session", () => {
+  assert.deepEqual(chatRules(SUGGESTIONS), [
+    { type: "addRules", rules: [{ toolName: "Bash", ruleContent: "touch marker.txt" }], behavior: "allow", destination: "session" },
+    { type: "addDirectories", directories: ["/w/proj"], destination: "session" },
+  ]);
+  assert.deepEqual(chatRules([{ type: "setMode", mode: "acceptEdits", destination: "session" }]), []);
+  assert.deepEqual(chatRules(undefined), []);
+});
+
+test("the rule reads as Claude Code writes rules", () => {
+  assert.equal(ruleText(SUGGESTIONS), "Bash(touch marker.txt) · /w/proj");
+  assert.equal(ruleText([{ type: "addRules", rules: [{ toolName: "WebFetch" }] }]), "WebFetch");
+});
+
+function answered(c) { const out = sent(c); return () => out.map((o) => o.response.response); }
+
+test("Allow for this chat sends the session-scoped rules, and isn't offered when suppressed", () => {
+  const c = chat();
+  const got = answered(c);
+  c.answer({ request: "p1", input: { command: "touch marker.txt" }, suggestions: SUGGESTIONS }, "allow", true);
+  assert.deepEqual(got()[0].updatedPermissions, chatRules(SUGGESTIONS));
+  const keyed = chat(); const k = answered(keyed);
+  keyed.cardKey({ kind: "permission", tool: "Bash", request: "p2", input: {}, suggestions: SUGGESTIONS, suppress: true }, { key: "2" }, cx);
+  assert.equal(k()[0].behavior, "deny");          // 2 is Decline when there is no "for this chat"
+});
+
+test("a decline sends the typed reason, or a plain one", () => {
+  const c = chat();
+  const got = answered(c);
+  c.reasonInput = composer("check the folder first");
+  c.cardKey({ kind: "permission", tool: "Bash", request: "p1", input: {}, suggestions: [] }, { key: "2" }, cx);
+  assert.deepEqual(got()[0], { behavior: "deny", message: "check the folder first" });
+  c.reasonInput = composer("");
+  c.cardKey({ kind: "permission", tool: "Bash", request: "p2", input: {}, suggestions: [] }, { key: "2" }, cx);
+  assert.equal(got()[1].message, "The user declined this.");
+});
+
+test("a plan: 1 approves, 2 approves and accepts edits, 3 keeps planning with the feedback", () => {
+  const plan = { kind: "permission", tool: "ExitPlanMode", request: "x", input: { plan: "do it" } };
+  const c = chat();
+  const got = answered(c);
+  c.reasonInput = composer("");
+  c.cardKey(plan, { key: "1" }, cx);
+  c.cardKey(plan, { key: "2" }, cx);
+  c.reasonInput = composer("also add tests");      // typed before 3 (approving clears the field)
+  c.cardKey(plan, { key: "3" }, cx);
+  const [a, b, k] = got();
+  assert.deepEqual(a.updatedPermissions, [{ type: "setMode", mode: "default", destination: "session" }]);
+  assert.deepEqual(b.updatedPermissions, [{ type: "setMode", mode: "acceptEdits", destination: "session" }]);
+  assert.equal(k.behavior, "deny");
+  assert.match(k.message, /also add tests/);
+});
+
+test("a withdrawn request's card says so", async () => {
+  reset();
+  const c = chat();
+  files.set(view(1), line({ k: "permission", request: "p9", tool: "Bash", input: { command: "ls" } })
+    + line({ k: "answer", request: "p9", behavior: "cancelled" }));
+  await c.load(cx);
+  assert.equal(c.model().items[0].answer, "cancelled");
+});
+
+// Steering and queueing while Claude works (Claude Code 2.1.332, 2026-11-30): a user message with
+// priority "next" folds into the running turn, "later" runs after it; both carry a uuid so they can
+// be taken back (cancel_async_message). Echoes carry Claude Code's own uuid, so pending messages
+// are matched to echoes by their text.
+async function workingChat() {
+  reset();
+  const c = chat();
+  files.set(view(1), line({ k: "bridge", event: "start" }) + line({ k: "state", state: "running" }) + line({ k: "user", text: "do the thing" }));
+  await c.load(cx);
+  c.model();
+  return c;
+}
+
+test("while Claude works, Enter steers and Alt+Enter queues; idle sends plainly", async () => {
+  const c = await workingChat();
+  const out = sent(c);
+  c.input = composer("also add tests");
+  c.submit(cx);
+  c.input = composer("then update the README");
+  c.submit(cx, "queue");
+  assert.equal(out[0].priority, "next");
+  assert.equal(out[1].priority, "later");
+  assert.ok(out[0].uuid && out[1].uuid && out[0].uuid !== out[1].uuid);
+  reset();
+  const idle = chat();
+  const sentIdle = sent(idle);
+  idle.input = composer("hello");
+  idle.submit(cx);
+  assert.equal(sentIdle[0].priority, undefined);
+  assert.equal(sentIdle[0].uuid, undefined);
+});
+
+test("pending messages end when their own echo arrives, in any order", async () => {
+  const c = await workingChat();
+  sent(c);
+  c.input = composer("queued first"); c.submit(cx, "queue");
+  c.input = composer("steered second"); c.submit(cx);
+  files.set(view(1), line({ k: "bridge", event: "start" }) + line({ k: "state", state: "running" }) + line({ k: "user", text: "do the thing" })
+    + line({ k: "user", text: "steered second" }));            // the steer arrives before the queued one
+  await c.load(cx);
+  const texts = c.model().items.map((i) => i.text);
+  assert.deepEqual(texts, ["do the thing", "steered second", "queued first"]);
+  assert.deepEqual(c.pending.map((p) => p.text), ["queued first"]);
+});
+
+test("taking a message back asks Claude Code; it goes only if that was in time", async () => {
+  const c = await workingChat();
+  const out = sent(c);
+  c.input = composer("never mind this"); c.submit(cx, "queue");
+  const uuid = out[0].uuid;
+  c.takeBack(c.pending[0], cx);
+  assert.deepEqual(out[1].request, { subtype: "cancel_async_message", message_uuid: uuid });
+  files.set(view(1), line({ k: "bridge", event: "start" }) + line({ k: "state", state: "running" }) + line({ k: "user", text: "do the thing" })
+    + line({ k: "unqueued", uuid, ok: false }));
+  await c.load(cx);
+  assert.equal(c.model().items.at(-1).text, "never mind this");  // too late: it stays
+  files.set(view(1), line({ k: "bridge", event: "start" }) + line({ k: "state", state: "running" }) + line({ k: "user", text: "do the thing" })
+    + line({ k: "unqueued", uuid, ok: true }));
+  await c.load(cx);
+  assert.deepEqual(c.model().items.map((i) => i.text), ["do the thing"]);
+  assert.deepEqual(c.pending, []);
+});
+
+// Edits as diffs: Edit (old_string/new_string), MultiEdit (edits[]), Write (content: all added).
+test("an edit reads as removed and added lines, with counts", () => {
+  const d = editLines("Edit", { file_path: "/w/a.js", old_string: "a\nb", new_string: "a\nc\nd" });
+  assert.deepEqual(d.lines, [["-", "a"], ["-", "b"], ["+", "a"], ["+", "c"], ["+", "d"]]);
+  assert.deepEqual([d.added, d.removed], [3, 2]);
+});
+
+test("several edits and a new file read the same way; other tools have none", () => {
+  const m = editLines("MultiEdit", { edits: [{ old_string: "x", new_string: "y" }, { old_string: "p", new_string: "" }] });
+  assert.deepEqual(m.lines, [["-", "x"], ["+", "y"], ["-", "p"]]);
+  const w = editLines("Write", { content: "one\ntwo\n" });
+  assert.deepEqual(w.lines, [["+", "one"], ["+", "two"]]);
+  assert.equal(editLines("Bash", { command: "ls" }), null);
+});
+
+test("a long new file is cut, and says how much more there is", () => {
+  const w = editLines("Write", { content: Array.from({ length: 250 }, (_, i) => `l${i}`).join("\n") });
+  assert.equal(w.lines.length, 200);
+  assert.equal(w.more, 50);
+  assert.equal(w.added, 250);
+});
+
+// Up / Down in an empty composer walk the messages you sent (as a shell's history does).
+test("Up recalls sent messages, newest first; Down walks back to an empty field", async () => {
+  reset();
+  const c = chat();
+  files.set(view(1), line({ k: "user", text: "first" }) + line({ k: "assistant", id: "m", blocks: [{ type: "text", text: "ok" }] })
+    + line({ k: "user", text: "second" }));
+  await c.load(cx);
+  c.model();
+  c.input = composer("");
+  c.recallMove(-1, cx); assert.equal(c.input.state.text, "second");
+  c.recallMove(-1, cx); assert.equal(c.input.state.text, "first");
+  c.recallMove(-1, cx); assert.equal(c.input.state.text, "first");     // the oldest stays
+  c.recallMove(1, cx); assert.equal(c.input.state.text, "second");
+  c.recallMove(1, cx); assert.equal(c.input.state.text, "");          // past the newest: empty again
+  assert.equal(c.recall ?? null, null);
+});
+
+test("recall is on in an empty field and on an untouched recalled message, off once edited", async () => {
+  reset();
+  const c = chat();
+  files.set(view(1), line({ k: "user", text: "hello" }));
+  await c.load(cx);
+  c.model();
+  c.input = composer("");
+  c.slashText = "";
+  assert.equal(c.recalling(), true);
+  c.recallMove(-1, cx);
+  c.slashText = "hello";
+  assert.equal(c.recalling(), true);
+  c.slashText = "hello there";
+  assert.equal(c.recalling(), false);
+});
+
+// The @ file picker.
+test("the @ query is the word being typed after an @ at the cursor", () => {
+  assert.deepEqual(mentionAt("look at @src/ma", 15), { at: 8, query: "src/ma" });
+  assert.deepEqual(mentionAt("@", 1), { at: 0, query: "" });
+  assert.equal(mentionAt("mail me@example", 15), null);       // not after a space or the start
+  assert.equal(mentionAt("@src/a.js done", 14), null);         // the cursor is past it
+  assert.equal(mentionAt("@done ", 6), null);
+  assert.equal(mentionAt("@src/a.js", 4), null);              // the cursor is inside a word: picking would split it
+});
+
+test("files rank by name start, then name, then path", () => {
+  const files = ["docs/readme-old.md", "src/main.js", "README.md", "tests/main.test.mjs", "lib/domain.js"];
+  assert.deepEqual(fileMatches(files, "ma"), ["src/main.js", "tests/main.test.mjs", "lib/domain.js"]);
+  assert.deepEqual(fileMatches(files, "readme"), ["README.md", "docs/readme-old.md"]);
+  assert.deepEqual(fileMatches(files, "docs/"), ["docs/readme-old.md"]);
+  assert.equal(fileMatches(files, "").length, 5);
+});
+
+test("picking a file puts its chip where the @query was", () => {
+  const c = chat();
+  c.input = composer("look at @src/ma please", 15);
+  c.mention = { at: 8, query: "src/ma" };
+  c.pickFile("src/main.js", cx);
+  assert.equal(c.input.state.text, "look at @src/main.js please");
+  assert.deepEqual(c.input.state.tokens.map((t) => t.token.label), ["main.js"]);
 });
