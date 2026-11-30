@@ -37,7 +37,7 @@ const extra = missing.map((name) => `const ${name} = () => {};`).join("\n");
 const dir = mkdtempSync(join(tmpdir(), "herdr-chat-view-"));
 const modPath = join(dir, "main.mjs");
 writeFileSync(modPath, `${stubs}\n${extra}\n${body}`);
-const { default: Chat, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine, sessionFor, chatRules, ruleText, editLines, mentionAt, fileMatches, blockOutline, plainText, chipMarkdown, fitLabel } = await import(modPath);
+const { default: Chat, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine, sessionFor, chatRules, ruleText, editLines, mentionAt, fileMatches, blockOutline, plainText, chipMarkdown, fitLabel, fitColumns } = await import(modPath);
 rmSync(dir, { recursive: true });
 
 const DIR = "/state/s1";
@@ -1068,4 +1068,17 @@ test("picking a file puts its chip where the @query was", () => {
   c.pickFile("src/main.js", cx);
   assert.equal(c.input.state.text, "look at @src/main.js please");
   assert.deepEqual(c.input.state.tokens.map((t) => t.token.label), ["main.js"]);
+});
+
+// A table wider than the chat scrolled sideways, with nothing on screen to say so: its last column
+// read as cut off (2026-11-30, a 4-column table with one long cell). Columns now fit the width
+// there is: the widest give way first (their text wraps), the narrow keep theirs.
+test("table columns fit the width there is, the widest giving way first", () => {
+  assert.deepEqual(fitColumns([200, 120, 120, 400], 1000), [200, 120, 120, 400]); // fits: unchanged
+  const fit = fitColumns([240, 140, 140, 400], 700);
+  assert.equal(fit.reduce((a, b) => a + b, 0), 700);
+  assert.deepEqual(fit.slice(1, 3), [140, 140]);           // narrow columns keep their width
+  assert.ok(fit[3] <= 400 && fit[0] <= 240 && fit[3] >= fit[0] - 1, String(fit));
+  assert.deepEqual(fitColumns([400, 400, 400], 150), [400, 400, 400]); // can't fit at 64 each: scrolls
+  assert.deepEqual(fitColumns([200, 300], undefined), [200, 300]);    // width not known yet
 });

@@ -240,6 +240,26 @@ function fitLabel(label, width) {
   return max <= 1 ? "…" : `${text.slice(0, max - 1).trimEnd()}…`;
 }
 
+// Column widths that fit `width`: unchanged when they fit; else the narrow columns keep theirs and
+// the wide ones share what's left equally (water-filling), their text wrapping. Too narrow for 64
+// px a column, or width not known yet: unchanged (the table scrolls).
+function fitColumns(natural, width) {
+  const total = natural.reduce((a, b) => a + b, 0);
+  if (!(width > 0) || total <= width || width < 64 * natural.length) return natural;
+  const out = [...natural];
+  const order = natural.map((w, i) => [w, i]).sort((a, b) => a[0] - b[0]);
+  let left = width;
+  for (let k = 0; k < order.length; k++) {
+    const share = left / (order.length - k);
+    if (order[k][0] <= share) { left -= order[k][0]; continue; }
+    const rest = order.slice(k);
+    rest.forEach(([, i], n) => { out[i] = n < rest.length - 1 ? Math.floor(share) : 0; });
+    out[rest[rest.length - 1][1]] = left - Math.floor(share) * (rest.length - 1);
+    break;
+  }
+  return out;
+}
+
 // One call to Logseq's local API (logseq.Editor.*). The token comes from $LOGSEQ_API_TOKEN, else
 // macOS's Keychain (service logseq-api-token), and goes to curl on stdin: never on a command line,
 // in the chat's files or its logs. Exit 3: no token; curl's own codes otherwise (7: nothing
@@ -522,7 +542,7 @@ function toolLine(name, input, cwd) {
   }
 }
 
-export { mentionAt, fileMatches, editLines, chatRules, ruleText, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine, sessionFor, blockOutline, plainText, chipMarkdown, fitLabel };
+export { mentionAt, fileMatches, editLines, chatRules, ruleText, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine, sessionFor, blockOutline, plainText, chipMarkdown, fitLabel, fitColumns };
 export default class Chat extends View {
   init(_props, cx) {
     const p = props() ?? {};
@@ -1578,13 +1598,20 @@ export default class Chat extends View {
     }
     if (b.type === "table") {
       // Fixed column widths: a TextView in a flexible cell keeps its one-line width and spills out
-      // (Flockbook's finding). Widths from the longest cell, within limits; wide tables scroll.
+      // (Flockbook's finding). Widths from the longest cell, within limits, then fitted (below).
       // TextView draws at 16px whatever size is set around it (a mod can't change it): about 9px a
       // character, 10 in the bold header; 10 per character plus the cell's 20px padding.
       const cols = Math.max(...b.rows.map((r) => r.length));
-      const widths = Array.from({ length: cols }, (_, c) =>
+      const natural = Array.from({ length: cols }, (_, c) =>
         Math.max(64, Math.min(400, 24 + 10 * Math.max(...b.rows.map((r) => String(r[c] ?? "").length)))));
+      // Fitted to the width there is (measured; 2 px for the border), so nothing hides off to the
+      // side: a table that scrolled sideways showed no sign of it.
+      this.tableWidths ??= new Map();
+      const widths = fitColumns(natural, (this.tableWidths.get(key) ?? 0) - 2);
       return div().id(`${key}-scroll`).w_full().overflow_x_scroll()
+        .on_size_change((size, cx) => {
+          if (Math.abs((this.tableWidths.get(key) ?? 0) - size.width) > 1) { this.tableWidths.set(key, size.width); cx.notify(); }
+        })
         .child(v_flex().flex_none().rounded(8).border_1().border_color(t.border).overflow_hidden().text_size(14)
           .children(b.rows.map((r, ri) => h_flex().items_start()
             .when(ri === 0, (el) => el.bg(tint(t.foreground, 0.06)))
