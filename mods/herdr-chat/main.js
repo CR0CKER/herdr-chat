@@ -178,6 +178,19 @@ function splitFileRefs(text) {
   return { files, text: files.length ? rest.replace(/[ \t]{2,}/g, " ").trim() : String(text ?? "") };
 }
 
+// What the composer sends: its text with each token's own text (a file's @ reference) in the
+// token's place. On Linux value() has the token's text already; on macOS (2026-11-30) value()
+// left tokens out, so a dropped file showed as a chip and went missing from the message.
+// content() keeps them on both: each range gets the token's text, whatever the field put there.
+function composedText(input) {
+  const content = typeof input.content === "function" ? input.content() : null;
+  if (!content || typeof content.text !== "string") return input.value();
+  let out = content.text;
+  const spans = [...(content.tokens ?? [])].sort((a, b) => b.range.start - a.range.start);
+  for (const { range, token } of spans) out = out.slice(0, range.start) + token.text + out.slice(range.end);
+  return out;
+}
+
 // The answers AskUserQuestion takes back: {<question>: <answer>}. Several picks are joined with
 // ", " in the options' order, an own answer replaces the picks, unanswered questions are left out
 // (headless Claude Code 2.1.332 reads them so, checked 2026-11-29).
@@ -782,7 +795,7 @@ export default class Chat extends View {
   submit(cx) {
     // Enter with the "/" menu open sends the chosen command, as Claude Code's terminal app does.
     const chosen = this.slashList()?.[this.slashSel];
-    const text = chosen ? `/${chosen.name}` : this.input.value().trim();
+    const text = chosen ? `/${chosen.name}` : composedText(this.input).trim();
     if (!text) return;
     this.input.set_value("");
     this.stick = this.follow = true;
@@ -1086,7 +1099,12 @@ export default class Chat extends View {
           .text_color(usage.warn ? t.blocked : t.dim).tooltip(usage.tip).child(usage.text)))
         .child(div().flex_1().text_size(12.5).text_color(t.dim).child(working ? "Claude is working…" : ""))
         .child(working
-          ? roundButton("chat-stop", div().size(10).rounded(2).bg(t.foreground), "Stop", () => this.stop(), false)
+          ? window()?.platform === "macos"
+            // macOS: the send button's circle, with a white stop square.
+            ? div().id("chat-stop").size(28).flex_none().flex().items_center().justify_center().rounded_full()
+              .cursor_pointer().bg(t.accent).hover((s) => s.opacity(0.85)).tooltip("Stop").on_click(() => this.stop())
+              .child(div().size(9).rounded(2).bg(t.accent_foreground))
+            : roundButton("chat-stop", div().size(10).rounded(2).bg(t.foreground), "Stop", () => this.stop(), false)
           : window()?.platform === "macos"
             // macOS: Messages' send button, a white arrow up on the accent colour, faded while
             // there's nothing to send. Typing redraws the composer (the "change" handler).

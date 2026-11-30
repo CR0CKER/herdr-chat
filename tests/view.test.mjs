@@ -146,8 +146,28 @@ function composer(text, cursor = text.length) {
       const start = put(token.text);
       state.tokens.push({ range: { start, end: start + token.text.length }, token });
     },
+    content: () => ({ text: state.text, tokens: state.tokens.map((t) => ({ ...t })) }),
     focus: () => { state.focused = true; },
   };
+}
+
+// The same field as it behaved on macOS (2026-11-30): a dropped file showed as a chip, yet the
+// message went out without its @ reference. value() leaves a token out there; content() keeps it.
+function macComposer(text, cursor = text.length) {
+  const f = composer(text, cursor);
+  const plain = () => {
+    let out = f.state.text;
+    for (const { range } of [...f.state.tokens].sort((a, b) => b.range.start - a.range.start)) out = out.slice(0, range.start) + out.slice(range.end);
+    return out;
+  };
+  return { ...f, value: plain, content: () => {
+    const ranges = [...f.state.tokens].sort((a, b) => a.range.start - b.range.start);
+    let shift = 0;
+    return { text: plain(), tokens: ranges.map(({ range, token }) => {
+      const at = range.start - shift; shift += range.end - range.start;
+      return { range: { start: at, end: at }, token };
+    }) };
+  } };
 }
 
 test("dropped files become @ references, relative inside the chat's folder, quoted when needed", () => {
@@ -617,4 +637,26 @@ test("a tab whose session can't be told is refused, not given another session", 
   try {
     await assert.rejects(sessionFor("t13", null), /Couldn't tell which Claude Code session/);
   } finally { leaveWorld(); }
+});
+
+test("a dropped file goes out with the message where value() leaves its token out (macOS)", () => {
+  const c = chat();
+  let sent = null;
+  c.send = (obj) => { sent = obj; return Promise.resolve(); };
+  c.input = macComposer("");
+  c.dropFiles(["/Users/n/Desktop/Screenshot 2026-11-30 at 09.13.00.png"], cx);
+  c.input.replace("are these icons correct?");
+  assert.equal(c.input.value().trim(), "are these icons correct?"); // what went out before
+  c.submit(cx);
+  assert.equal(sent.message.content, '@"/Users/n/Desktop/Screenshot 2026-11-30 at 09.13.00.png" are these icons correct?');
+});
+
+test("where value() has the token's text already, it isn't doubled (Linux)", () => {
+  const c = chat();
+  let sent = null;
+  c.send = (obj) => { sent = obj; return Promise.resolve(); };
+  c.input = composer("see");
+  c.dropFiles(["/work/x.png"], cx);
+  c.submit(cx);
+  assert.equal(sent.message.content, "see @/work/x.png");
 });
