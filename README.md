@@ -65,7 +65,7 @@ Claude Chat View is unofficial. It is not affiliated with Anthropic or Herdr.
 ## Install
 
 ```sh
-scripts/install.sh            # copies mods/herdr-chat into ~/.config/herdr-app/mods, adds its key
+scripts/install.sh            # copies mods/herdr-chat into ~/.config/herdr-app/mods, adds its keys
 scripts/install.sh --remove   # removes it (the chats' history stays)
 ```
 
@@ -75,8 +75,8 @@ Start a chat in the shown space, in the focused terminal's folder:
 herdr-app do mod.open '{"name":"herdr-chat"}'
 ```
 
-or bind that in `keys.json`, e.g. `"ctrl-shift-j": "mod.open:herdr-chat"`. Inside a chat,
-`herdr-chat.terminal` continues it in the terminal app.
+or press Shift+Cmd+T (Ctrl+Shift+T on Linux), which the installer binds to that in `keys.json`.
+Inside a chat, `herdr-chat.terminal` continues it in the terminal app.
 
 ### With a layout
 
