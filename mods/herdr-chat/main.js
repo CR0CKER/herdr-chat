@@ -265,6 +265,14 @@ function fitColumns(natural, width) {
   return out;
 }
 
+// A table cell as plain text, which wraps in its column (a TextView there ran on over the next
+// column; 2026-11-30): a cell that is all bold stays bold, other Markdown gives its words.
+function tableCell(md) {
+  const raw = String(md ?? "").trim();
+  const whole = /^\*\*(.+)\*\*$/.exec(raw);
+  return { text: plainText(whole ? whole[1] : raw), bold: Boolean(whole) };
+}
+
 // One call to Logseq's local API (logseq.Editor.*). The token comes from $LOGSEQ_API_TOKEN, else
 // macOS's Keychain (service logseq-api-token), and goes to curl on stdin: never on a command line,
 // in the chat's files or its logs. Exit 3: no token; curl's own codes otherwise (7: nothing
@@ -556,7 +564,7 @@ function toolLine(name, input, cwd) {
   }
 }
 
-export { mentionAt, fileMatches, editLines, chatRules, ruleText, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine, sessionFor, blockOutline, plainText, chipMarkdown, fitLabel, fitColumns, keyBindings };
+export { mentionAt, fileMatches, editLines, chatRules, ruleText, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine, sessionFor, blockOutline, plainText, chipMarkdown, fitLabel, fitColumns, keyBindings, tableCell };
 export default class Chat extends View {
   init(_props, cx) {
     const p = props() ?? {};
@@ -1666,7 +1674,8 @@ export default class Chat extends View {
             .children(widths.map((w, ci) => h_flex().w(w).flex_none().px(10).py(6)
               .when(b.align?.[ci] === "right", (el) => el.justify_end().text_right())
               .when(b.align?.[ci] === "center", (el) => el.justify_center().text_center())
-              .child(TextView.markdown(`${key}-${ri}-${ci}`, ri === 0 && r[ci] ? `**${r[ci]}**` : String(r[ci] ?? "")).selectable(true)))))));
+              .child(((c) => div().id(`${key}-${ri}-${ci}`).w_full().min_w(0).text_size(15)
+                .when(ri === 0 || c.bold, (el) => el.font_bold()).child(c.text))(tableCell(r[ci]))))))));
     }
     return TextView.markdown(key, b.text).selectable(true);
   }

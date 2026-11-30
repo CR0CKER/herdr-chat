@@ -37,7 +37,7 @@ const extra = missing.map((name) => `const ${name} = () => {};`).join("\n");
 const dir = mkdtempSync(join(tmpdir(), "herdr-chat-view-"));
 const modPath = join(dir, "main.mjs");
 writeFileSync(modPath, `${stubs}\n${extra}\n${body}`);
-const { default: Chat, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine, sessionFor, chatRules, ruleText, editLines, mentionAt, fileMatches, blockOutline, plainText, chipMarkdown, fitLabel, fitColumns, keyBindings } = await import(modPath);
+const { default: Chat, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine, sessionFor, chatRules, ruleText, editLines, mentionAt, fileMatches, blockOutline, plainText, chipMarkdown, fitLabel, fitColumns, keyBindings, tableCell } = await import(modPath);
 rmSync(dir, { recursive: true });
 
 const DIR = "/state/s1";
@@ -1187,4 +1187,14 @@ test("Shift+Enter is left to the field; plain Enter sends", () => {
   c.onSubmit({}, cx);
   assert.equal(out.length, 1);
   assert.equal(out[0].message.content, "line one\nline two");
+});
+
+// Table cells drawn with Herdr's TextView didn't wrap in a narrowed column: the text ran on over
+// the next one (2026-11-30). Cells are plain text now, which wraps: a cell that is all bold stays
+// bold, other Markdown gives its words.
+test("a table cell's Markdown becomes plain text, bold when the whole cell is", () => {
+  assert.deepEqual(tableCell("**−33,220**"), { text: "−33,220", bold: true });
+  assert.deepEqual(tableCell("23 impressions, 2 clicks (8.7% CTR), $6.73"), { text: "23 impressions, 2 clicks (8.7% CTR), $6.73", bold: false });
+  assert.deepEqual(tableCell("`main.js` and [docs](https://x.y)"), { text: "main.js and docs", bold: false });
+  assert.deepEqual(tableCell(""), { text: "", bold: false });
 });
