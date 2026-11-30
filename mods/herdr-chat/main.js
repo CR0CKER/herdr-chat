@@ -578,7 +578,7 @@ export default class Chat extends View {
     this.stick = true;
     this.input = TextareaState.new({ placeholder: "Reply to Claude…" });
     this.input.set_auto_grow(1, 10);
-    this.input.on("submit", (_e, cx) => this.submit(cx));
+    this.input.on("submit", (e, cx) => this.onSubmit(e, cx));
     // Ctrl+V with no text on the clipboard (a file copied in Files, or an image): the field finds
     // nothing to paste and says so; the chat then asks the system clipboard itself.
     this.input.on("paste_other", (_e, cx) => cx.spawn(async (cx) => this.pasteFiles(cx)));
@@ -1130,7 +1130,14 @@ export default class Chat extends View {
 
   // mode: while Claude works, "steer" (Enter: into this turn, at its next step) or "queue"
   // (Alt+Enter: a turn of its own after this one). Idle, a message is sent as it is.
-  // Option+Enter on macOS: a line break at the cursor, nothing sent.
+  // Enter in the field: sends. The field reports Enter with its modifiers as "submit" (it sent the
+  // message on Shift+Enter too, 2026-11-30): Shift or Alt with Enter is a new line instead.
+  onSubmit(e, cx) {
+    if (e?.shift || e?.alt) this.newline(cx);
+    else this.submit(cx);
+  }
+
+  // Shift+Enter, and Option+Enter on macOS: a line break at the cursor, nothing sent.
   newline(cx) {
     this.input.replace("\n");
     cx.notify();
