@@ -174,6 +174,11 @@ herdr-core notes a blocked terminal to the terminal that started it (`<hc>t1g is
   `sessionId` and the `cwd` it started in. Switching a tab to a chat continues that session in
   that folder: resumed when `~/.claude/projects/<cwd>/<sessionId>.jsonl` exists, else started
   empty with `--session-id` under the same id.
+- **Logseq** (checked 2026-11-30 against Logseq's API server, `127.0.0.1:12315`): `POST /api` with
+  `{method, args}` and `Authorization: Bearer <token>`. A block reference is resolved with
+  `logseq.Editor.getBlock(uuid, {includeChildren: true})` (null when unknown) and its page with
+  `logseq.Editor.getPage(block.page.id)` (`originalName`). The token goes to curl on stdin
+  (`-H @-`), never on a command line. curl exits 7 when nothing listens and 22 on a 401.
 - **Background copies** (2.1.332): a Claude Code session whose terminal closes keeps running in the
   background, and `claude --resume` of it fails with "That session is running in the
   background". `claude stop` wants the background session's short id, not the session id (it

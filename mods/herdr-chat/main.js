@@ -178,6 +178,51 @@ function splitFileRefs(text) {
   return { files, text: files.length ? rest.replace(/[ \t]{2,}/g, " ").trim() : String(text ?? "") };
 }
 
+// Logseq block references, ((uuid)), as Logseq's "Copy block ref" writes them. The chat shows the
+// block (with its children) from Logseq's local API; the message keeps the reference for Claude.
+const BLOCK_REF = /\(\(([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\)\)/gi;
+function splitBlockRefs(text) {
+  const blocks = [];
+  const rest = String(text ?? "").replace(BLOCK_REF, (_all, uuid) => {
+    const id = uuid.toLowerCase();
+    if (!blocks.includes(id)) blocks.push(id);
+    return "";
+  });
+  return { blocks, text: blocks.length ? rest.replace(/[ \t]{2,}/g, " ").replace(/ +([,.;:!?])/g, "$1").trim() : String(text ?? "") };
+}
+
+// A block and its children as Markdown: the block's text, then its children as a nested list.
+// Property lines (id:: …, collapsed:: true) are Logseq's own bookkeeping and left out.
+function blockOutline(block) {
+  const lines = (b) => String(b?.content ?? "").split("\n").filter((l) => !/^\s*[A-Za-z0-9_-]+:: /.test(l));
+  const list = (children, depth) => (children ?? []).flatMap((c) => {
+    const pad = "  ".repeat(depth);
+    const [first = "", ...more] = lines(c);
+    return [`${pad}- ${first}`, ...more.map((l) => `${pad}  ${l}`), ...list(c.children, depth + 1)];
+  });
+  const own = lines(block).join("\n").trim();
+  const kids = list(block?.children, 0);
+  return [own, kids.join("\n")].filter(Boolean).join("\n\n");
+}
+
+// One call to Logseq's local API (logseq.Editor.*). The token comes from $LOGSEQ_API_TOKEN, else
+// macOS's Keychain (service logseq-api-token), and goes to curl on stdin: never on a command line,
+// in the chat's files or its logs. Exit 3: no token; curl's own codes otherwise (7: nothing
+// listening, 22: an HTTP error such as 401).
+const LOGSEQ_CALL = 'tok="${LOGSEQ_API_TOKEN:-}"; '
+  + '[ -n "$tok" ] || tok="$(security find-generic-password -a "${USER:-$(id -un)}" -s logseq-api-token -w 2>/dev/null)"; '
+  + '[ -n "$tok" ] || { echo no-token >&2; exit 3; }; '
+  + 'printf "Authorization: Bearer %s\\n" "$tok" | curl -sS -f -m 5 -H @- -H "Content-Type: application/json" --data-binary "$1" http://127.0.0.1:12315/api';
+async function logseqCall(method, args) {
+  const r = await exec("sh", ["-c", LOGSEQ_CALL, "sh", JSON.stringify({ method, args })]);
+  if (r.code === 0) return JSON.parse(String(r.stdout ?? "").trim() || "null");
+  const why = r.code === 3 ? "No Logseq API token (set one in Logseq's API settings, saved in the Keychain as logseq-api-token)"
+    : r.code === 7 || r.code === 28 ? "Logseq isn't running, or its API server is off"
+    : r.code === 22 ? "Logseq refused the API token"
+    : `Logseq's API didn't answer (${String(r.stderr ?? "").trim() || `code ${r.code}`})`;
+  throw new Error(why);
+}
+
 // What the composer sends: its text with each token's own text (a file's @ reference) in the
 // token's place. On Linux value() has the token's text already; on macOS (2026-11-30) value()
 // left tokens out, so a dropped file showed as a chip and went missing from the message.
@@ -363,7 +408,7 @@ function toolLine(name, input, cwd) {
   }
 }
 
-export { splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine, sessionFor };
+export { splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine, sessionFor, splitBlockRefs, blockOutline };
 export default class Chat extends View {
   init(_props, cx) {
     const p = props() ?? {};
@@ -401,6 +446,8 @@ export default class Chat extends View {
     this.input.on("change", (_e, cx) => {
       const v = this.input.value();
       if (v !== this.slashText) { this.slashText = v; this.slashSel = 0; this.slashTop = 0; cx.notify(); }
+      // A Logseq block reference typed or pasted turns into a chip once Logseq answers.
+      if (v.includes("((")) cx.spawn(async (cx) => this.blockRefsToChips(cx));
     });
     // Shift+Tab cycles the permission mode, as in Claude Code's terminal app. The text field
     // (gpui-component's Input, key context "Input") binds Shift+Tab to outdent itself, so a key
@@ -470,6 +517,14 @@ export default class Chat extends View {
       for (;;) {
         await watchFolder(this.dir);
         await this.load(cx);
+      }
+    });
+    // Logseq blocks the timeline asks for while drawing (render has no cx to redraw with).
+    this.blockQueue = [];
+    cx.spawn(async (cx) => {
+      for (;;) {
+        await new Promise((wake) => { this.wakeBlocks = wake; });
+        for (const uuid of this.blockQueue.splice(0)) await this.logseqBlock(uuid, cx).done;
       }
     });
     // Since you left: whether this chat's tab is the one shown (unknown tab: counted as shown).
@@ -1086,7 +1141,8 @@ export default class Chat extends View {
       // without the field's, drops stopped again). dropFiles ignores a repeat of the same drop.
       .child(div().id("chat-field").on_drop((e, cx) => this.dropFiles(e.paths, cx))
         .child(Textarea.new(this.input).w_full().text_size(15)
-          .token((tk) => this.fileChip(t, tk.token.label ?? tk.token.text, tk.selected, tk.line_height))
+          .token((tk) => (String(tk.token.id).startsWith("logseq-") ? this.blockChip : this.fileChip)
+            .call(this, t, tk.token.label ?? tk.token.text, tk.selected, tk.line_height))
           .on_drop((e, cx) => this.dropFiles(e.paths, cx))))
       .child(h_flex().items_center().gap(8)
         .child(modeButton)
@@ -1236,6 +1292,87 @@ export default class Chat extends View {
     return TextView.markdown(key, b.text).selectable(true);
   }
 
+  // A Logseq block, fetched once per chat (with its children and its page's name) and kept:
+  // { state: "loading" | "ok" | "error", page, outline, title, error, done }. A failed fetch is
+  // tried again after 30 s (Logseq may have been started meanwhile).
+  logseqBlock(uuid, cx) {
+    this.blocks ??= new Map();
+    const had = this.blocks.get(uuid);
+    if (had && !(had.state === "error" && Date.now() - had.at > 30000)) return had;
+    const b = { state: "loading" };
+    this.blocks.set(uuid, b);
+    b.done = (async () => {
+      try {
+        const block = await logseqCall("logseq.Editor.getBlock", [uuid, { includeChildren: true }]);
+        if (!block) throw new Error("Block not found in Logseq's open graph");
+        let page = null;
+        if (block.page?.id != null) {
+          try { const p = await logseqCall("logseq.Editor.getPage", [block.page.id]); page = p?.originalName ?? p?.name ?? null; } catch { /* the block still shows */ }
+        }
+        const outline = blockOutline(block);
+        const first = outline.split("\n").find((l) => l.trim())?.replace(/^\s*- /, "").trim() ?? "";
+        Object.assign(b, { state: "ok", page, outline, title: first.length > 48 ? `${first.slice(0, 47)}…` : first || "Logseq block" });
+      } catch (e) {
+        Object.assign(b, { state: "error", error: String(e?.message ?? e) });
+      }
+      b.at = Date.now();
+      try { cx?.notify(); } catch { /* the chat redraws on its next change */ }
+    })();
+    return b;
+  }
+
+  // The composer's ((uuid)) references, not yet chips, become chips labelled with the block's first
+  // line once Logseq answers; the field's text (what is sent) keeps the reference. Unresolved ones
+  // stay as typed.
+  async blockRefsToChips(cx) {
+    const loose = () => {
+      const content = this.input.content?.();
+      if (!content || typeof content.text !== "string") return [];
+      const taken = (s, e) => (content.tokens ?? []).some((x) => s < x.range.end && e > x.range.start);
+      return [...content.text.matchAll(BLOCK_REF)].map((m) => ({ uuid: m[1].toLowerCase(), text: m[0], start: m.index, end: m.index + m[0].length }))
+        .filter((f) => !taken(f.start, f.end));
+    };
+    const found = loose();
+    if (!found.length) return;
+    for (const f of found) await this.logseqBlock(f.uuid, cx).done;
+    // The text may have changed while Logseq answered: find them again, last first, so the earlier
+    // ranges still hold after each replacement.
+    for (const f of loose().reverse()) {
+      const b = this.blocks.get(f.uuid);
+      if (b?.state !== "ok") continue;
+      this.input.replace_range_with_token({ start: f.start, end: f.end }, { id: `logseq-${f.uuid}-${Date.now()}`, text: f.text, label: b.title });
+    }
+    cx.notify();
+  }
+
+  // A Logseq block in the composer: its first line, with a bullet as Logseq draws one.
+  blockChip(t, title, selected = false, lineHeight = 24) {
+    return h_flex().h(Math.max(18, lineHeight - 2)).px(6).gap(5).items_center().rounded(6)
+      .bg(tint(t.accent, selected ? 0.3 : 0.14)).text_color(t.foreground).text_size(13.5)
+      .child(div().size(6).rounded_full().bg(t.accent).flex_none())
+      .child(title);
+  }
+
+  // A Logseq block in a sent message: its page, then the block and its children (12 lines until
+  // opened). While Logseq is asked, or when it can't answer, the reference and why.
+  blockCard(t, uuid, id) {
+    const b = this.blocks?.get(uuid);
+    if (!b || (b.state === "error" && Date.now() - b.at > 30000)) { this.blockQueue?.push(uuid); this.wakeBlocks?.(); }
+    const head = (text) => h_flex().gap(6).items_center().text_size(12).text_color(t.dim)
+      .child(div().size(6).rounded_full().bg(t.accent).flex_none()).child(text);
+    const card = v_flex().id(id).w(560).max_w_full().px(12).py(8).gap(4).rounded(12).border_1().border_color(t.border).bg(t.surface);
+    if (!b || b.state === "loading") return card.child(head("Logseq block…"));
+    if (b.state === "error") return card.tooltip(b.error).child(head(`((${uuid}))`)).child(div().text_size(12.5).text_color(t.dim).child(b.error));
+    const key = `logseq-${id}`, open = this.open.has(key);
+    const lines = b.outline.split("\n");
+    const long = lines.length > 12;
+    return card.child(head(b.page ? `Logseq · ${b.page}` : "Logseq"))
+      .child(TextView.markdown(`${id}-md`, open || !long ? b.outline : `${lines.slice(0, 12).join("\n")}\n…`).selectable(true))
+      .when(long, (el) => el.child(div().id(`${id}-more`).text_size(12.5).text_color(t.accent).cursor_pointer()
+        .on_click((_e, cx) => { open ? this.open.delete(key) : this.open.add(key); cx.notify(); })
+        .child(open ? "Show less" : `Show all (${lines.length} lines)`)));
+  }
+
   // A file as a chip (its name, a file icon): in the composer and in sent messages alike.
   fileChip(t, name, selected = false, lineHeight = 24) {
     return h_flex().h(Math.max(18, lineHeight - 2)).px(6).gap(4).items_center().rounded(6)
@@ -1271,10 +1408,12 @@ export default class Chat extends View {
   item(it, i, t) {
     const id = `chat-${i}`;
     if (it.kind === "user") {
-      const { files, text } = splitFileRefs(it.text);
+      const { files, text: rest } = splitFileRefs(it.text);
+      const { blocks, text } = splitBlockRefs(rest);
       return v_flex().id(id).w_full().items_end().gap(6).on_hover(this.hoverOf(id))
         .when(files.length > 0, (el) => el.child(h_flex().max_w(560).flex_wrap().justify_end().gap(6)
           .children(files.map((f, n) => div().id(`${id}-file-${n}`).tooltip(f.path).child(this.fileChip(t, f.name))))))
+        .children(blocks.map((uuid, n) => this.blockCard(t, uuid, `${id}-block-${n}`)))
         .when(Boolean(text), (el) => el.child(div().max_w(560).px(16).py(10).rounded(18).bg(tint(t.foreground, 0.08))
           // Code and tables in your message draw as in Claude's replies.
           .child(v_flex().gap(10).children(splitBlocks(text).map((b, i) => this.block(b, `${id}-b${i}`, t))))))

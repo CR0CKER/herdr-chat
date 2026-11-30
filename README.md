@@ -27,6 +27,11 @@ Claude Chat View is unofficial. It is not affiliated with Anthropic or Herdr.
   fills one in, Enter sends it).
 - **Files.** Drop files on the chat, or paste them (files copied in Files or Finder, or an image on
   the clipboard): each shows as a chip with its name, and Claude Code reads it, text and images alike.
+- **Logseq blocks.** Paste a block reference (Logseq's "Copy block ref", `((…))`) and the composer
+  shows it as a chip with the block's first line; in the chat, the message shows the block with its
+  children and its page. Claude gets the reference as you pasted it. Needs Logseq running with its
+  API server on, and its token in `$LOGSEQ_API_TOKEN` or, on macOS, the Keychain (service
+  `logseq-api-token`); without them the reference shows as pasted, with the reason.
 - **Modes, model and effort.** The mode button (or Shift+Tab) switches between Ask first, Accept
   edits, Auto and Plan. The model button shows the model and effort in use ("Opus 5.5 · High") and
   changes either for this chat. New chats start with your last choices.

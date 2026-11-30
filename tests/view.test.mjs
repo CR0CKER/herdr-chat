@@ -37,7 +37,7 @@ const extra = missing.map((name) => `const ${name} = () => {};`).join("\n");
 const dir = mkdtempSync(join(tmpdir(), "herdr-chat-view-"));
 const modPath = join(dir, "main.mjs");
 writeFileSync(modPath, `${stubs}\n${extra}\n${body}`);
-const { default: Chat, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine, sessionFor } = await import(modPath);
+const { default: Chat, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine, sessionFor, splitBlockRefs, blockOutline } = await import(modPath);
 rmSync(dir, { recursive: true });
 
 const DIR = "/state/s1";
@@ -145,6 +145,13 @@ function composer(text, cursor = text.length) {
     replace_with_token: (token) => {
       const start = put(token.text);
       state.tokens.push({ range: { start, end: start + token.text.length }, token });
+    },
+    replace_range_with_token: (range, token) => {
+      state.text = state.text.slice(0, range.start) + token.text + state.text.slice(range.end);
+      const delta = token.text.length - (range.end - range.start);
+      for (const x of state.tokens) if (x.range.start >= range.end) x.range = { start: x.range.start + delta, end: x.range.end + delta };
+      state.tokens.push({ range: { start: range.start, end: range.start + token.text.length }, token });
+      state.tokens.sort((a, b) => a.range.start - b.range.start);
     },
     content: () => ({ text: state.text, tokens: state.tokens.map((t) => ({ ...t })) }),
     focus: () => { state.focused = true; },
@@ -659,4 +666,93 @@ test("where value() has the token's text already, it isn't doubled (Linux)", () 
   c.dropFiles(["/work/x.png"], cx);
   c.submit(cx);
   assert.equal(sent.message.content, "see @/work/x.png");
+});
+
+// Logseq block references, ((uuid)), as Logseq's "Copy block ref" writes them. Display only: the
+// message keeps ((uuid)) for Claude; the chat shows the block, children included, from Logseq's
+// local API (logseq.Editor.getBlock with includeChildren, 2026-11-30, Logseq on 127.0.0.1:12315).
+const U1 = "6750a1b2-0c3d-4e5f-8a9b-0123456789ab", U2 = "6750a1b2-0c3d-4e5f-8a9b-ba9876543210";
+
+test("block references are split from a message's text, in order, once each", () => {
+  assert.deepEqual(splitBlockRefs(`see ((${U1})) and ((${U2})), again ((${U1}))`),
+    { blocks: [U1, U2], text: "see and, again" }); // a removed reference doesn't leave " ," behind
+  assert.deepEqual(splitBlockRefs("no refs ((not-a-uuid)) here"), { blocks: [], text: "no refs ((not-a-uuid)) here" });
+});
+
+test("a block's outline drops property lines and nests its children", () => {
+  const block = { content: "Speaker notes\ncollapsed:: true\nid:: 6750a1b2-0c3d-4e5f-8a9b-0123456789ab", children: [
+    { content: "First point\nsecond line", children: [{ content: "detail", children: [] }] },
+    { content: "Second point", children: [] }] };
+  assert.equal(blockOutline(block), "Speaker notes\n\n- First point\n  second line\n  - detail\n- Second point");
+});
+
+function logseqWorld(answers) {
+  const asked = [];
+  globalThis.__exec = async (cmd, args) => {
+    assert.equal(cmd, "sh");
+    const req = JSON.parse(args.at(-1));
+    asked.push(req);
+    assert.ok(!args.join(" ").match(/Bearer [^%]/), "the token never goes on the command line");
+    const a = answers[req.method];
+    return typeof a === "function" ? a(req) : a;
+  };
+  return asked;
+}
+
+test("a block is fetched with its children and its page's name, once", async () => {
+  const asked = logseqWorld({
+    "logseq.Editor.getBlock": { code: 0, stdout: JSON.stringify({ content: "Hello", page: { id: 7 }, children: [] }) },
+    "logseq.Editor.getPage": { code: 0, stdout: JSON.stringify({ originalName: "Nov 30th, 2026" }) },
+  });
+  try {
+    const c = chat();
+    const first = c.logseqBlock(U1, cx);
+    assert.equal(first.state, "loading");
+    await first.done;
+    const got = c.logseqBlock(U1, cx);
+    assert.deepEqual({ state: got.state, page: got.page, outline: got.outline }, { state: "ok", page: "Nov 30th, 2026", outline: "Hello" });
+    assert.deepEqual(asked.map((r) => r.method), ["logseq.Editor.getBlock", "logseq.Editor.getPage"]);
+    assert.deepEqual(asked[0].args, [U1, { includeChildren: true }]);
+  } finally { globalThis.__exec = undefined; }
+});
+
+test("Logseq closed, no token, a refused token or an unknown block each say why", async () => {
+  const cases = [
+    [{ code: 7, stdout: "", stderr: "curl: (7) Failed to connect" }, /isn't running|API server/],
+    [{ code: 3, stdout: "", stderr: "no-token" }, /token/],
+    [{ code: 22, stdout: "", stderr: "curl: (22) The requested URL returned error: 401" }, /refused/],
+    [{ code: 0, stdout: "null" }, /not found/],
+  ];
+  try {
+    for (const [answer, why] of cases) {
+      logseqWorld({ "logseq.Editor.getBlock": answer });
+      const c = chat();
+      await c.logseqBlock(U1, cx).done;
+      const got = c.logseqBlock(U1, cx);
+      assert.equal(got.state, "error");
+      assert.match(got.error, why);
+    }
+  } finally { globalThis.__exec = undefined; }
+});
+
+test("a pasted block reference becomes a chip and is still sent as the reference", async () => {
+  logseqWorld({
+    "logseq.Editor.getBlock": { code: 0, stdout: JSON.stringify({ content: "Plan the EOY email\nid:: x", page: { id: 1 }, children: [] }) },
+    "logseq.Editor.getPage": { code: 0, stdout: JSON.stringify({ originalName: "EOY" }) },
+  });
+  try {
+    const c = chat();
+    let sent = null;
+    c.send = (obj) => { sent = obj; return Promise.resolve(); };
+    c.input = composer("");
+    c.input.replace(`look at ((${U1})) please`);
+    await c.blockRefsToChips(cx);
+    const chips = c.input.state.tokens.map((x) => x.token);
+    assert.deepEqual(chips.map((x) => [x.text, x.label]), [[`((${U1}))`, "Plan the EOY email"]]);
+    assert.ok(chips[0].id.startsWith("logseq-"));
+    await c.blockRefsToChips(cx); // nothing new to turn into a chip
+    assert.equal(c.input.state.tokens.length, 1);
+    c.submit(cx);
+    assert.equal(sent.message.content, `look at ((${U1})) please`);
+  } finally { globalThis.__exec = undefined; }
 });
