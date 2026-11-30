@@ -357,7 +357,9 @@ function toolLine(name, input, cwd) {
     case "WebSearch": return [`Searched the web: ${input?.query}`, "search"];
     case "TodoWrite": return ["Updated the to-do list", "check"];
     case "Task": case "Agent": return [`Agent: ${input?.description ?? ""}`, "layers"];
-    default: return [name, "square"];
+    case "ToolSearch": return [name, "search"];
+    // Any other tool: a wrench (Herdr's "square" read as an empty checkbox).
+    default: return [name, `${OWN_ICONS}/wrench.svg`];
   }
 }
 
@@ -1374,7 +1376,7 @@ export default class Chat extends View {
     return v_flex().id(id).gap(6)
       .child(h_flex().id(`${id}-head`).gap(8).items_center().cursor_pointer().text_size(13.5).text_color(failed ? t.ansi1 : t.muted)
         .on_click((_e, cx) => { open ? this.open.delete(it.id) : this.open.add(it.id); cx.notify(); })
-        .child(done ? svg(`${ICONS}/${icon}.svg`).size(14).flex_none() : svg(`${ICONS}/spinner.svg`).size(14).flex_none().text_color(t.working).spin(900))
+        .child(done ? svg(icon.includes("/") ? icon : `${ICONS}/${icon}.svg`).size(14).flex_none() : svg(`${ICONS}/spinner.svg`).size(14).flex_none().text_color(t.working).spin(900))
         .child(div().flex_1().min_w(0).truncate().child(line))
         .child(svg(`${ICONS}/chevron-${open ? "down" : "right"}.svg`).size(12).flex_none().text_color(t.dim)))
       .when(open, (el) => el.child(v_flex().pl(22).gap(6)
