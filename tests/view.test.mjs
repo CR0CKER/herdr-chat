@@ -37,7 +37,7 @@ const extra = missing.map((name) => `const ${name} = () => {};`).join("\n");
 const dir = mkdtempSync(join(tmpdir(), "herdr-chat-view-"));
 const modPath = join(dir, "main.mjs");
 writeFileSync(modPath, `${stubs}\n${extra}\n${body}`);
-const { default: Chat, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine, sessionFor, splitBlockRefs, blockOutline, plainText } = await import(modPath);
+const { default: Chat, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine, sessionFor, blockOutline, plainText, chipMarkdown } = await import(modPath);
 rmSync(dir, { recursive: true });
 
 const DIR = "/state/s1";
@@ -673,10 +673,22 @@ test("where value() has the token's text already, it isn't doubled (Linux)", () 
 // local API (logseq.Editor.getBlock with includeChildren, 2026-11-30, Logseq on 127.0.0.1:12315).
 const U1 = "6750a1b2-0c3d-4e5f-8a9b-0123456789ab", U2 = "6750a1b2-0c3d-4e5f-8a9b-ba9876543210";
 
-test("block references are split from a message's text, in order, once each", () => {
-  assert.deepEqual(splitBlockRefs(`see ((${U1})) and ((${U2})), again ((${U1}))`),
-    { blocks: [U1, U2], text: "see and, again" }); // a removed reference doesn't leave " ," behind
-  assert.deepEqual(splitBlockRefs("no refs ((not-a-uuid)) here"), { blocks: [], text: "no refs ((not-a-uuid)) here" });
+// In a sent message, a block reference shows where it was written, as the composer's chip does:
+// a link with the block's text, which the bubble highlights (TextView.highlight_range on the link's
+// source). Before (2026-11-30): a card above the bubble and an empty "()" left where it was.
+test("a message's block references become highlighted links in place", () => {
+  const blocks = new Map([[U1, { state: "ok", title: "Returning readers fell [by] 20%" }], [U2, { state: "loading" }]]);
+  const { markdown, spans } = chipMarkdown(`the notes (((${U1}))) and ((${U2}))`, blocks);
+  assert.equal(markdown, `the notes ([Returning readers fell \\[by\\] 20%](logseq-block:${U1})) and [Logseq block…](logseq-block:${U2})`);
+  assert.deepEqual(spans.map((x) => [markdown.slice(x.start, x.end), x.uuid]),
+    [[`[Returning readers fell \\[by\\] 20%](logseq-block:${U1})`, U1], [`[Logseq block…](logseq-block:${U2})`, U2]]);
+});
+
+test("a block that couldn't be fetched shows its reference as written", () => {
+  const { markdown, spans } = chipMarkdown(`see ((${U1}))`, new Map([[U1, { state: "error", error: "Logseq isn't running" }]]));
+  assert.equal(markdown, `see [((${U1}))](logseq-block:${U1})`);
+  assert.equal(spans.length, 1);
+  assert.deepEqual(chipMarkdown("no refs here", new Map()), { markdown: "no refs here", spans: [] });
 });
 
 test("a block's outline drops property lines and nests its children", () => {

@@ -179,16 +179,28 @@ function splitFileRefs(text) {
 }
 
 // Logseq block references, ((uuid)), as Logseq's "Copy block ref" writes them. The chat shows the
-// block (with its children) from Logseq's local API; the message keeps the reference for Claude.
+// block from Logseq's local API, as a chip; the message keeps the reference for Claude.
 const BLOCK_REF = /\(\(([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\)\)/gi;
-function splitBlockRefs(text) {
-  const blocks = [];
-  const rest = String(text ?? "").replace(BLOCK_REF, (_all, uuid) => {
-    const id = uuid.toLowerCase();
-    if (!blocks.includes(id)) blocks.push(id);
-    return "";
-  });
-  return { blocks, text: blocks.length ? rest.replace(/[ \t]{2,}/g, " ").replace(/ +([,.;:!?])/g, "$1").trim() : String(text ?? "") };
+// A message's Markdown with each block reference as a link (logseq-block:<uuid>) showing the
+// block's own text where the reference was written; `spans` are the links' places in the Markdown,
+// which the bubble highlights so they read as the composer's chips. While Logseq is asked:
+// "Logseq block…"; when it couldn't answer: the reference as written.
+function chipMarkdown(text, blocks) {
+  const spans = [];
+  let out = "";
+  let last = 0;
+  const source = String(text ?? "");
+  for (const m of source.matchAll(BLOCK_REF)) {
+    const uuid = m[1].toLowerCase();
+    const b = blocks?.get(uuid);
+    const label = b?.state === "ok" ? b.title : b?.state === "error" ? m[0] : "Logseq block…";
+    const link = `[${label.replace(/([\\[\]`*_])/g, "\\$1")}](logseq-block:${uuid})`;
+    out += source.slice(last, m.index);
+    spans.push({ start: out.length, end: out.length + link.length, uuid });
+    out += link;
+    last = m.index + m[0].length;
+  }
+  return { markdown: out + source.slice(last), spans };
 }
 
 // A block and its children as Markdown: the block's text, then its children as a nested list.
@@ -421,7 +433,7 @@ function toolLine(name, input, cwd) {
   }
 }
 
-export { splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine, sessionFor, splitBlockRefs, blockOutline, plainText };
+export { splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine, sessionFor, blockOutline, plainText, chipMarkdown };
 export default class Chat extends View {
   init(_props, cx) {
     const p = props() ?? {};
@@ -1392,9 +1404,28 @@ export default class Chat extends View {
 
   // A Logseq block in a sent message: its page, then the block and its children (12 lines until
   // opened). While Logseq is asked, or when it can't answer, the reference and why.
-  blockCard(t, uuid, id) {
+  // Asks for a block while drawing (fetched by init's loop, which can redraw).
+  wantBlock(uuid) {
     const b = this.blocks?.get(uuid);
     if (!b || (b.state === "error" && Date.now() - b.at > 30000)) { this.blockQueue?.push(uuid); this.wakeBlocks?.(); }
+  }
+
+  // A sent message's text, Markdown, with its block references as chips (see chipMarkdown); a click
+  // on one opens the block with its children below the bubble, a click on another link opens it.
+  userText(text, key, t, onBlock) {
+    const { markdown, spans } = chipMarkdown(text, this.blocks);
+    if (!spans.length) return TextView.markdown(key, text).selectable(true);
+    let view = TextView.markdown(key, markdown).selectable(true);
+    for (const x of spans) { this.wantBlock(x.uuid); view = view.highlight_range(x.start, x.end, tint(t.accent, 0.14)); }
+    return view.on_link_click((url, cx) => {
+      if (url.startsWith("logseq-block:")) onBlock(url.slice("logseq-block:".length), cx);
+      else exec(window()?.platform === "macos" ? "open" : "xdg-open", [url]);
+    });
+  }
+
+  blockCard(t, uuid, id) {
+    this.wantBlock(uuid);
+    const b = this.blocks?.get(uuid);
     const head = (text) => h_flex().gap(6).items_center().text_size(12).text_color(t.dim)
       .child(div().size(6).rounded_full().bg(t.accent).flex_none()).child(text);
     const card = v_flex().id(id).w(560).max_w_full().px(12).py(8).gap(4).rounded(12).border_1().border_color(t.border).bg(t.surface);
@@ -1445,15 +1476,18 @@ export default class Chat extends View {
   item(it, i, t) {
     const id = `chat-${i}`;
     if (it.kind === "user") {
-      const { files, text: rest } = splitFileRefs(it.text);
-      const { blocks, text } = splitBlockRefs(rest);
+      const { files, text } = splitFileRefs(it.text);
+      // Logseq blocks opened from their chips, below the bubble.
+      const opened = [...(this.open ?? [])].filter((k) => k.startsWith(`${id}:logseq:`)).map((k) => k.slice(`${id}:logseq:`.length));
+      const toggle = (uuid, cx) => { const k = `${id}:logseq:${uuid}`; this.open.has(k) ? this.open.delete(k) : this.open.add(k); cx.notify(); };
       return v_flex().id(id).w_full().items_end().gap(6).on_hover(this.hoverOf(id))
         .when(files.length > 0, (el) => el.child(h_flex().max_w(560).flex_wrap().justify_end().gap(6)
           .children(files.map((f, n) => div().id(`${id}-file-${n}`).tooltip(f.path).child(this.fileChip(t, f.name))))))
-        .children(blocks.map((uuid, n) => this.blockCard(t, uuid, `${id}-block-${n}`)))
         .when(Boolean(text), (el) => el.child(div().max_w(560).px(16).py(10).rounded(18).bg(tint(t.foreground, 0.08))
-          // Code and tables in your message draw as in Claude's replies.
-          .child(v_flex().gap(10).children(splitBlocks(text).map((b, i) => this.block(b, `${id}-b${i}`, t))))))
+          // Code and tables in your message draw as in Claude's replies; prose gets its block chips.
+          .child(v_flex().gap(10).children(splitBlocks(text).map((b, i) => (b.type === "code" || b.type === "table")
+            ? this.block(b, `${id}-b${i}`, t) : this.userText(b.text, `${id}-b${i}`, t, toggle))))))
+        .children(opened.map((uuid, n) => this.blockCard(t, uuid, `${id}-block-${n}`)))
         .child(this.copyRow(t, id, it.text, true));
     }
     if (it.kind === "text") return this.reply(it, id, t);

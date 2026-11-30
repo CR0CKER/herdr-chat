@@ -29,9 +29,9 @@ Claude Chat View is unofficial. It is not affiliated with Anthropic or Herdr.
   the clipboard): each shows as a chip with its name, and Claude Code reads it, text and images alike. A
   screenshot's preview, dragged in on macOS, is copied into the chat's folder first, since macOS
   deletes it soon after.
-- **Logseq blocks.** Paste a block reference (Logseq's "Copy block ref", `((…))`) and the composer
-  shows it as a chip with the block's own text (plain, without its children; a long one ends in
-  …); in the chat, the message shows the block with its
+- **Logseq blocks.** Paste a block reference (Logseq's "Copy block ref", `((…))`) and it shows as
+  a chip with the block's own text, as plain text (a long one ends in … in the composer), in the
+  composer and where you wrote it in the sent message. Click a sent chip to see the block with its
   children and its page. Claude gets the reference as you pasted it. Needs Logseq running with its
   API server on, and its token in `$LOGSEQ_API_TOKEN` or, on macOS, the Keychain (service
   `logseq-api-token`); without them the reference shows as pasted, with the reason.
