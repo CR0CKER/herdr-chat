@@ -686,7 +686,7 @@ test("without session states (older bridges), the result ends working as before"
 // Herdr rebuilds its keymap whenever keys.json is written and drops every mod's bindings
 // (ChmaraX/herdr-chat's finding); the chat binds again once per change of keys.json's text.
 test("the keys are bound again once per change of keys.json, by one chat", () => {
-  delete globalThis.__herdrChatKeysText;
+  delete globalThis.__herdrChatKeysText2;
   const a = chat(), b = chat();
   assert.equal(a.claimKeys('{"a":1}'), true);    // first look: bind
   assert.equal(b.claimKeys('{"a":1}'), false);   // same text: another chat leaves it
@@ -772,4 +772,67 @@ test("a withdrawn request's card says so", async () => {
     + line({ k: "answer", request: "p9", behavior: "cancelled" }));
   await c.load(cx);
   assert.equal(c.model().items[0].answer, "cancelled");
+});
+
+// Steering and queueing while Claude works (Claude Code 2.1.332, 2026-11-30): a user message with
+// priority "next" folds into the running turn, "later" runs after it; both carry a uuid so they can
+// be taken back (cancel_async_message). Echoes carry Claude Code's own uuid, so pending messages
+// are matched to echoes by their text.
+async function workingChat() {
+  reset();
+  const c = chat();
+  files.set(view(1), line({ k: "bridge", event: "start" }) + line({ k: "state", state: "running" }) + line({ k: "user", text: "do the thing" }));
+  await c.load(cx);
+  c.model();
+  return c;
+}
+
+test("while Claude works, Enter steers and Alt+Enter queues; idle sends plainly", async () => {
+  const c = await workingChat();
+  const out = sent(c);
+  c.input = composer("also add tests");
+  c.submit(cx);
+  c.input = composer("then update the README");
+  c.submit(cx, "queue");
+  assert.equal(out[0].priority, "next");
+  assert.equal(out[1].priority, "later");
+  assert.ok(out[0].uuid && out[1].uuid && out[0].uuid !== out[1].uuid);
+  reset();
+  const idle = chat();
+  const sentIdle = sent(idle);
+  idle.input = composer("hello");
+  idle.submit(cx);
+  assert.equal(sentIdle[0].priority, undefined);
+  assert.equal(sentIdle[0].uuid, undefined);
+});
+
+test("pending messages end when their own echo arrives, in any order", async () => {
+  const c = await workingChat();
+  sent(c);
+  c.input = composer("queued first"); c.submit(cx, "queue");
+  c.input = composer("steered second"); c.submit(cx);
+  files.set(view(1), line({ k: "bridge", event: "start" }) + line({ k: "state", state: "running" }) + line({ k: "user", text: "do the thing" })
+    + line({ k: "user", text: "steered second" }));            // the steer arrives before the queued one
+  await c.load(cx);
+  const texts = c.model().items.map((i) => i.text);
+  assert.deepEqual(texts, ["do the thing", "steered second", "queued first"]);
+  assert.deepEqual(c.pending.map((p) => p.text), ["queued first"]);
+});
+
+test("taking a message back asks Claude Code; it goes only if that was in time", async () => {
+  const c = await workingChat();
+  const out = sent(c);
+  c.input = composer("never mind this"); c.submit(cx, "queue");
+  const uuid = out[0].uuid;
+  c.takeBack(c.pending[0], cx);
+  assert.deepEqual(out[1].request, { subtype: "cancel_async_message", message_uuid: uuid });
+  files.set(view(1), line({ k: "bridge", event: "start" }) + line({ k: "state", state: "running" }) + line({ k: "user", text: "do the thing" })
+    + line({ k: "unqueued", uuid, ok: false }));
+  await c.load(cx);
+  assert.equal(c.model().items.at(-1).text, "never mind this");  // too late: it stays
+  files.set(view(1), line({ k: "bridge", event: "start" }) + line({ k: "state", state: "running" }) + line({ k: "user", text: "do the thing" })
+    + line({ k: "unqueued", uuid, ok: true }));
+  await c.load(cx);
+  assert.deepEqual(c.model().items.map((i) => i.text), ["do the thing"]);
+  assert.deepEqual(c.pending, []);
 });

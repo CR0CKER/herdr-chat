@@ -253,6 +253,24 @@ def save_models(ev, state):
     return True
 
 
+def take_back(msg):
+    """(request id, message uuid) for the chat's request to take back a queued message
+    (cancel_async_message), else None."""
+    req = msg.get("request") or {}
+    if msg.get("type") == "control_request" and req.get("subtype") == "cancel_async_message" and req.get("message_uuid"):
+        return msg.get("request_id"), req["message_uuid"]
+    return None
+
+
+def unqueued_record(pending, ev):
+    """The view record for Claude Code's answer to a take-back in `pending` ({id: uuid}):
+    whether it was in time (cancelled) or the message had already gone in."""
+    r = ev.get("response") or {}
+    if ev.get("type") != "control_response" or r.get("request_id") not in pending:
+        return None
+    return {"k": "unqueued", "uuid": pending[r["request_id"]], "ok": bool((r.get("response") or {}).get("cancelled"))}
+
+
 def settings_change(msg):
     """(request id, "model" | "effort", value) for the chat's request to change the model
     (set_model) or the effort (apply_flag_settings with effortLevel), else None."""
@@ -524,6 +542,7 @@ def main():
     # The turn: whether Claude Code reports session states (then idle, not result, ends a turn),
     # whether one runs, and when the last one ended (for the stop watchdog).
     turn = {"states": False, "running": False, "ended": None}
+    takebacks = {}  # the chat's take-back requests waiting for Claude Code's answer: {id: uuid}
     # Named after its first message, once there is one (an imported or resumed chat has it already).
     first = next((r.get("text") for r in view_records(a.state) if r.get("k") == "user" and r.get("text")), None)
     title(first or "Chat")
@@ -567,6 +586,10 @@ def main():
                 if rec:
                     changes.pop(ev["response"]["request_id"], None)
                     view.add(rec)
+                gone = unqueued_record(takebacks, ev)
+                if gone:
+                    takebacks.pop(ev["response"]["request_id"], None)
+                    view.add(gone)
                 try:
                     save_commands(ev, a.state)
                     save_models(ev, a.state)
@@ -645,6 +668,9 @@ def main():
                             note({"event": "error", "message": f"Claude Code didn't stop within {INTERRUPT_GRACE:.0f} s, so it was ended. Resume to go on."})
                             claude.kill()
                     threading.Thread(target=watch, daemon=True).start()
+                elif take_back(msg):
+                    rid, uid = take_back(msg)
+                    takebacks[rid] = uid
                 elif settings_change(msg):
                     rid, kind, value = settings_change(msg)
                     changes[rid] = (kind, value)

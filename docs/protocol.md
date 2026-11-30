@@ -60,6 +60,13 @@ One JSON object per line in both directions.
   idle}`: `idle` comes after the turn's `result` and is the real end of a turn (a queued message
   can start another turn after a `result`); `NODE_OPTIONS` is removed (it breaks the CLI on Node).
   The bridge records states as `{"k":"state"}`; the chat's "working" follows them when present.
+- **Messages while Claude works** (ChmaraX/herdr-chat's finding, checked 2026-11-30): a `user`
+  record with `"priority": "next"` folds into the running turn at its next tool step (steering);
+  `"priority": "later"` runs as its own turn afterwards (the session stays `running` between).
+  With a `"uuid"`, `{"subtype":"cancel_async_message","message_uuid":…}` takes it back; the
+  answer says `{"cancelled": true}` if it was in time. Claude Code's echo carries its own uuid, so
+  the chat matches pending messages to echoes by text (recorded at most a second before sending).
+  The bridge records take-back answers as `{"k":"unqueued","uuid","ok"}`.
 - Interrupt the running turn:
   `{"type":"control_request","request_id":"<id>","request":{"subtype":"interrupt"}}`
 - Answer a permission request (echo its `request_id`):

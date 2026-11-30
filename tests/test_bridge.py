@@ -426,5 +426,22 @@ class Requests(unittest.TestCase):
             self.assertEqual([(r["k"], r["request"], r["behavior"]) for r in bridge.view_records(d)], [("answer", "r1", "cancelled")])
 
 
+class TakingBack(unittest.TestCase):
+    """A queued message taken back: cancel_async_message {message_uuid} answers {cancelled: bool}
+    (checked against Claude Code 2.1.332, 2026-11-30)."""
+
+    def test_a_take_back_request_is_remembered(self):
+        msg = {"type": "control_request", "request_id": "c1", "request": {"subtype": "cancel_async_message", "message_uuid": "u1"}}
+        self.assertEqual(bridge.take_back(msg), ("c1", "u1"))
+        self.assertIsNone(bridge.take_back({"type": "control_request", "request_id": "x", "request": {"subtype": "interrupt"}}))
+
+    def test_the_answer_says_whether_it_was_in_time(self):
+        ok = {"type": "control_response", "response": {"subtype": "success", "request_id": "c1", "response": {"cancelled": True}}}
+        late = {"type": "control_response", "response": {"subtype": "success", "request_id": "c1", "response": {"cancelled": False}}}
+        self.assertEqual(bridge.unqueued_record({"c1": "u1"}, ok), {"k": "unqueued", "uuid": "u1", "ok": True})
+        self.assertEqual(bridge.unqueued_record({"c1": "u1"}, late), {"k": "unqueued", "uuid": "u1", "ok": False})
+        self.assertIsNone(bridge.unqueued_record({}, ok))
+
+
 if __name__ == "__main__":
     unittest.main()

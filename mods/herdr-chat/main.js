@@ -282,6 +282,7 @@ const KEY_BINDINGS = [
   { keystroke: "shift-tab", action: "herdr-chat-cycle-mode", context: "HerdrChat" },
   ...["Input", "TextArea", "Textarea", "Editor"].flatMap((c) => [
     { keystroke: "shift-tab", action: "herdr-chat-cycle-mode", context: `HerdrChatComposer > ${c}` },
+    { keystroke: "alt-enter", action: "herdr-chat-queue", context: `HerdrChatComposer > ${c}` },
     { keystroke: "shift-tab", action: "herdr-chat-cycle-mode", context: `HerdrChatSlash > ${c}` },
     { keystroke: "up", action: "herdr-chat-slash-up", context: `HerdrChatSlash > ${c}` },
     { keystroke: "down", action: "herdr-chat-slash-down", context: `HerdrChatSlash > ${c}` },
@@ -478,14 +479,14 @@ export default class Chat extends View {
     // keys are bound when the first chat opens and again after each change of keys.json's text,
     // by whichever chat sees the change first (module state is shared by every chat).
     if (!checking()) {
-      if (globalThis.__herdrChatKeysText === undefined) { globalThis.__herdrChatKeysText = null; this.bindKeys(cx); }
+      if (globalThis.__herdrChatKeysText2 === undefined) { globalThis.__herdrChatKeysText2 = null; this.bindKeys(cx); }
       cx.spawn(async (cx) => {
         const file = `${appHome()}/keys.json`;
         // A write of the same text may rebuild the keymap too: its modification time counts as well
         // (`date -r` gives it on GNU and BSD alike).
         const state = async () => `${(await exec("date", ["-r", file, "+%s"]).catch(() => null))?.stdout?.trim() ?? ""}\n${(await readTextFile(file).catch(() => null)) ?? ""}`;
         const first = await state();
-        if (globalThis.__herdrChatKeysText === null) globalThis.__herdrChatKeysText = first;
+        if (globalThis.__herdrChatKeysText2 === null) globalThis.__herdrChatKeysText2 = first;
         for (;;) {
           await watchFolder(appHome());
           if (this.claimKeys(await state())) { await sleep(cx, 1000); this.bindKeys(cx); } // after Herdr's rebuild
@@ -680,14 +681,12 @@ export default class Chat extends View {
     let working = busy;
     const items = rows.slice();
     // Sent messages Claude Code hasn't echoed yet: shown at the end, and the chat counts as working.
-    // Claude Code echoes them in order, so each new echo retires the oldest pending one.
+    // Each ends with its own echo (the same text, recorded at most a second before it was sent: a
+    // steered message can overtake a queued one, and echoes carry Claude Code's own uuid) or when
+    // Claude Code confirms it was taken back in time.
     this.userCount = userCount;
-    if (this.pending?.length) {
-      const arrived = Math.max(0, this.userCount - (this.echoBase ?? this.userCount));
-      if (arrived) { this.pending.splice(0, arrived); this.echoBase += arrived; }
-      if (!this.pending.length) this.echoBase = null;
-    }
-    for (const text of this.pending ?? []) { items.push({ kind: "user", text }); working = true; }
+    if (this.pending?.length) this.pending = this.settlePending(this.pending.map((p) => (typeof p === "string" ? { text: p, at: 0 } : p)));
+    for (const p of this.pending ?? []) { items.push({ kind: "user", text: p.text, pending: p }); working = true; }
     this.mode = this.pendingMode ?? mode ?? "default";
     if (this.pendingMode && this.pendingMode === mode) this.pendingMode = null;
     this.initCommands = this.built.initCommands;
@@ -739,6 +738,34 @@ export default class Chat extends View {
   }
 
   // ---- sending ------------------------------------------------------------------------------
+
+  // The pending messages still waiting: echoes and take-backs since they were sent settle them.
+  settlePending(pending) {
+    const gone = new Set(), claimed = new Set();
+    const oldest = Math.min(...pending.map((p) => p.at ?? 0)) - 1000;
+    for (let i = this.recs.length - 1; i >= 0; i--) {
+      const r = this.recs[i];
+      if (r.at !== undefined && r.at < oldest) break;
+      if (r.k === "unqueued" && r.ok) gone.add(r.uuid);
+    }
+    return pending.filter((p) => {
+      if (p.uuid && gone.has(p.uuid)) return false;
+      for (let i = this.recs.length - 1; i >= 0; i--) {
+        const r = this.recs[i];
+        if (r.at !== undefined && r.at < (p.at ?? 0) - 1000) break;
+        if (r.k === "user" && r.text === p.text && !claimed.has(r)) { claimed.add(r); return false; }
+      }
+      return true;
+    });
+  }
+
+  // Takes a steered or queued message back, if Claude Code hasn't taken it in yet.
+  takeBack(p, cx) {
+    if (!p?.uuid) return;
+    p.takingBack = true;
+    this.send({ type: "control_request", request_id: `takeback-${Date.now()}`, request: { subtype: "cancel_async_message", message_uuid: p.uuid } });
+    cx?.notify?.();
+  }
 
   async send(obj) {
     const name = `${Date.now()}-${String(this.sent++).padStart(4, "0")}.json`;
@@ -838,7 +865,9 @@ export default class Chat extends View {
 
   slashClose(cx) { this.slashClosed = this.slashText; cx.notify(); }
 
-  submit(cx) {
+  // mode: while Claude works, "steer" (Enter: into this turn, at its next step) or "queue"
+  // (Alt+Enter: a turn of its own after this one). Idle, a message is sent as it is.
+  submit(cx, mode = "steer") {
     // Enter with the "/" menu open sends the chosen command, as Claude Code's terminal app does.
     const chosen = this.slashList()?.[this.slashSel];
     const text = chosen ? `/${chosen.name}` : composedText(this.input).trim();
@@ -847,14 +876,16 @@ export default class Chat extends View {
     this.stick = this.follow = true;
     this.since = null;
     // Shown at once, as Claude's apps do, until Claude Code echoes it back (then it's in the records).
-    (this.pending ??= []).push(text);
-    this.echoBase ??= this.userCount ?? 0; // user messages echoed before the first pending one
+    const busy = this.model().working;
+    const p = { text, at: Date.now(), ...(busy ? { uuid: uuid(), priority: mode === "queue" ? "later" : "next" } : {}) };
+    (this.pending ??= []).push(p);
     // If the message can't be handed to the bridge, it goes back into the composer (before anything
     // typed since) instead of being lost.
-    Promise.resolve(this.send({ type: "user", message: { role: "user", content: text }, parent_tool_use_id: null })).catch((e) => {
-      const at = (this.pending ?? []).indexOf(text);
+    const msg = { type: "user", message: { role: "user", content: text }, parent_tool_use_id: null,
+      ...(p.uuid ? { uuid: p.uuid, priority: p.priority } : {}) };
+    Promise.resolve(this.send(msg)).catch((e) => {
+      const at = (this.pending ?? []).indexOf(p);
       if (at >= 0) this.pending.splice(at, 1);
-      if (!this.pending?.length) this.echoBase = null;
       const now = this.input.value();
       this.input.set_value(now.trim() ? `${text}\n${now}` : text);
       notify({ title: "Message not sent", body: String(e?.message ?? e), level: "error" });
@@ -928,8 +959,8 @@ export default class Chat extends View {
 
   // Whether this chat binds the keys for keys.json's `text`: the first to see a new text does.
   claimKeys(text) {
-    if (globalThis.__herdrChatKeysText === text) return false;
-    globalThis.__herdrChatKeysText = text;
+    if (globalThis.__herdrChatKeysText2 === text) return false;
+    globalThis.__herdrChatKeysText2 = text;
     return true;
   }
 
@@ -1158,6 +1189,7 @@ export default class Chat extends View {
       .on_action("herdr-chat-slash-down", (_e, cx) => this.slashMove(1, cx))
       .on_action("herdr-chat-slash-fill", (_e, cx) => { const c = this.slashList()?.[this.slashSel]; if (c) this.slashFill(c, cx); })
       .on_action("herdr-chat-slash-close", (_e, cx) => this.slashClose(cx))
+      .on_action("herdr-chat-queue", (_e, cx) => this.submit(cx, "queue"))
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       // The field draws dropped files as chips (token renderer); with one it takes drops over
       // itself and the chat's handler never hears them. The arrangement tested by hand on
@@ -1178,7 +1210,7 @@ export default class Chat extends View {
           .child(svg(`${ICONS}/terminal.svg`).size(14)).child("Terminal"))
         .when(Boolean(usage), (el) => el.child(div().id("chat-usage").flex_none().px(6).text_size(12.5)
           .text_color(usage.warn ? t.blocked : t.dim).tooltip(usage.tip).child(usage.text)))
-        .child(div().flex_1().text_size(12.5).text_color(t.dim).child(working ? "Claude is working…" : ""))
+        .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(t.dim).child(working ? "Enter adds to this turn · Alt+Enter queues" : ""))
         .child(working
           ? window()?.platform === "macos"
             // macOS: the send button's circle, with a white stop square.
@@ -1357,7 +1389,13 @@ export default class Chat extends View {
         .when(Boolean(text), (el) => el.child(div().max_w(560).px(16).py(10).rounded(18).bg(tint(t.foreground, 0.08))
           // Code and tables in your message draw as in Claude's replies.
           .child(v_flex().gap(10).children(splitBlocks(text).map((b, i) => this.block(b, `${id}-b${i}`, t))))))
-        .child(this.copyRow(t, id, it.text, true));
+        .when(Boolean(it.pending?.priority), (el) => el.child(h_flex().gap(8).items_center().text_size(12).text_color(t.dim)
+          .child(it.pending.priority === "later" ? "Queued for after this turn" : "Added to this turn at Claude's next step")
+          .child(div().id(`${id}-take-back`).cursor_pointer().text_color(t.accent).hover((s) => s.opacity(0.8))
+            .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+            .when(!it.pending.takingBack, (el) => el.on_click((_e, cx) => this.takeBack(it.pending, cx)))
+            .child(it.pending.takingBack ? "Taking back…" : "Take back"))))
+        .when(!it.pending?.priority, (el) => el.child(this.copyRow(t, id, it.text, true)));
     }
     if (it.kind === "text") return this.reply(it, id, t);
     if (it.kind === "thinking") {
