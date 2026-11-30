@@ -37,7 +37,7 @@ const extra = missing.map((name) => `const ${name} = () => {};`).join("\n");
 const dir = mkdtempSync(join(tmpdir(), "herdr-chat-view-"));
 const modPath = join(dir, "main.mjs");
 writeFileSync(modPath, `${stubs}\n${extra}\n${body}`);
-const { default: Chat, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine, sessionFor, chatRules, ruleText, editLines, mentionAt, fileMatches, blockOutline, plainText, chipMarkdown, fitLabel, fitColumns } = await import(modPath);
+const { default: Chat, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine, sessionFor, chatRules, ruleText, editLines, mentionAt, fileMatches, blockOutline, plainText, chipMarkdown, fitLabel, fitColumns, keyBindings } = await import(modPath);
 rmSync(dir, { recursive: true });
 
 const DIR = "/state/s1";
@@ -1081,4 +1081,26 @@ test("table columns fit the width there is, the widest giving way first", () => 
   assert.ok(fit[3] <= 400 && fit[0] <= 240 && fit[3] >= fit[0] - 1, String(fit));
   assert.deepEqual(fitColumns([400, 400, 400], 150), [400, 400, 400]); // can't fit at 64 each: scrolls
   assert.deepEqual(fitColumns([200, 300], undefined), [200, 300]);    // width not known yet
+});
+
+// Option+Enter sent the message on macOS (it was Alt+Enter, "queue", which sends plainly when
+// Claude is idle), where it means a new line in most apps (2026-11-30). On macOS it now starts a
+// new line and Cmd+Enter queues; Linux keeps Alt+Enter for queueing.
+test("on macOS Option+Enter starts a new line and Cmd+Enter queues; Linux keeps Alt+Enter", () => {
+  const keys = (platform, keystroke) => [...new Set(keyBindings(platform)
+    .filter((b) => b.keystroke === keystroke && /^HerdrChat(Composer|Recall) > /.test(b.context)).map((b) => b.action))];
+  assert.deepEqual(keys("macos", "alt-enter"), ["herdr-chat-newline"]);
+  assert.deepEqual(keys("macos", "cmd-enter"), ["herdr-chat-queue"]);
+  assert.deepEqual(keys("linux", "alt-enter"), ["herdr-chat-queue"]);
+  assert.deepEqual(keys("linux", "cmd-enter"), []);
+});
+
+test("a new line goes in at the cursor, the message stays unsent", () => {
+  const c = chat();
+  let sentAny = false;
+  c.send = () => { sentAny = true; return Promise.resolve(); };
+  c.input = composer("first second", 5);
+  c.newline(cx);
+  assert.equal(c.input.state.text, "first\n second");
+  assert.equal(sentAny, false);
 });

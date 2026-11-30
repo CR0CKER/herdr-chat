@@ -378,11 +378,19 @@ const MAC_CLIPBOARD = String.raw`function run(argv) {
 // beats it. The field's context name isn't documented, so every name it may have is bound. While
 // the "/" menu is open the composer's context is HerdrChatSlash, where Up, Down, Tab and Esc move
 // through the menu.
-const KEY_BINDINGS = [
+// Option+Enter (alt-enter) is a new line on macOS, as in most Mac apps, and Cmd+Enter queues a
+// message while Claude works; on Linux Alt+Enter queues (Shift+Enter is the new line everywhere).
+function keyBindings(platform) {
+  const mac = platform === "macos";
+  const enter = (c, ctx) => mac
+    ? [{ keystroke: "alt-enter", action: "herdr-chat-newline", context: `${ctx} > ${c}` },
+       { keystroke: "cmd-enter", action: "herdr-chat-queue", context: `${ctx} > ${c}` }]
+    : [{ keystroke: "alt-enter", action: "herdr-chat-queue", context: `${ctx} > ${c}` }];
+  return [
   { keystroke: "shift-tab", action: "herdr-chat-cycle-mode", context: "HerdrChat" },
   ...["Input", "TextArea", "Textarea", "Editor"].flatMap((c) => [
     { keystroke: "shift-tab", action: "herdr-chat-cycle-mode", context: `HerdrChatComposer > ${c}` },
-    { keystroke: "alt-enter", action: "herdr-chat-queue", context: `HerdrChatComposer > ${c}` },
+    ...enter(c, "HerdrChatComposer"),
     { keystroke: "shift-tab", action: "herdr-chat-cycle-mode", context: `HerdrChatSlash > ${c}` },
     { keystroke: "shift-tab", action: "herdr-chat-cycle-mode", context: `HerdrChatRecall > ${c}` },
     { keystroke: "shift-tab", action: "herdr-chat-cycle-mode", context: `HerdrChatFiles > ${c}` },
@@ -390,7 +398,7 @@ const KEY_BINDINGS = [
     { keystroke: "down", action: "herdr-chat-file-down", context: `HerdrChatFiles > ${c}` },
     { keystroke: "tab", action: "herdr-chat-file-pick", context: `HerdrChatFiles > ${c}` },
     { keystroke: "escape", action: "herdr-chat-file-close", context: `HerdrChatFiles > ${c}` },
-    { keystroke: "alt-enter", action: "herdr-chat-queue", context: `HerdrChatRecall > ${c}` },
+    ...enter(c, "HerdrChatRecall"),
     { keystroke: "up", action: "herdr-chat-recall-up", context: `HerdrChatRecall > ${c}` },
     { keystroke: "down", action: "herdr-chat-recall-down", context: `HerdrChatRecall > ${c}` },
     { keystroke: "up", action: "herdr-chat-slash-up", context: `HerdrChatSlash > ${c}` },
@@ -398,7 +406,8 @@ const KEY_BINDINGS = [
     { keystroke: "tab", action: "herdr-chat-slash-fill", context: `HerdrChatSlash > ${c}` },
     { keystroke: "escape", action: "herdr-chat-slash-close", context: `HerdrChatSlash > ${c}` },
   ]),
-];
+  ];
+}
 
 // Since you left: the card shows when the chat's tab comes back after this long, with new rows.
 const AWAY_MS = 5 * 60 * 1000;
@@ -542,7 +551,7 @@ function toolLine(name, input, cwd) {
   }
 }
 
-export { mentionAt, fileMatches, editLines, chatRules, ruleText, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine, sessionFor, blockOutline, plainText, chipMarkdown, fitLabel, fitColumns };
+export { mentionAt, fileMatches, editLines, chatRules, ruleText, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine, sessionFor, blockOutline, plainText, chipMarkdown, fitLabel, fitColumns, keyBindings };
 export default class Chat extends View {
   init(_props, cx) {
     const p = props() ?? {};
@@ -629,14 +638,14 @@ export default class Chat extends View {
     // keys are bound when the first chat opens and again after each change of keys.json's text,
     // by whichever chat sees the change first (module state is shared by every chat).
     if (!checking()) {
-      if (globalThis.__herdrChatKeysText4 === undefined) { globalThis.__herdrChatKeysText4 = null; this.bindKeys(cx); }
+      if (globalThis.__herdrChatKeysText5 === undefined) { globalThis.__herdrChatKeysText5 = null; this.bindKeys(cx); }
       cx.spawn(async (cx) => {
         const file = `${appHome()}/keys.json`;
         // A write of the same text may rebuild the keymap too: its modification time counts as well
         // (`date -r` gives it on GNU and BSD alike).
         const state = async () => `${(await exec("date", ["-r", file, "+%s"]).catch(() => null))?.stdout?.trim() ?? ""}\n${(await readTextFile(file).catch(() => null)) ?? ""}`;
         const first = await state();
-        if (globalThis.__herdrChatKeysText4 === null) globalThis.__herdrChatKeysText4 = first;
+        if (globalThis.__herdrChatKeysText5 === null) globalThis.__herdrChatKeysText5 = first;
         for (;;) {
           await watchFolder(appHome());
           if (this.claimKeys(await state())) { await sleep(cx, 1000); this.bindKeys(cx); } // after Herdr's rebuild
@@ -1121,6 +1130,12 @@ export default class Chat extends View {
 
   // mode: while Claude works, "steer" (Enter: into this turn, at its next step) or "queue"
   // (Alt+Enter: a turn of its own after this one). Idle, a message is sent as it is.
+  // Option+Enter on macOS: a line break at the cursor, nothing sent.
+  newline(cx) {
+    this.input.replace("\n");
+    cx.notify();
+  }
+
   submit(cx, mode = "steer") {
     // Enter with the "/" menu open sends the chosen command, as Claude Code's terminal app does.
     const file = this.fileList()?.[this.fileSel ?? 0];
@@ -1216,13 +1231,13 @@ export default class Chat extends View {
 
   // Whether this chat binds the keys for keys.json's `text`: the first to see a new text does.
   claimKeys(text) {
-    if (globalThis.__herdrChatKeysText4 === text) return false;
-    globalThis.__herdrChatKeysText4 = text;
+    if (globalThis.__herdrChatKeysText5 === text) return false;
+    globalThis.__herdrChatKeysText5 = text;
     return true;
   }
 
   bindKeys(cx) {
-    try { cx.bind_keys(KEY_BINDINGS); return true; } catch { return false; }
+    try { cx.bind_keys(keyBindings(window()?.platform)); return true; } catch { return false; }
   }
 
   // ---- waiting cards: questions and keys --------------------------------------------------------
@@ -1456,6 +1471,7 @@ export default class Chat extends View {
       .on_action("herdr-chat-slash-fill", (_e, cx) => { const c = this.slashList()?.[this.slashSel]; if (c) this.slashFill(c, cx); })
       .on_action("herdr-chat-slash-close", (_e, cx) => this.slashClose(cx))
       .on_action("herdr-chat-queue", (_e, cx) => this.submit(cx, "queue"))
+      .on_action("herdr-chat-newline", (_e, cx) => this.newline(cx))
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       // The field draws dropped files as chips (token renderer); with one it takes drops over
       // itself and the chat's handler never hears them. The arrangement tested by hand on

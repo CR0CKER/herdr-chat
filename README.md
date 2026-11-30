@@ -22,9 +22,10 @@ Claude Chat View is unofficial. It is not affiliated with Anthropic or Herdr.
   a time, with its options, several where Claude allows, and room for your own answer. In Plan
   mode the plan arrives as a card to approve or send back. The newest card takes the keyboard
   while the composer is empty: digits pick or answer, Enter goes on or sends.
-- **The composer.** Enter sends, Shift+Enter starts a new line, the square button stops Claude.
-  While Claude works, Enter adds your message to the running turn (at Claude's next step) and
-  Alt+Enter queues it for after the turn; either can be taken back until Claude takes it in.
+- **The composer.** Enter sends, Shift+Enter starts a new line (on macOS, Option+Enter too), the
+  square button stops Claude. While Claude works, Enter adds your message to the running turn
+  (at Claude's next step) and Alt+Enter (Cmd+Enter on macOS) queues it for after the turn;
+  either can be taken back until Claude takes it in.
   Up and Down in an empty composer bring back the messages you sent. Type `@` for a picker of
   the folder's files.
   Type `/` for the session's slash commands and skills, with their descriptions (↑↓ choose, Tab
