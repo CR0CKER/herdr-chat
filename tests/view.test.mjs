@@ -37,7 +37,7 @@ const extra = missing.map((name) => `const ${name} = () => {};`).join("\n");
 const dir = mkdtempSync(join(tmpdir(), "herdr-chat-view-"));
 const modPath = join(dir, "main.mjs");
 writeFileSync(modPath, `${stubs}\n${extra}\n${body}`);
-const { default: Chat, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine, sessionFor, splitBlockRefs, blockOutline } = await import(modPath);
+const { default: Chat, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine, sessionFor, splitBlockRefs, blockOutline, plainText } = await import(modPath);
 rmSync(dir, { recursive: true });
 
 const DIR = "/state/s1";
@@ -737,7 +737,8 @@ test("Logseq closed, no token, a refused token or an unknown block each say why"
 
 test("a pasted block reference becomes a chip and is still sent as the reference", async () => {
   logseqWorld({
-    "logseq.Editor.getBlock": { code: 0, stdout: JSON.stringify({ content: "Plan the EOY email\nid:: x", page: { id: 1 }, children: [] }) },
+    "logseq.Editor.getBlock": { code: 0, stdout: JSON.stringify({ content: "Plan the **EOY** email for [[Donors]], with a\nsecond line well past forty-eight characters\nid:: x",
+      page: { id: 1 }, children: [{ content: "a child, not in the chip", children: [] }] }) },
     "logseq.Editor.getPage": { code: 0, stdout: JSON.stringify({ originalName: "EOY" }) },
   });
   try {
@@ -748,11 +749,19 @@ test("a pasted block reference becomes a chip and is still sent as the reference
     c.input.replace(`look at ((${U1})) please`);
     await c.blockRefsToChips(cx);
     const chips = c.input.state.tokens.map((x) => x.token);
-    assert.deepEqual(chips.map((x) => [x.text, x.label]), [[`((${U1}))`, "Plan the EOY email"]]);
+    // The chip has the block's own text in full, on one line, without Markdown or its children.
+    assert.deepEqual(chips.map((x) => [x.text, x.label]),
+      [[`((${U1}))`, "Plan the EOY email for Donors, with a second line well past forty-eight characters"]]);
     assert.ok(chips[0].id.startsWith("logseq-"));
     await c.blockRefsToChips(cx); // nothing new to turn into a chip
     assert.equal(c.input.state.tokens.length, 1);
     c.submit(cx);
     assert.equal(sent.message.content, `look at ((${U1})) please`);
   } finally { globalThis.__exec = undefined; }
+});
+
+test("plain text drops Markdown and Logseq markup but keeps the words", () => {
+  assert.equal(plainText("## **Bold** and *it* and __u__ and ~~gone~~ and `code`"), "Bold and it and u and gone and code");
+  assert.equal(plainText("[[Page name]] [label](https://x.y) #tag #[[two words]] ==mark=="), "Page name label tag two words mark");
+  assert.equal(plainText("TODO call\n  back   later"), "TODO call back later");
 });

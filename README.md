@@ -28,7 +28,7 @@ Claude Chat View is unofficial. It is not affiliated with Anthropic or Herdr.
 - **Files.** Drop files on the chat, or paste them (files copied in Files or Finder, or an image on
   the clipboard): each shows as a chip with its name, and Claude Code reads it, text and images alike.
 - **Logseq blocks.** Paste a block reference (Logseq's "Copy block ref", `((…))`) and the composer
-  shows it as a chip with the block's first line; in the chat, the message shows the block with its
+  shows it as a chip with the block's own text (plain, without its children); in the chat, the message shows the block with its
   children and its page. Claude gets the reference as you pasted it. Needs Logseq running with its
   API server on, and its token in `$LOGSEQ_API_TOKEN` or, on macOS, the Keychain (service
   `logseq-api-token`); without them the reference shows as pasted, with the reason.

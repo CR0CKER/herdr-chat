@@ -205,6 +205,19 @@ function blockOutline(block) {
   return [own, kids.join("\n")].filter(Boolean).join("\n\n");
 }
 
+// A block's text as one plain line, for a chip: Markdown and Logseq markup taken off, the words
+// kept ([[Page]] and #tag keep their names, a link its label).
+function plainText(md) {
+  return String(md ?? "")
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")          // [label](url)
+    .replace(/#?\[\[([^\]]*)\]\]/g, "$1")               // [[Page]], #[[Page]]
+    .replace(/(^|\s)#([^\s#]+)/g, "$1$2")                 // #tag
+    .replace(/^\s*#{1,6}\s+/gm, "")                       // headings
+    .replace(/(\*\*|__|~~|==|\*|_|`)(.+?)\1/g, "$2")       // emphasis, strike, highlight, code
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 // One call to Logseq's local API (logseq.Editor.*). The token comes from $LOGSEQ_API_TOKEN, else
 // macOS's Keychain (service logseq-api-token), and goes to curl on stdin: never on a command line,
 // in the chat's files or its logs. Exit 3: no token; curl's own codes otherwise (7: nothing
@@ -408,7 +421,7 @@ function toolLine(name, input, cwd) {
   }
 }
 
-export { splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine, sessionFor, splitBlockRefs, blockOutline };
+export { splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine, sessionFor, splitBlockRefs, blockOutline, plainText };
 export default class Chat extends View {
   init(_props, cx) {
     const p = props() ?? {};
@@ -1310,8 +1323,9 @@ export default class Chat extends View {
           try { const p = await logseqCall("logseq.Editor.getPage", [block.page.id]); page = p?.originalName ?? p?.name ?? null; } catch { /* the block still shows */ }
         }
         const outline = blockOutline(block);
-        const first = outline.split("\n").find((l) => l.trim())?.replace(/^\s*- /, "").trim() ?? "";
-        Object.assign(b, { state: "ok", page, outline, title: first.length > 48 ? `${first.slice(0, 47)}…` : first || "Logseq block" });
+        // The chip: the block's own text in full, without its children.
+        const title = plainText(blockOutline({ content: block.content }));
+        Object.assign(b, { state: "ok", page, outline, title: title || "Logseq block" });
       } catch (e) {
         Object.assign(b, { state: "error", error: String(e?.message ?? e) });
       }
@@ -1321,8 +1335,8 @@ export default class Chat extends View {
     return b;
   }
 
-  // The composer's ((uuid)) references, not yet chips, become chips labelled with the block's first
-  // line once Logseq answers; the field's text (what is sent) keeps the reference. Unresolved ones
+  // The composer's ((uuid)) references, not yet chips, become chips labelled with the block's own
+  // text (plain, children left out) once Logseq answers; the field's text (what is sent) keeps the reference. Unresolved ones
   // stay as typed.
   async blockRefsToChips(cx) {
     const loose = () => {
@@ -1345,7 +1359,7 @@ export default class Chat extends View {
     cx.notify();
   }
 
-  // A Logseq block in the composer: its first line, with a bullet as Logseq draws one.
+  // A Logseq block in the composer: its own text as plain text, with a bullet as Logseq draws one.
   blockChip(t, title, selected = false, lineHeight = 24) {
     return h_flex().h(Math.max(18, lineHeight - 2)).px(6).gap(5).items_center().rounded(6)
       .bg(tint(t.accent, selected ? 0.3 : 0.14)).text_color(t.foreground).text_size(13.5)
