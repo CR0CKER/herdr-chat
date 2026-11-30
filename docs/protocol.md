@@ -169,6 +169,11 @@ herdr-core notes a blocked terminal to the terminal that started it (`<hc>t1g is
 - **Bridge → mod**: `<state>/view-NNNN.jsonl` (compact records, 256 KB chunks: `readTextFile`
   reads at most 1 MiB) and `<state>/live.json` (the reply being streamed), followed with
   `watchFolder`; `<state>/events.jsonl` is the raw log for debugging.
+- **A tab's session** (2.1.332): Herdr's terminal runs a login shell (`hc get <t> --json` gives
+  its `pid`); Claude Code runs under it and keeps `~/.claude/sessions/<pid>.json` with
+  `sessionId` and the `cwd` it started in. Switching a tab to a chat continues that session in
+  that folder: resumed when `~/.claude/projects/<cwd>/<sessionId>.jsonl` exists, else started
+  empty with `--session-id` under the same id.
 - **Background copies** (2.1.332): a Claude Code session whose terminal closes keeps running in the
   background, and `claude --resume` of it fails with "That session is running in the
   background". `claude stop` wants the background session's short id, not the session id (it

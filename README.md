@@ -36,7 +36,8 @@ Claude Chat View is unofficial. It is not affiliated with Anthropic or Herdr.
   away, what Claude wrote, which files it edited and how many commands it ran, and jumps to where
   you left.
 - **Chat or terminal.** Switching to the terminal resumes the same session in Claude Code's own app
-  in the same tab; switching back resumes it as a chat, with its history.
+  in the same tab; switching back resumes it as a chat, with its history. Switching a plain Claude
+  Code tab to a chat continues the session that tab runs (empty if nothing was sent yet).
 
 ## Requirements
 
@@ -87,8 +88,6 @@ Everything the chat sends and receives is in [docs/protocol.md](docs/protocol.md
 - The stream-json control messages are the Agent SDK's wire format, not a published API: a Claude
   Code update can change them. `docs/protocol.md` says what was checked, and with which version.
 - One mode at a time per conversation: a session runs as a chat or in the terminal app, not both.
-- Switching a plain Claude Code tab to a chat picks the folder's most recently used session; in a
-  folder where Claude Code hasn't saved one yet, the chat starts fresh and empty.
 - Bypassing all permissions isn't offered: Claude Code allows it only for sessions started with
   `--dangerously-skip-permissions`.
 - A closed chat can't be reopened from Herdr yet. Its history stays in

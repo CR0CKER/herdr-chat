@@ -86,14 +86,46 @@ async function bridgeAlive(address) {
 // Claude Code keeps a folder's sessions in ~/.claude/projects/<the path, non-alphanumerics as "-">.
 const projectDir = (cwd) => `${home()}/.claude/projects/${cwd.replace(/[^A-Za-z0-9]/g, "-")}`;
 
-// The session a Claude Code tab switched to a chat continues: the tab's chat record if it was a
-// chat before (`known`), else the folder's most recent session. Claude Code saves a session only
-// once something is sent, so a new tab in a folder without any gets a fresh session: an empty chat.
-async function sessionFor(cwd, known) {
-  if (known) return { session: known, resume: true };
-  const r = await exec("sh", ["-c", 'ls -t "$1"/*.jsonl 2>/dev/null | head -1', "sh", projectDir(cwd)]);
-  const latest = r.stdout.trim().split("/").pop().replace(/\.jsonl$/, "");
-  return latest ? { session: latest, resume: true } : { session: uuid(), resume: false };
+// The session a Claude Code tab switched to a chat continues: the one its Claude Code runs, so the
+// switch changes the view, never the session. Herdr's terminal runs a login shell (hc get gives its
+// pid) and Claude Code is a process under it, which keeps ~/.claude/sessions/<pid>.json with its
+// sessionId and the folder it started in (2.1.332; the session's transcripts are kept by that
+// folder, so the chat runs there). Claude Code saves a transcript only once something is sent: a
+// session without one starts empty under the same id. Without Claude Code's record, a tab that was
+// a chat before keeps that chat's session (`known`); otherwise it is refused rather than guessed.
+// Returns { session, cwd (null: not known), resume }.
+async function sessionFor(terminal, known) {
+  const found = await runningSession(terminal);
+  if (found) {
+    const saved = await exec("test", ["-f", `${projectDir(found.cwd)}/${found.sessionId}.jsonl`]);
+    return { session: found.sessionId, cwd: found.cwd, resume: saved.code === 0 };
+  }
+  if (known) return { session: known, cwd: null, resume: true };
+  throw new Error("Couldn't tell which Claude Code session this tab is running");
+}
+
+// Claude Code's record ({ sessionId, cwd }) for the process under a Herdr terminal's shell, or null.
+async function runningSession(terminal) {
+  try {
+    const t = await hc(["get", terminal, "--json"]);
+    if (t?.code !== 0) return null;
+    const root = JSON.parse(t.stdout).pid;
+    const ps = await exec("ps", ["-A", "-o", "pid=,ppid="]);
+    const children = new Map();
+    for (const line of ps.stdout.split("\n")) {
+      const [pid, ppid] = line.trim().split(/\s+/).map(Number);
+      if (pid && ppid) children.set(ppid, [...(children.get(ppid) ?? []), pid]);
+    }
+    // Breadth first: the shell's own children before theirs (Claude Code's helpers run under it).
+    for (let queue = [...(children.get(root) ?? [])]; queue.length;) {
+      const pid = queue.shift();
+      const text = await readTextFile(`${home()}/.claude/sessions/${pid}.json`);
+      const rec = text ? JSON.parse(text) : null;
+      if (rec?.sessionId && rec?.cwd) return { sessionId: rec.sessionId, cwd: rec.cwd };
+      queue.push(...(children.get(pid) ?? []));
+    }
+  } catch { /* no record: the caller decides */ }
+  return null;
 }
 
 // Claude Code's permission modes the chat offers (in Shift+Tab order, as the terminal app cycles).
@@ -503,13 +535,13 @@ export default class Chat extends View {
         const fresh = await this.replaceTab(cx, tab, { folder: meta.cwd, argv: ["claude", "--resume", meta.session] }, null);
         await saveMeta(meta.session, { ...meta, ...fresh, mode: "terminal", bridge: null });
       } else {
-        // Terminal → chat: only between turns. The session: see sessionFor (a fresh one, and an
-        // empty chat, in a folder where Claude Code hasn't saved any yet).
+        // Terminal → chat: only between turns, on the session the tab runs (see sessionFor).
         const cli = inTab.find((x) => x.terminal && (x.app === "claude-code" || x.program?.key === "claude"));
         if (!cli) throw new Error("This tab isn't running Claude Code");
         if (cli.status === "working" || cli.status === "blocked") throw new Error("Claude is busy: switch when it's done");
-        const cwd = cli.cwd || meta?.cwd;
-        const { session, resume } = await sessionFor(cwd, meta?.session);
+        const found = await sessionFor(cli.terminal, meta?.session);
+        const { session, resume } = found;
+        const cwd = found.cwd || meta?.cwd || cli.cwd;
         await exec("mkdir", ["-p", `${stateDir(session)}/inbox`]);
         const fresh = await this.replaceTab(cx, tab, { mod: "herdr-chat", props: { session, cwd } }, "Chat");
         // Closing the old tab ended the terminal app; then the session is free to resume headless.

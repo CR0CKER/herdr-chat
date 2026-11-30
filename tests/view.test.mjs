@@ -21,7 +21,9 @@ const inert = () => {};
 const div = inert, svg = inert, v_flex = inert, h_flex = inert, TextView = {}, Textarea = {}, TextareaState = {}, Popover = {};
 const ScrollHandle = { new: () => ({}) };
 const theme = () => ({}), props = () => ({}), panes = () => [], spaces = () => [], terminals = () => [];
-const run = inert, hc = inert, home = () => "/home/test", appHome = () => "/app";
+const run = inert, home = () => "/home/test", appHome = () => "/app";
+// hc answers as a test sets it (globalThis.__hc).
+const hc = (...args) => (globalThis.__hc ?? (async () => ({ code: 1, stdout: "", stderr: "" })))(...args);
 // exec and window answer as a test sets them (globalThis.__exec, globalThis.__window).
 const exec = (...args) => (globalThis.__exec ?? (async () => ({ code: 0, stdout: "", stderr: "" })))(...args);
 const window = () => globalThis.__window ?? null;
@@ -566,29 +568,53 @@ test("on Linux, pasting still asks wl-paste", async () => {
   assert.equal(c.input.state.text, '@"/home/n/My File.png" ');
 });
 
-// Switching a Claude Code tab to a chat: which session it continues. A folder where Claude Code
-// hasn't saved a session yet (a new tab, nothing sent) gave "No Claude Code session found for
-// this folder" (macOS, 2026-11-30); it gets a fresh, empty chat instead.
-test("a folder without sessions gets a fresh chat", async () => {
-  globalThis.__exec = async () => ({ code: 0, stdout: "", stderr: "" });
-  const got = await sessionFor("/Users/n/Claude/Repos", null);
-  globalThis.__exec = undefined;
-  assert.equal(got.resume, false);
-  assert.match(got.session, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+// Switching a Claude Code tab to a chat changes the view, never the session: the chat continues
+// the session the tab's Claude Code runs. Herdr's terminal runs a login shell (hc get: its pid);
+// Claude Code is a process under it and writes ~/.claude/sessions/<pid>.json (2.1.332).
+// Before (2026-11-30): the folder's most recent session, so a new tab in ~/Claude/Repos (no
+// sessions there yet) failed, and one in a folder with older sessions continued someone else's.
+const PS = "  1687 75019\n  2017  1687\n  2018  2017\n  9999     1\n";
+function tabWorld({ sessionId = "b04a-session", cwd = "/a/b", saved = true } = {}) {
+  files.set("/home/test/.claude/sessions/2017.json", JSON.stringify({ pid: 2017, sessionId, cwd, kind: "interactive" }));
+  globalThis.__hc = async (args) => (args[0] === "get" && args[1] === "t13"
+    ? { code: 0, stdout: JSON.stringify({ address: "t13", pid: 1687, argv: ["/bin/zsh", "-l"] }) } : { code: 1, stdout: "" });
+  globalThis.__exec = async (cmd, args) => {
+    if (cmd === "ps") return { code: 0, stdout: PS };
+    if (cmd === "test") return { code: saved && args.at(-1) === `/home/test/.claude/projects/${cwd.replace(/[^A-Za-z0-9]/g, "-")}/${sessionId}.jsonl` ? 0 : 1, stdout: "" };
+    throw new Error(`unexpected ${cmd}`);
+  };
+}
+function leaveWorld() {
+  files.delete("/home/test/.claude/sessions/2017.json");
+  globalThis.__hc = undefined; globalThis.__exec = undefined;
+}
+
+test("the chat continues the session the tab's Claude Code runs, in its folder", async () => {
+  tabWorld({ sessionId: "b04a-session", cwd: "/Users/n/Claude" });
+  try {
+    assert.deepEqual(await sessionFor("t13", "an-older-chat"), { session: "b04a-session", cwd: "/Users/n/Claude", resume: true });
+  } finally { leaveWorld(); }
 });
 
-test("otherwise the folder's latest session is resumed", async () => {
-  let asked = null;
-  globalThis.__exec = async (cmd, args) => { asked = args.at(-1); return { code: 0, stdout: "/home/test/.claude/projects/-a-b/1234-abcd.jsonl\n" }; };
-  const got = await sessionFor("/a/b", null);
-  globalThis.__exec = undefined;
-  assert.deepEqual(got, { session: "1234-abcd", resume: true });
-  assert.equal(asked, "/home/test/.claude/projects/-a-b");
+test("a session with nothing saved yet keeps its id and starts empty", async () => {
+  tabWorld({ sessionId: "fresh-1", cwd: "/Users/n/Claude/Repos", saved: false });
+  try {
+    assert.deepEqual(await sessionFor("t13", null), { session: "fresh-1", cwd: "/Users/n/Claude/Repos", resume: false });
+  } finally { leaveWorld(); }
 });
 
-test("a tab that was a chat before keeps its session", async () => {
-  globalThis.__exec = async () => { throw new Error("not asked"); };
-  const got = await sessionFor("/a/b", "known-session");
-  globalThis.__exec = undefined;
-  assert.deepEqual(got, { session: "known-session", resume: true });
+test("without Claude Code's record, a tab that was a chat keeps its chat's session", async () => {
+  tabWorld();
+  files.delete("/home/test/.claude/sessions/2017.json");
+  try {
+    assert.deepEqual(await sessionFor("t13", "known-session"), { session: "known-session", cwd: null, resume: true });
+  } finally { leaveWorld(); }
+});
+
+test("a tab whose session can't be told is refused, not given another session", async () => {
+  tabWorld();
+  files.delete("/home/test/.claude/sessions/2017.json");
+  try {
+    await assert.rejects(sessionFor("t13", null), /Couldn't tell which Claude Code session/);
+  } finally { leaveWorld(); }
 });
