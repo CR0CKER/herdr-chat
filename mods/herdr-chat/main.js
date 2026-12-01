@@ -905,6 +905,7 @@ export default class Chat extends View {
   history() {
     const items = [], results = new Map(), answers = new Map(), shells = new Map();
     let working = false, running = false, init = null, ended = null, mode = null, userCount = 0, modelId = null, effort = null;
+    let shellOk = false; // the running bridge runs ! commands (one started before they existed doesn't)
     let states = false; // Claude Code reports session states: then idle, not a result, ends a turn
     const recs = this.recs;
     for (const r of recs) {
@@ -914,7 +915,7 @@ export default class Chat extends View {
     for (const r of recs) {
       if (r.parent) continue; // a sub-agent's own steps: its Agent row stands for them
       // Everything before a start is finished history (imported transcripts have no turn results).
-      if (r.k === "bridge" && r.event === "start") { running = true; ended = null; working = false; }
+      if (r.k === "bridge" && r.event === "start") { running = true; ended = null; working = false; shellOk = Boolean(r.shell); }
       if (r.k === "bridge" && r.event === "exit") { running = false; working = false; ended = r; }
       if (r.k === "bridge" && r.event === "error") items.push({ kind: "error", text: r.message });
       // /clear: what came before is gone from Claude Code's context, so from the chat too.
@@ -943,7 +944,7 @@ export default class Chat extends View {
       }
     }
     const initCommands = (init?.commands ?? []).filter((n) => typeof n === "string").map((name) => ({ name, description: "", hint: "" }));
-    return { rows: items, working, running, init, ended, mode, userCount, initCommands, modelId, effort };
+    return { rows: items, working, running, init, ended, mode, userCount, initCommands, modelId, effort, shellOk };
   }
 
   // ---- sending ------------------------------------------------------------------------------
@@ -1225,6 +1226,10 @@ export default class Chat extends View {
   // its output with the next message, as in Claude Code's terminal app. Not sent as a message.
   runShell(command, cx) {
     if (!command) return;
+    if (!this.history().shellOk) {
+      notify({ title: "! commands need a restart of this chat", body: "Its Claude Code started before they existed: switch to Terminal and back, or start a new chat.", level: "info" });
+      return;
+    }
     const typed = this.input.value();
     this.input.set_value("");
     this.slashText = "";

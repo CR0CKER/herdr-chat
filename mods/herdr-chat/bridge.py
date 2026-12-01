@@ -854,7 +854,8 @@ def main():
     with open(os.path.join(a.state, "bridge.json"), "w") as f:
         json.dump({"pid": os.getpid(), "claude_pid": claude.pid, "session": a.session, "cwd": a.cwd,
                    "started_ms": int(time.time() * 1000)}, f)
-    note({"event": "start", "session": a.session, "resume": a.resume, "cwd": a.cwd, "imported": imported})
+    # "shell": this bridge runs ! commands (an older one would hand them to Claude Code).
+    note({"event": "start", "session": a.session, "resume": a.resume, "cwd": a.cwd, "imported": imported, "shell": True})
     if a.effort:  # Claude Code doesn't report the effort; the chat shows what it was started with
         view.add({"k": "effort", "effort": a.effort})
     shells = Shells(view, a.cwd, env)  # the person's ! commands

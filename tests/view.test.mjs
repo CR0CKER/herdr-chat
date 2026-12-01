@@ -1215,6 +1215,7 @@ test("a code fence holds any text as it is", () => {
 // (it never goes to Claude as a message); it shows as a row with its output, and Up brings it back.
 test("a ! message runs as a shell command, not a message to Claude", () => {
   const c = chat();
+  c.recs = [{ k: "bridge", event: "start", shell: true }];
   const out = [];
   c.send = (obj) => { out.push(obj); return Promise.resolve(); };
   c.input = composer("!  git status ", 14);
@@ -1253,4 +1254,15 @@ test("a shell command and its output become one row, in order, and Up recalls it
   assert.equal(rows[2].result, null, "still running");
   c.built = c.history();
   assert.deepEqual(c.sentPrompts(), ["hi", "!ls", "!sleep 9"]);
+});
+
+test("a chat whose bridge predates ! commands doesn't send one", () => {
+  const c = chat();
+  c.recs = [{ k: "bridge", event: "start" }]; // an older bridge: no "shell"
+  const out = [];
+  c.send = (obj) => { out.push(obj); return Promise.resolve(); };
+  c.input = composer("!ls", 3);
+  c.onSubmit({}, cx);
+  assert.equal(out.length, 0);
+  assert.equal(c.input.state.text, "!ls", "kept in the composer");
 });
