@@ -37,7 +37,7 @@ const extra = missing.map((name) => `const ${name} = () => {};`).join("\n");
 const dir = mkdtempSync(join(tmpdir(), "herdr-chat-view-"));
 const modPath = join(dir, "main.mjs");
 writeFileSync(modPath, `${stubs}\n${extra}\n${body}`);
-const { default: Chat, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine, sessionFor, chatRules, ruleText, editLines, mentionAt, fileMatches, blockOutline, plainText, chipMarkdown, fitLabel, fitColumns, keyBindings, tableCell, codeFence } = await import(modPath);
+const { default: Chat, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine, sessionFor, chatRules, ruleText, editLines, mentionAt, fileMatches, blockOutline, plainText, chipMarkdown, fitLabel, fitColumns, keyBindings, tableCell, codeFence, bridgeToStop } = await import(modPath);
 rmSync(dir, { recursive: true });
 
 const DIR = "/state/s1";
@@ -1265,4 +1265,21 @@ test("a chat whose bridge predates ! commands doesn't send one", () => {
   c.onSubmit({}, cx);
   assert.equal(out.length, 0);
   assert.equal(c.input.state.text, "!ls", "kept in the composer");
+});
+
+// A second switch of a tab to the chat (a second click while the first switch ran) started a second
+// bridge, which saved itself as the chat's bridge; switching back to the terminal then stopped only
+// that one, and the first bridge's Claude Code stayed on the session (2026-12-01). The switch now
+// also stops the bridge in bridge.json, the one that actually started Claude Code, when ps shows
+// it is still that chat's bridge.
+test("the bridge in bridge.json is stopped only when it still runs that chat's session", () => {
+  const json = JSON.stringify({ pid: 49321, claude_pid: 49348, session: "s1" });
+  const ps = "/usr/bin/python3 /Users/x/.config/herdr-app/mods/herdr-chat/bridge.py --state /s --session s1 --cwd /w --resume";
+  assert.equal(bridgeToStop(json, ps, "s1"), 49321);
+  assert.equal(bridgeToStop(json, ps, "s2"), null, "another session's bridge");
+  assert.equal(bridgeToStop(json, "/usr/bin/vim notes.txt", "s1"), null, "a reused pid");
+  assert.equal(bridgeToStop(json, "", "s1"), null, "not running");
+  assert.equal(bridgeToStop("{broken", ps, "s1"), null);
+  assert.equal(bridgeToStop(null, ps, "s1"), null);
+  assert.equal(bridgeToStop(JSON.stringify({ pid: "1; rm -rf /", session: "s1" }), ps, "s1"), null, "a pid must be a number");
 });

@@ -9,6 +9,13 @@ Items carry the finding ID of the 2026-12-01 audit where they fix one.
 - Text in code boxes, tool input and output, thinking, and a permission's command or file can be
   selected, any part of it, as Claude's replies could already. Long code lines now wrap instead
   of scrolling sideways. Table cells and diffs still can't be selected.
+- Switching a tab to the chat twice in quick succession (a second click while the first switch
+  ran) started a second bridge: the chat showed "This conversation is open in another chat",
+  and switching back to the terminal left the first bridge's Claude Code running on the session.
+  A second switch of a tab is now ignored while one runs, switching to the terminal also stops
+  the bridge that actually started Claude Code, and a bridge that finds its own chat's bridge
+  already running leaves the chat alone (it no longer rebuilds the history before checking).
+  A bridge such a switch left running is stopped by the next switch to the chat.
 - The raw log `events.jsonl` no longer grows without limit: streaming deltas (about half of it)
   are left out, it moves to `events.jsonl.1` past 10 MB, and an ended chat's raw logs are deleted
   after 14 days (M1).

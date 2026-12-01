@@ -71,6 +71,38 @@ async function startBridge(cx, { session, chat, cwd, resume, importing, mode, mo
   return JSON.parse(r.stdout).address;
 }
 
+// The tabs being switched between chat and terminal, shared by every copy of the mod (each switch
+// runs in its own overlay): a second click while a switch runs is ignored. A second switch of the
+// same tab used to start a second bridge on the session and leave the first running (2026-12-01).
+const switching = () => (globalThis.__herdrChatSwitching ??= new Set());
+
+// The pid of the bridge a chat's bridge.json names, when `ps` (its command line) shows it is still
+// that chat's bridge on `session`; else null. bridge.json is written by the bridge that started
+// Claude Code, so it names the one running even when the chat's record names a later one.
+export function bridgeToStop(text, ps, session) {
+  let rec;
+  try { rec = JSON.parse(text ?? ""); } catch { return null; }
+  if (!Number.isInteger(rec?.pid) || rec.pid <= 1 || rec.session !== session) return null;
+  const cmd = String(ps ?? "");
+  return cmd.includes("herdr-chat/bridge.py") && cmd.includes(`--session ${session}`) ? rec.pid : null;
+}
+
+// Stops the bridge in a chat's bridge.json if it still runs (see bridgeToStop): it ends its Claude
+// Code first, as on any SIGTERM. Throws when it hasn't stopped after 8 s.
+async function stopRecordedBridge(cx, meta) {
+  const text = await readTextFile(`${chatDir(meta)}/bridge.json`).catch(() => null);
+  let pid = null;
+  try { pid = JSON.parse(text ?? "")?.pid; } catch { return; }
+  if (!Number.isInteger(pid)) return;
+  const ps = await exec("ps", ["-o", "command=", "-p", String(pid)]).catch(() => null);
+  if (bridgeToStop(text, ps?.stdout, meta.session) === null) return;
+  await exec("kill", ["-TERM", String(pid)]);
+  for (const end = Date.now() + 8000; Date.now() < end; await sleep(cx, 150)) {
+    if ((await exec("kill", ["-0", String(pid)]).catch(() => ({ code: 1 }))).code !== 0) return;
+  }
+  throw new Error("Claude Code didn't stop");
+}
+
 // Writes a chat's record (writeTextFile replaces a file only given its current text).
 async function saveMeta(meta) {
   const path = `${chatDir(meta)}/meta.json`;
@@ -765,6 +797,8 @@ export default class Chat extends View {
 
   async switchTab(tab, cx) {
     const overlay = props()?.overlay;
+    if (switching().has(tab)) { if (overlay) closeOverlay(overlay); return; }
+    switching().add(tab);
     try {
       const inTab = panes().filter((x) => x.tab === tab);
       const chatPane = inTab.find((x) => x.mod === "herdr-chat");
@@ -779,6 +813,7 @@ export default class Chat extends View {
           for (const end = Date.now() + 8000; Date.now() < end && !gone; await sleep(cx, 150)) gone = !(await bridgeAlive(meta.bridge));
           if (!gone) throw new Error("Claude Code didn't stop");
         }
+        await stopRecordedBridge(cx, meta); // also one the record lost track of
         const fresh = await this.replaceTab(cx, tab, { folder: meta.cwd, argv: ["claude", "--resume", meta.session] }, null);
         await saveMeta({ ...meta, ...fresh, mode: "terminal", bridge: null });
       } else {
@@ -795,12 +830,16 @@ export default class Chat extends View {
         const fresh = await this.replaceTab(cx, tab, { mod: "herdr-chat", props: { session, chat, cwd } }, "Chat");
         // Closing the old tab ended the terminal app; then the session is free to resume headless.
         await until(cx, () => !alive(cli.terminal), 5000);
+        // A bridge of this chat still running while its tab was a terminal is an orphan (one an
+        // earlier switch lost track of): it would hold the session, so it goes first.
+        await stopRecordedBridge(cx, { session, chat });
         const bridge = await startBridge(cx, { session, chat, cwd, ...fresh, resume, importing: resume, mode: defaultMode(), model: lastModel(), effort: lastEffort() });
         await saveMeta({ session, chat, cwd, ...fresh, bridge, mode: "chat" });
       }
     } catch (e) {
       notify({ title: "Couldn't switch", body: String(e?.message ?? e), level: "error" });
     } finally {
+      switching().delete(tab);
       if (overlay) closeOverlay(overlay);
     }
   }
