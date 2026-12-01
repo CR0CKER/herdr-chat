@@ -721,6 +721,16 @@ def claude_alive(pid, proc_start=None, ps=ps_info):
     return any(n in comm.lower() for n in ("claude", "node"))
 
 
+def own_claude(state, pid):
+    """Whether `pid` is the Claude Code this chat's own bridge started (its bridge.json's
+    claude_pid): then a second bridge on the chat must leave it be."""
+    try:
+        with open(os.path.join(state, "bridge.json"), encoding="utf-8") as f:
+            return json.load(f).get("claude_pid") == pid
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
 def session_holders(session, sessions_dir, alive=claude_alive):
     """The live Claude Code processes registered on `session` in its registry
     (~/.claude/sessions/<pid>.json), as [{pid, entrypoint}] ("cli": the terminal app; "sdk-cli":
@@ -810,7 +820,6 @@ def main():
 
     view = View(a.state)
     STATUS["path"] = os.path.join(a.state, "status.json")
-    imported = import_transcript(a.session, a.cwd, a.state, view) if a.import_ else 0
 
     def note(obj):
         """A line of our own, in the raw log and the view (k "bridge")."""
@@ -833,12 +842,20 @@ def main():
             holders = session_holders(a.session, sessions_dir)
         if holders:
             h = holders[0]
+            if own_claude(a.state, h["pid"]):
+                # This chat's own bridge already runs it (a second start of the same chat): leave the
+                # chat's view and status to that bridge, and say so only in the raw log.
+                events.write(json.dumps({"type": "bridge", "event": "already-running", "pid": h["pid"]}))
+                return 1
             where = "Claude Code's terminal app" if h.get("entrypoint") == "cli" else "another chat or Claude Code run"
             note({"event": "error", "message": f"This conversation is open in {where} (process {h['pid']}). "
                                                "Close it there, then Resume here."})
             report("error", msg="Open in another Claude Code")
             write_status(state="ended")
             return 1
+    # Only now, with the session free: a bridge that refuses leaves the chat's view as it is (it
+    # used to rebuild it first, wiping the records of the bridge that holds the session).
+    imported = import_transcript(a.session, a.cwd, a.state, view) if a.import_ else 0
     if stopped:
         note(stopped)
     args = claude_args(a, claude_bin)

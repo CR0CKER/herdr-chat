@@ -703,5 +703,26 @@ class ShellCommands(unittest.TestCase):
             {"k": "shell_done", "id": "imported-1", "code": None, "stopped": False, "stdout": "clean", "stderr": ""}])
 
 
+class OwnClaude(unittest.TestCase):
+    """A second bridge on a chat must not take over the view of the chat's running bridge."""
+
+    def test_the_claude_in_bridge_json_is_the_chats_own(self):
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "bridge.json"), "w") as f:
+                json.dump({"pid": 10, "claude_pid": 49348}, f)
+            self.assertTrue(bridge.own_claude(d, 49348))
+            self.assertFalse(bridge.own_claude(d, 51230))
+
+    def test_no_or_broken_bridge_json_owns_nothing(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.assertFalse(bridge.own_claude(d, 1))
+            with open(os.path.join(d, "bridge.json"), "w") as f:
+                f.write("[1, 2")
+            self.assertFalse(bridge.own_claude(d, 1))
+            with open(os.path.join(d, "bridge.json"), "w") as f:
+                f.write("[1, 2]")
+            self.assertFalse(bridge.own_claude(d, 1))
+
+
 if __name__ == "__main__":
     unittest.main()
