@@ -19,6 +19,6 @@ Items carry the finding ID of the 2026-12-01 audit where they fix one.
   so it also works where Claude Code runs as `node` (L3).
 
 ### Added
-- CI: the bridge's tests on Python 3.9 and 3.13, the view's tests, ruff, mypy and shellcheck,
+- CI: the bridge's tests on Python 3.13 (Linux) and on macOS's own python3 (3.9), the view's tests, ruff, mypy and shellcheck,
   with actions pinned by commit and tools pinned by hash; Dependabot for both (M4, L5).
 - This changelog, a Troubleshooting section and status badges in the README (L4).

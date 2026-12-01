@@ -94,6 +94,10 @@ class RawLog:
             self.f.write(line if line.endswith("\n") else line + "\n")
             self.f.flush()
 
+    def close(self):
+        with self.lock:
+            self.f.close()
+
 
 def prune_raw_logs(root, keep_days=RAW_KEEP_DAYS, now=None):
     """Deletes the raw logs (events.jsonl and .1) of ended chats in `root` whose status hasn't

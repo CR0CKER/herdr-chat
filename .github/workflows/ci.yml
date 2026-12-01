@@ -9,19 +9,23 @@ permissions:
   contents: read
 jobs:
   bridge:
-    name: bridge (Python ${{ matrix.python }})
     runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        python: ["3.9", "3.13"]  # 3.9: macOS's Command Line Tools python3
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
-          python-version: ${{ matrix.python }}
-      - run: python -m unittest discover tests
+          python-version: "3.13"
+      - run: python -W error::ResourceWarning -m unittest discover tests
+  bridge-macos:
+    # macOS's own python3 (the Command Line Tools'), the one the bridge runs with on a Mac.
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - run: /usr/bin/python3 --version && /usr/bin/python3 -m unittest discover tests
   view:
     runs-on: ubuntu-latest
     steps:

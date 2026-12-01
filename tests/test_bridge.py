@@ -519,6 +519,7 @@ class RawLog(unittest.TestCase):
             log.write('{"type":"stream_event"}', {"type": "stream_event"})
             log.write('{"type":"assistant"}', {"type": "assistant"})
             log.write("not json")
+            log.close()
             with open(os.path.join(d, "events.jsonl")) as f:
                 self.assertEqual(f.read(), '{"type":"assistant"}\nnot json\n')
 
@@ -528,6 +529,7 @@ class RawLog(unittest.TestCase):
             log = bridge.RawLog(path, limit=10)
             for i in range(5):
                 log.write("x" * 8 + str(i))
+            log.close()
             self.assertEqual(sorted(os.listdir(d)), ["events.jsonl", "events.jsonl.1"])
             self.assertLessEqual(os.path.getsize(path), 2 * 10)
             with open(path + ".1") as f:
