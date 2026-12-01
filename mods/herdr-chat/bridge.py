@@ -22,7 +22,15 @@ ran in the terminal app is opened as a chat).
 
 Standard library only. Ends when claude ends, or on SIGTERM/SIGHUP (it ends claude first).
 """
-import argparse, json, os, re, signal, subprocess, sys, threading, time
+import argparse
+import json
+import os
+import re
+import signal
+import subprocess  # nosec B404: argument lists only, never a shell
+import sys
+import threading
+import time
 
 APP = "herdr-chat"
 STATUS = {"path": None, "state": "idle", "kind": None, "title": "Chat", "msg": None}
@@ -47,6 +55,83 @@ def write_status(**changes):
 CHUNK = 256 * 1024       # bytes per view file
 LIVE_EVERY = 0.06        # seconds between live.json writes
 TOOL_TEXT = 6000         # characters of a tool result kept for the view
+RAW_LIMIT = 10 * 1024 * 1024  # bytes of events.jsonl before it moves to events.jsonl.1 (one kept)
+RAW_KEEP_DAYS = 14       # an ended chat's raw log is deleted after this many days untouched
+INBOX_WAIT = 5.0         # seconds an inbox file without its final newline waits to be finished
+
+
+def secure_dirs(state):
+    """The chats' folders (`state` and the folder holding every chat's) readable by their owner
+    only: they hold whole conversations, tool output included (audit M2). Files the bridge makes
+    from here on are private too (the umask, set in main). The folder above is changed only when it
+    is the chats' own (named herdr-chat), never a --state's arbitrary parent."""
+    root = os.path.dirname(os.path.abspath(state))
+    for d in ([root] if os.path.basename(root) == APP else []) + [state]:
+        try:
+            os.chmod(d, 0o700)
+        except OSError:
+            pass
+
+
+class RawLog:
+    """<state>/events.jsonl: every line Claude Code prints, for debugging, but streaming deltas
+    (stream_event, half its size and all in the view's records once whole) and at most RAW_LIMIT
+    bytes: past that it moves to events.jsonl.1, replacing the one before (audit M1)."""
+
+    def __init__(self, path, limit=RAW_LIMIT):
+        self.path, self.limit = path, limit
+        self.lock = threading.Lock()
+        self.f = open(path, "a", encoding="utf-8")
+
+    def write(self, line, ev=None):
+        if isinstance(ev, dict) and ev.get("type") == "stream_event":
+            return
+        with self.lock:
+            if self.f.tell() > self.limit:
+                self.f.close()
+                os.replace(self.path, self.path + ".1")
+                self.f = open(self.path, "a", encoding="utf-8")
+            self.f.write(line if line.endswith("\n") else line + "\n")
+            self.f.flush()
+
+
+def prune_raw_logs(root, keep_days=RAW_KEEP_DAYS, now=None):
+    """Deletes the raw logs (events.jsonl and .1) of ended chats in `root` whose status hasn't
+    changed for `keep_days`. The view, meta and status stay: the chat keeps its history. Returns
+    the folders it pruned."""
+    now = time.time() if now is None else now
+    pruned = []
+    try:
+        names = sorted(os.listdir(root))
+    except OSError:
+        return pruned
+    for name in names:
+        d = os.path.join(root, name)
+        status = os.path.join(d, "status.json")
+        try:
+            with open(status, encoding="utf-8") as f:
+                ended = json.load(f).get("state") == "ended"
+            old = now - os.path.getmtime(status) > keep_days * 86400
+        except (OSError, ValueError, AttributeError):
+            continue
+        if not (ended and old):
+            continue
+        gone = False
+        for log in ("events.jsonl", "events.jsonl.1"):
+            try:
+                os.unlink(os.path.join(d, log))
+                gone = True
+            except OSError:
+                pass
+        if gone:
+            pruned.append(name)
+    return pruned
+
+
+def inbox_ready(text, age):
+    """Whether an inbox file is whole: the mod ends each with a newline, so one without it may be
+    half-written; it gets INBOX_WAIT seconds to be finished before it is taken anyway (audit M3)."""
+    return text.endswith("\n") or age >= INBOX_WAIT
 
 
 class View:
@@ -421,17 +506,17 @@ def import_transcript(session, cwd, state, view):
     """Rebuilds the view from ~/.claude/projects/<cwd as a key>/<session>.jsonl. Returns how many
     messages it took. Slash commands show as typed; the transcript's own bookkeeping (meta,
     sub-agents, command output, caveats) is skipped."""
-    for name in os.listdir(state):
-        if name.startswith("view-") and name.endswith(".jsonl"):
-            os.unlink(os.path.join(state, name))
-    view.n = 1
     key = re.sub(r"[^A-Za-z0-9]", "-", cwd)
     path = os.path.join(os.path.expanduser("~/.claude/projects"), key, f"{session}.jsonl")
     taken = 0
     try:
         lines = open(path, encoding="utf-8")
     except OSError:
-        return 0
+        return 0  # no transcript: the chat's own history stays (audit L1)
+    for name in os.listdir(state):
+        if name.startswith("view-") and name.endswith(".jsonl"):
+            os.unlink(os.path.join(state, name))
+    view.n = 1
     with lines:
         for line in lines:
             try:
@@ -444,22 +529,44 @@ def import_transcript(session, cwd, state, view):
             if e["type"] == "user" and isinstance(content, str) and not command_text(content) \
                     and content.lstrip().startswith(("<command-", "<local-command", "Caveat:")):
                 continue
-            compact(e, view)
+            try:
+                compact(e, view)
+            except Exception:  # noqa: S112 one odd line mustn't stop the chat from opening (audit L2)
+                continue
             taken += 1
     return taken
 
 
-def claude_alive(pid):
-    """Whether `pid` runs and is Claude Code (a reused pid of another program doesn't count)."""
+LSTART = re.compile(r"^[A-Z][a-z]{2} [A-Z][a-z]{2} +\d{1,2} \d\d:\d\d:\d\d \d{4}$")
+
+
+def ps_info(pid):
+    """(start time as `ps -o lstart` gives it in UTC, command name) of `pid`, or None."""
+    try:
+        r = subprocess.run(["ps", "-o", "lstart=,comm=", "-p", str(pid)], capture_output=True, text=True, timeout=5,
+                           env={**os.environ, "TZ": "UTC", "LC_ALL": "C"})
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    parts = r.stdout.split()
+    return (" ".join(parts[:5]), " ".join(parts[5:])) if r.returncode == 0 and len(parts) > 5 else None
+
+
+def claude_alive(pid, proc_start=None, ps=ps_info):
+    """Whether `pid` runs and is the Claude Code its registry entry describes. Its procStart (the
+    start time as `ps -o lstart` gives it in UTC, Claude Code 2.1.332) tells a reused pid apart
+    whatever the program is called; without one, the name must say claude or node (an npm install
+    runs as node; audit L3). When it can't be told, it counts, so two writers never meet."""
     try:
         os.kill(pid, 0)
     except (OSError, ValueError):
         return False
-    try:
-        r = subprocess.run(["ps", "-o", "comm=", "-p", str(pid)], capture_output=True, text=True, timeout=5)
-    except (OSError, subprocess.TimeoutExpired):
-        return True  # can't tell: count it, so two writers never meet
-    return "claude" in r.stdout.lower()
+    info = ps(pid)
+    if info is None:
+        return True
+    start, comm = info
+    if isinstance(proc_start, str) and LSTART.match(" ".join(proc_start.split())):
+        return " ".join(proc_start.split()) == start
+    return any(n in comm.lower() for n in ("claude", "node"))
 
 
 def session_holders(session, sessions_dir, alive=claude_alive):
@@ -480,7 +587,8 @@ def session_holders(session, sessions_dir, alive=claude_alive):
                 e = json.load(f)
         except (OSError, ValueError):
             continue
-        if isinstance(e, dict) and e.get("sessionId") == session and isinstance(e.get("pid"), int) and alive(e["pid"]):
+        if isinstance(e, dict) and e.get("sessionId") == session and isinstance(e.get("pid"), int) \
+                and alive(e["pid"], e.get("procStart")):
             out.append({"pid": e["pid"], "entrypoint": e.get("entrypoint")})
     return out
 
@@ -541,10 +649,12 @@ def main():
     ap.add_argument("--claude", default="claude")
     a = ap.parse_args()
 
+    os.umask(0o077)  # the chat's files are its owner's alone (audit M2)
     inbox = os.path.join(a.state, "inbox")
     os.makedirs(inbox, exist_ok=True)
-    events_path = os.path.join(a.state, "events.jsonl")
-    events = open(events_path, "a", encoding="utf-8")
+    secure_dirs(a.state)
+    prune_raw_logs(os.path.dirname(os.path.abspath(a.state)))
+    events = RawLog(os.path.join(a.state, "events.jsonl"))
 
     view = View(a.state)
     STATUS["path"] = os.path.join(a.state, "status.json")
@@ -552,8 +662,7 @@ def main():
 
     def note(obj):
         """A line of our own, in the raw log and the view (k "bridge")."""
-        events.write(json.dumps({"type": "bridge", **obj}) + "\n")
-        events.flush()
+        events.write(json.dumps({"type": "bridge", **obj}))
         view.add({"k": "bridge", **obj})
 
     # Claude Code and the commands it runs get the login shell's PATH (see login_path).
@@ -620,12 +729,12 @@ def main():
 
     def read_out():
         for line in claude.stdout:
-            events.write(line if line.endswith("\n") else line + "\n")
-            events.flush()
             try:
                 ev = json.loads(line)
             except ValueError:
+                events.write(line)
                 continue
+            events.write(line, ev)
             try:
                 compact(ev, view)
             except Exception as e:  # the view must never stop the relay
@@ -699,6 +808,8 @@ def main():
             try:
                 with open(path, encoding="utf-8") as f:
                     text = f.read()
+                if not inbox_ready(text, time.time() - os.path.getmtime(path)):
+                    break  # still being written: it and the ones after it wait, so the order holds
                 os.unlink(path)
             except OSError:
                 continue
@@ -720,12 +831,12 @@ def main():
                         and turn["running"]:
                     # Stop: if Claude Code hasn't ended the turn after INTERRUPT_GRACE, end Claude
                     # Code (the chat then offers Resume) rather than leave the chat stuck.
-                    def watch(sent=time.time()):
+                    def watch(sent):
                         time.sleep(INTERRUPT_GRACE)
                         if interrupt_overdue(sent, turn["ended"], time.time()) and claude.poll() is None:
                             note({"event": "error", "message": f"Claude Code didn't stop within {INTERRUPT_GRACE:.0f} s, so it was ended. Resume to go on."})
                             claude.kill()
-                    threading.Thread(target=watch, daemon=True).start()
+                    threading.Thread(target=watch, args=(time.time(),), daemon=True).start()
                 elif take_back(msg):
                     rid, uid = take_back(msg)
                     takebacks[rid] = uid

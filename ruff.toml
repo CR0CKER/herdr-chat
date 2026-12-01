@@ -1,0 +1,14 @@
+# Lint gate (CI and locally: uvx ruff check). Long lines are the house style.
+line-length = 130
+target-version = "py39"
+
+[lint]
+select = ["E", "F", "W", "B", "S"]
+ignore = [
+  "E501",  # long lines: the house style
+  "S603",  # subprocess with an argument list, never a shell: the bridge's only way to run claude/ps
+  "S607",  # ps by name: found on PATH like every other tool the bridge runs
+]
+
+[lint.per-file-ignores]
+"tests/*" = ["S101", "S103", "S108"]  # asserts; 0o755 on fake executables; temp paths

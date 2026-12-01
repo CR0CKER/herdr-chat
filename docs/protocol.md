@@ -136,7 +136,9 @@ herdr-core notes a blocked terminal to the terminal that started it (`<hc>t1g is
   them once a second, checks the pid, and shares the result as shared `herdr-chat.chats`).
 - **Mod → bridge**: one JSON line per file in `<state>/inbox/`, written with `writeTextFile` (it
   replaces an existing file only given its current text). Typing into a terminal (`hc send`)
-  would hit the terminal's ~4 KB line limit.
+  would hit the terminal's ~4 KB line limit. Each file ends in a newline: the bridge leaves a file
+  without one (possibly half-written) for up to 5 s, and the files after it wait too, so the
+  order holds.
 - **Scrolling to the end**: a plain `ScrollHandle` has no `scroll_to_bottom` (only
   `VirtualListScrollHandle` does; calling it on the plain one did nothing visible, and Herdr listed
   no error). The chat puts an empty marker after the conversation and asks for it with
@@ -221,7 +223,14 @@ herdr-core notes a blocked terminal to the terminal that started it (`<hc>t1g is
   `HerdrChatSlash` while it is open, with bindings `HerdrChatSlash > <Input context>`.
 - **Bridge → mod**: `<state>/view-NNNN.jsonl` (compact records, 256 KB chunks: `readTextFile`
   reads at most 1 MiB) and `<state>/live.json` (the reply being streamed), followed with
-  `watchFolder`; `<state>/events.jsonl` is the raw log for debugging.
+  `watchFolder`; `<state>/events.jsonl` is the raw log for debugging: every line Claude Code
+  prints except `stream_event` deltas, up to 10 MB, then moved to `events.jsonl.1` (one kept).
+  An ended chat's raw logs are deleted once its `status.json` is 14 days old; its view stays.
+  The chats' folders are `0700` and their files `0600`: they hold whole conversations.
+- **One writer per session**: before resuming, the bridge looks for a live Claude Code on the
+  session in `~/.claude/sessions/<pid>.json`. A reused pid is told apart by the entry's
+  `procStart`, which is `ps -o lstart` in UTC (checked against 11 live sessions, 2.1.332), so
+  it works whatever the process is called (an npm install runs as `node`).
 - **A tab's session** (2.1.332): Herdr's terminal runs a login shell (`hc get <t> --json` gives
   its `pid`); Claude Code runs under it and keeps `~/.claude/sessions/<pid>.json` with
   `sessionId` and the `cwd` it started in. Switching a tab to a chat continues that session in

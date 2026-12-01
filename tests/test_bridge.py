@@ -470,14 +470,157 @@ class OneWriter(unittest.TestCase):
         self.entry(102, "s1")
         self.entry(103, "other")
         alive = {101: True, 102: False, 103: True}
-        self.assertEqual(bridge.session_holders("s1", self.dir.name, lambda pid: alive[pid]),
+        self.assertEqual(bridge.session_holders("s1", self.dir.name, lambda pid, start=None: alive[pid]),
                          [{"pid": 101, "entrypoint": "cli"}])
 
     def test_no_registry_and_broken_entries_hold_nothing(self):
-        self.assertEqual(bridge.session_holders("s1", os.path.join(self.dir.name, "missing"), lambda pid: True), [])
+        self.assertEqual(bridge.session_holders("s1", os.path.join(self.dir.name, "missing"), lambda pid, start=None: True), [])
         with open(os.path.join(self.dir.name, "7.json"), "w") as f:
             f.write("{not json")
-        self.assertEqual(bridge.session_holders("s1", self.dir.name, lambda pid: True), [])
+        self.assertEqual(bridge.session_holders("s1", self.dir.name, lambda pid, start=None: True), [])
+
+
+class ImportKeepsHistory(unittest.TestCase):
+    """Audit L1, L2: importing must not lose the chat's own history or stop on an odd line."""
+
+    def import_into(self, state, lines):
+        with tempfile.TemporaryDirectory() as home:
+            if lines is not None:
+                os.makedirs(os.path.join(home, ".claude", "projects", "-w"))
+                with open(os.path.join(home, ".claude", "projects", "-w", "s1.jsonl"), "w", encoding="utf-8") as f:
+                    f.writelines(json.dumps(x) + "\n" for x in lines)
+            old = os.environ.get("HOME")
+            os.environ["HOME"] = home
+            try:
+                return bridge.import_transcript("s1", "/w", state, bridge.View(state))
+            finally:
+                os.environ["HOME"] = old
+
+    def test_a_missing_transcript_keeps_the_chats_history(self):
+        with tempfile.TemporaryDirectory() as state:
+            bridge.View(state).add({"k": "user", "text": "kept"})
+            self.assertEqual(self.import_into(state, None), 0)
+            self.assertEqual(records(state), [{"k": "user", "text": "kept"}])
+
+    def test_an_odd_line_is_skipped_not_fatal(self):
+        with tempfile.TemporaryDirectory() as state:
+            lines = [{"type": "user", "message": {"role": "user", "content": ["not a dict"]}},
+                     {"type": "user", "message": {"role": "user", "content": "hello"}}]
+            self.assertEqual(self.import_into(state, lines), 1)
+            self.assertEqual([r["text"] for r in records(state)], ["hello"])
+
+
+class RawLog(unittest.TestCase):
+    """Audit M1: events.jsonl leaves out streaming deltas and is capped, one older file kept."""
+
+    def test_streaming_deltas_are_left_out(self):
+        with tempfile.TemporaryDirectory() as d:
+            log = bridge.RawLog(os.path.join(d, "events.jsonl"))
+            log.write('{"type":"stream_event"}', {"type": "stream_event"})
+            log.write('{"type":"assistant"}', {"type": "assistant"})
+            log.write("not json")
+            with open(os.path.join(d, "events.jsonl")) as f:
+                self.assertEqual(f.read(), '{"type":"assistant"}\nnot json\n')
+
+    def test_past_the_limit_it_moves_to_dot_one_replacing_the_older(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "events.jsonl")
+            log = bridge.RawLog(path, limit=10)
+            for i in range(5):
+                log.write("x" * 8 + str(i))
+            self.assertEqual(sorted(os.listdir(d)), ["events.jsonl", "events.jsonl.1"])
+            self.assertLessEqual(os.path.getsize(path), 2 * 10)
+            with open(path + ".1") as f:
+                self.assertEqual(f.read(), "xxxxxxxx2\nxxxxxxxx3\n")
+
+
+class PruneRawLogs(unittest.TestCase):
+    def chat(self, root, name, state, age_days, now):
+        d = os.path.join(root, name)
+        os.makedirs(d)
+        for n in ("events.jsonl", "events.jsonl.1", "view-0001.jsonl"):
+            open(os.path.join(d, n), "w").close()
+        status = os.path.join(d, "status.json")
+        with open(status, "w") as f:
+            json.dump({"state": state}, f)
+        os.utime(status, (now - age_days * 86400, now - age_days * 86400))
+        return d
+
+    def test_only_old_ended_chats_lose_their_raw_log_and_keep_their_view(self):
+        now = 1_800_000_000
+        with tempfile.TemporaryDirectory() as root:
+            old_ended = self.chat(root, "a", "ended", 20, now)
+            new_ended = self.chat(root, "b", "ended", 2, now)
+            old_idle = self.chat(root, "c", "idle", 20, now)
+            self.assertEqual(bridge.prune_raw_logs(root, keep_days=14, now=now), ["a"])
+            self.assertEqual(sorted(os.listdir(old_ended)), ["status.json", "view-0001.jsonl"])
+            self.assertIn("events.jsonl", os.listdir(new_ended))
+            self.assertIn("events.jsonl", os.listdir(old_idle))
+
+    def test_a_missing_root_prunes_nothing(self):
+        self.assertEqual(bridge.prune_raw_logs("/nonexistent/herdr-chat-test"), [])
+
+
+class Privacy(unittest.TestCase):
+    """Audit M2: chats' folders are their owner's alone."""
+
+    def test_the_chat_and_the_chats_folder_become_owner_only(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = os.path.join(d, "herdr-chat")
+            state = os.path.join(root, "s1")
+            os.makedirs(state, mode=0o755)
+            os.chmod(root, 0o755)
+            bridge.secure_dirs(state)
+            self.assertEqual(os.stat(root).st_mode & 0o777, 0o700)
+            self.assertEqual(os.stat(state).st_mode & 0o777, 0o700)
+
+    def test_another_parent_folder_is_left_alone(self):
+        with tempfile.TemporaryDirectory() as d:
+            state = os.path.join(d, "elsewhere", "s1")
+            os.makedirs(state)
+            os.chmod(os.path.dirname(state), 0o755)
+            bridge.secure_dirs(state)
+            self.assertEqual(os.stat(os.path.dirname(state)).st_mode & 0o777, 0o755)
+            self.assertEqual(os.stat(state).st_mode & 0o777, 0o700)
+
+
+class InboxReady(unittest.TestCase):
+    """Audit M3: a file without its final newline may be half-written."""
+
+    def test_a_whole_file_is_taken(self):
+        self.assertTrue(bridge.inbox_ready('{"type":"user"}\n', 0))
+
+    def test_a_file_without_its_newline_waits_then_is_taken(self):
+        self.assertFalse(bridge.inbox_ready('{"type":"us', 0.5))
+        self.assertTrue(bridge.inbox_ready('{"type":"us', bridge.INBOX_WAIT))
+
+
+class ClaudeAlive(unittest.TestCase):
+    """Audit L3: the registry's procStart tells a reused pid apart, whatever the program's name."""
+
+    ME = os.getpid()
+
+    def test_a_matching_start_time_is_alive_even_under_node(self):
+        self.assertTrue(bridge.claude_alive(self.ME, "Mon Nov 30 17:51:08 2026", lambda pid: ("Mon Nov 30 17:51:08 2026", "node")))
+
+    def test_another_start_time_is_a_reused_pid(self):
+        self.assertFalse(bridge.claude_alive(self.ME, "Mon Nov 30 17:51:08 2026", lambda pid: ("Tue Dec  1 09:00:00 2026", "claude")))
+
+    def test_single_digit_days_compare_whatever_the_spacing(self):
+        self.assertTrue(bridge.claude_alive(self.ME, "Tue Dec  1 09:00:00 2026", lambda pid: ("Tue Dec 1 09:00:00 2026", "x")))
+
+    def test_without_a_start_time_the_name_decides(self):
+        self.assertTrue(bridge.claude_alive(self.ME, None, lambda pid: ("Mon Nov 30 17:51:08 2026", "node")))
+        self.assertFalse(bridge.claude_alive(self.ME, None, lambda pid: ("Mon Nov 30 17:51:08 2026", "python3")))
+
+    def test_when_ps_fails_it_counts_and_a_dead_pid_does_not(self):
+        self.assertTrue(bridge.claude_alive(self.ME, "Mon Nov 30 17:51:08 2026", lambda pid: None))
+        self.assertFalse(bridge.claude_alive(2 ** 22 + 12345, None, lambda pid: ("x", "claude")))
+
+    def test_the_real_ps_reads_this_process(self):
+        info = bridge.ps_info(self.ME)
+        self.assertIsNotNone(info)
+        self.assertRegex(info[0], bridge.LSTART)
 
 
 if __name__ == "__main__":
