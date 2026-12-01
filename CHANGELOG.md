@@ -6,6 +6,9 @@ Items carry the finding ID of the 2026-12-01 audit where they fix one.
 ## 2026-12-01
 
 ### Fixed
+- Text in code boxes, tool input and output, thinking, and a permission's command or file can be
+  selected, any part of it, as Claude's replies could already. Long code lines now wrap instead
+  of scrolling sideways. Table cells and diffs still can't be selected.
 - The raw log `events.jsonl` no longer grows without limit: streaming deltas (about half of it)
   are left out, it moves to `events.jsonl.1` past 10 MB, and an ended chat's raw logs are deleted
   after 14 days (M1).

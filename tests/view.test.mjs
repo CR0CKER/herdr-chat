@@ -37,7 +37,7 @@ const extra = missing.map((name) => `const ${name} = () => {};`).join("\n");
 const dir = mkdtempSync(join(tmpdir(), "herdr-chat-view-"));
 const modPath = join(dir, "main.mjs");
 writeFileSync(modPath, `${stubs}\n${extra}\n${body}`);
-const { default: Chat, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine, sessionFor, chatRules, ruleText, editLines, mentionAt, fileMatches, blockOutline, plainText, chipMarkdown, fitLabel, fitColumns, keyBindings, tableCell } = await import(modPath);
+const { default: Chat, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine, sessionFor, chatRules, ruleText, editLines, mentionAt, fileMatches, blockOutline, plainText, chipMarkdown, fitLabel, fitColumns, keyBindings, tableCell, codeFence } = await import(modPath);
 rmSync(dir, { recursive: true });
 
 const DIR = "/state/s1";
@@ -1197,4 +1197,16 @@ test("a table cell's Markdown becomes plain text, bold when the whole cell is", 
   assert.deepEqual(tableCell("23 impressions, 2 clicks (8.7% CTR), $6.73"), { text: "23 impressions, 2 clicks (8.7% CTR), $6.73", bold: false });
   assert.deepEqual(tableCell("`main.js` and [docs](https://x.y)"), { text: "main.js and docs", bold: false });
   assert.deepEqual(tableCell(""), { text: "", bold: false });
+});
+
+// Code boxes, tool input and output, and a permission's detail are drawn as a Markdown code fence in
+// a selectable TextView, so any part can be selected (plain text can't be, 2026-12-01). The fence is
+// one backtick longer than the longest run inside, so the text shows as it is, backticks included.
+test("a code fence holds any text as it is", () => {
+  assert.equal(codeFence("print(1)"), "```\nprint(1)\n```");
+  assert.equal(codeFence("a ```b``` and `c`"), "````\na ```b``` and `c`\n````");
+  assert.equal(codeFence("````\nx"), "`````\n````\nx\n`````");
+  assert.equal(codeFence(""), "```\n\n```");
+  assert.equal(codeFence(null), "```\n\n```");
+  assert.equal(codeFence("a\tb"), "```\na    b\n```");
 });

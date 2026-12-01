@@ -267,6 +267,15 @@ function fitColumns(natural, width) {
 
 // A table cell as plain text, which wraps in its column (a TextView there ran on over the next
 // column; 2026-11-30): a cell that is all bold stays bold, other Markdown gives its words.
+// Text as a Markdown code fence, for a selectable TextView: plain text can't be selected (only a
+// TextView can, 2026-12-01). One backtick longer than the longest run inside, so the text shows as
+// it is; tabs as four spaces, as the code boxes always drew them.
+export function codeFence(text) {
+  const body = String(text ?? "").replace(/\t/g, "    ");
+  const fence = "`".repeat(Math.max(3, ...[...body.matchAll(/`+/g)].map((r) => r[0].length + 1)));
+  return `${fence}\n${body}\n${fence}`;
+}
+
 function tableCell(md) {
   const raw = String(md ?? "").trim();
   const whole = /^\*\*(.+)\*\*$/.exec(raw);
@@ -1641,14 +1650,12 @@ export default class Chat extends View {
 
   block(b, key, t) {
     if (b.type === "code") {
-      const mono = settings()?.font_family;
-      const code = b.text.replace(/\t/g, "    ");
       return v_flex().id(key).w_full().rounded(10).border_1().border_color(t.border).bg(tint(t.foreground, 0.04)).overflow_hidden()
         .child(h_flex().pl(12).pr(4).h(30).items_center().border_b_1().border_color(t.border)
           .child(div().flex_1().text_size(12).text_color(t.dim).child(b.lang || "code"))
           .when(!b.open, (el) => el.child(this.copyButton(t, `${key}-copy`, "Copy code", b.text))))
-        .child(div().id(`${key}-scroll`).w_full().overflow_x_scroll()
-          .child(div().px(12).py(10).whitespace_nowrap().font_family(mono).text_size(13).child(code)));
+        // Selectable: a code fence in a TextView (long lines wrap; plain text can't be selected).
+        .child(TextView.markdown(`${key}-code`, codeFence(b.text)).selectable(true));
     }
     if (b.type === "table") {
       // Fixed column widths: a TextView in a flexible cell keeps its one-line width and spills out
@@ -1879,7 +1886,7 @@ export default class Chat extends View {
         .child(h_flex().id(`${id}-head`).gap(6).items_center().cursor_pointer().text_color(t.dim).text_size(13.5)
           .on_click((_e, cx) => { open ? this.open.delete(`think-${it.id}`) : this.open.add(`think-${it.id}`); cx.notify(); })
           .child(svg(`${ICONS}/chevron-${open ? "down" : "right"}.svg`).size(12)).child(it.live ? "Thinking…" : "Thought"))
-        .when(open, (el) => el.child(div().pl(18).text_color(t.muted).text_size(13.5).child(TextView.markdown(`${id}-md`, it.text))));
+        .when(open, (el) => el.child(div().pl(18).text_color(t.muted).text_size(13.5).child(TextView.markdown(`${id}-md`, it.text).selectable(true))));
     }
     if (it.kind === "tool") return this.tool(it, id, t);
     if (it.kind === "permission") {
@@ -1974,9 +1981,9 @@ export default class Chat extends View {
   tool(it, id, t) {
     const [line, icon] = toolLine(it.name, it.input, this.cwd);
     const open = this.open.has(it.id), done = Boolean(it.result), failed = it.result?.error;
-    const mono = settings()?.font_family;
-    const block = (text) => div().w_full().px(12).py(8).rounded(8).bg(tint(t.foreground, 0.05)).font_family(mono).text_size(12.5)
-      .text_color(t.muted).child(String(text ?? ""));
+    // Selectable, as a code fence (see codeFence); `key` keeps input and output apart.
+    const block = (text, key) => div().w_full().rounded(8).overflow_hidden()
+      .child(TextView.markdown(`${id}-${key}`, codeFence(text)).selectable(true));
     const edit = editLines(it.name, it.input);
     const diff = edit ? this.diffView(edit, id, t) : null;
     return v_flex().id(id).gap(6)
@@ -1990,8 +1997,8 @@ export default class Chat extends View {
         .child(svg(`${ICONS}/chevron-${open ? "down" : "right"}.svg`).size(12).flex_none().text_color(t.dim)))
       .when(open, (el) => el.child(v_flex().pl(22).gap(6)
         .when(Boolean(diff), (e) => e.child(diff))
-        .when(!diff && it.input && Object.keys(it.input).length > 0, (e) => e.child(block(it.name === "Bash" ? it.input.command : JSON.stringify(it.input, null, 2))))
-        .when(Boolean(it.result?.text), (e) => e.child(block(it.result.text)))));
+        .when(!diff && it.input && Object.keys(it.input).length > 0, (e) => e.child(block(it.name === "Bash" ? it.input.command : JSON.stringify(it.input, null, 2), "in")))
+        .when(Boolean(it.result?.text), (e) => e.child(block(it.result.text, "out")))));
   }
 
   // Diff lines in the terminal font: removed on red, added on green.
@@ -2006,14 +2013,13 @@ export default class Chat extends View {
     if (it.tool === "ExitPlanMode") return this.planCard(it, id, t);
     if (it.tool === "AskUserQuestion") return this.questionCard(it, id, t);
     const [line] = toolLine(it.tool, it.input, this.cwd);
-    const mono = settings()?.font_family;
     const detail = it.tool === "Bash" ? it.input?.command : it.input?.file_path ?? JSON.stringify(it.input ?? {});
     if (it.answer) return this.done(t, id, it.answer === "allow", `${it.answer === "allow" ? "Allowed" : it.answer === "cancelled" ? "Withdrawn" : "Declined"}: ${line}`);
     const waiting = it.request === this.waiting;
     const always = !it.suppress && chatRules(it.suggestions).length > 0;
     return v_flex().id(id).p(14).gap(10).rounded(12).bg(t.raised).border_1().border_color(tint(t.blocked, 0.6))
       .child(div().font_bold().child(`Allow Claude to ${it.description ? it.description.charAt(0).toLowerCase() + it.description.slice(1) : line}?`))
-      .child(div().px(12).py(8).rounded(8).bg(tint(t.foreground, 0.05)).font_family(mono).text_size(12.5).text_color(t.muted).child(String(detail ?? "")))
+      .child(div().w_full().rounded(8).overflow_hidden().child(TextView.markdown(`${id}-detail`, codeFence(detail)).selectable(true)))
       // An edit shows what it changes before it's allowed (scrolls when long).
       .when(Boolean(editLines(it.tool, it.input)), (el) => el.child(div().id(`${id}-diff`).max_h(240).overflow_y_scroll()
         .child(this.diffView(editLines(it.tool, it.input), id, t))))
