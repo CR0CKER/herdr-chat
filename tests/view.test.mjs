@@ -37,7 +37,7 @@ const extra = missing.map((name) => `const ${name} = () => {};`).join("\n");
 const dir = mkdtempSync(join(tmpdir(), "herdr-chat-view-"));
 const modPath = join(dir, "main.mjs");
 writeFileSync(modPath, `${stubs}\n${extra}\n${body}`);
-const { default: Chat, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine, sessionFor, chatRules, ruleText, editLines, mentionAt, fileMatches, blockOutline, plainText, chipMarkdown, fitLabel, fitColumns, keyBindings, tableCell, codeFence, bridgeToStop, panelDrop } = await import(modPath);
+const { default: Chat, mcpLabel, inputDiffs, foldRows, runSummary, groupLine, liveTitle, namedByPerson, firstTitle, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine, sessionFor, chatRules, ruleText, editLines, mentionAt, fileMatches, blockOutline, plainText, chipMarkdown, fitLabel, fitColumns, keyBindings, tableCell, codeFence, bridgeToStop, panelDrop } = await import(modPath);
 rmSync(dir, { recursive: true });
 
 const DIR = "/state/s1";
@@ -1301,4 +1301,101 @@ test("no panel drop after a press in the chat itself, from another machine, stal
   assert.equal(panelDrop({ paths: [], at: 1000 }, 500, 2000), null);
   assert.equal(panelDrop({ paths: [42, ""], at: 1000 }, 500, 2000), null);
   assert.equal(panelDrop({ paths: ["/a"] }, 500, 2000), null);              // no time
+});
+
+// ---- folding repeated tool rows ------------------------------------------------------------
+
+test("MCP tool names read as server · tool", () => {
+  assert.equal(mcpLabel("mcp__youtube-analytics__youtube_analytics_overview"), "Youtube Analytics · overview");
+  assert.equal(mcpLabel("mcp__plugin_claude-for-nonprofits_kindora__search_funders"), "Kindora · search funders");
+  assert.equal(mcpLabel("mcp__claude_ai_Slack__authenticate"), "Slack · authenticate");
+  assert.equal(mcpLabel("mcp__stripe__stripe_api_read"), "Stripe · api read");
+  assert.equal(mcpLabel("Bash"), null);
+});
+
+test("calls of one tool are told apart by the inputs that differ", () => {
+  assert.deepEqual(inputDiffs([{ a: 1, b: "x" }, { a: 1, b: "x" }]), ["", ""]);
+  assert.deepEqual(inputDiffs([{ a: 1, id: "v1", n: { x: 1 } }, { a: 1, id: "v2", n: { x: 2 } }]),
+    ["id: v1 · n: {\"x\":1}", "id: v2 · n: {\"x\":2}"]);
+  assert.deepEqual(inputDiffs([{ q: "a".repeat(60) }, { q: "b" }]), [`q: ${"a".repeat(39)}…`, "q: b"]);
+  assert.deepEqual(inputDiffs([{ a: 1, b: 2, c: 3, d: 4 }, {}]), ["a: 1 · b: 2 · c: 3", ""]);
+});
+
+const call = (id, name = "mcp__yt__overview", result = { text: "ok" }) => ({ kind: "tool", id, name, input: { id }, result });
+const thought = (id) => ({ kind: "thinking", id, text: "hm" });
+
+test("repeated calls group, a thought splits groups, and the steps fold into one run", () => {
+  const rows = foldRows([{ kind: "user", text: "go" }, call("1"), call("2"), thought("t"), call("3"), call("4"), call("5"),
+    { kind: "text", id: "x", text: "done" }], false);
+  assert.deepEqual(rows.map((r) => r.kind), ["user", "run", "text"]);
+  const run = rows[1];
+  assert.deepEqual(run.rows.map((r) => r.kind), ["tools", "thinking", "tools"]);
+  assert.equal(run.rows[2].calls.length, 3);
+  assert.equal(run.id, "1");
+  assert.equal(runSummary(run), "Used 5 tools · thought once");
+});
+
+test("text, permissions, user and ! rows split runs; one step alone isn't folded", () => {
+  const rows = foldRows([call("1"), { kind: "permission", request: "r" }, call("2", "Read"), thought("t"),
+    { kind: "shell", id: "s" }, call("3")], false);
+  assert.deepEqual(rows.map((r) => r.kind), ["tool", "permission", "run", "shell", "tool"]);
+});
+
+test("while Claude works the last steps stay unfolded, groups still form", () => {
+  const items = [call("1", "A"), call("2", "Z"), { kind: "text", id: "x", text: "now" }, call("3", "A"), thought("t"), call("4", "B"), call("5", "B")];
+  const rows = foldRows(items, true);
+  assert.deepEqual(rows.map((r) => r.kind), ["run", "text", "tool", "thinking", "tools"]);
+  // A longer stretch: all but its last 3 steps fold while it goes on.
+  const long = [call("1", "A"), thought("a"), call("2", "B"), thought("b"), call("3", "C"), thought("c"), call("4", "D")];
+  const live = foldRows(long, true);
+  assert.deepEqual(live.map((r) => r.kind), ["run", "tool", "thinking", "tool"]);
+  assert.equal(live[0].tools, 2);
+  assert.deepEqual(live.slice(1).map((r) => r.id), ["3", "c", "4"]);
+  assert.deepEqual(foldRows(items, false).map((r) => r.kind), ["run", "text", "run"]);
+});
+
+test("a run counts failures and calls still running", () => {
+  const [run] = foldRows([call("1", "A", { error: true, text: "no" }), thought("t"), call("2", "B", null), thought("u"), call("3", "C"), thought("v")], false);
+  assert.equal(run.failed, 1);
+  assert.equal(run.running, true);
+  assert.equal(runSummary(run), "Used 3 tools · thought 3 times · 1 failed");
+  assert.equal(runSummary(foldRows([thought("a"), call("1"), thought("b")], false)[0]), "Used 1 tool · thought twice");
+});
+
+test("one group alone is one row already, not folded into a run", () => {
+  assert.deepEqual(foldRows([call("1"), call("2"), call("3")], false).map((r) => r.kind), ["tools"]);
+});
+
+test("thoughts in a row become one; a streaming thought stays apart", () => {
+  const rows = foldRows([thought("a"), { kind: "thinking", id: "b", text: "two" }, call("1")], false);
+  assert.equal(rows[0].rows[0].text, "hm\n\n---\n\ntwo");
+  assert.equal(rows[0].rows.length, 2);
+});
+
+test("a group says what its calls did together", () => {
+  assert.equal(groupLine("Bash", 5, "x"), "Ran 5 commands");
+  assert.equal(groupLine("Read", 2, "x"), "Read 2 files");
+  assert.equal(groupLine("mcp__yt__overview", 10, "Yt · overview"), "Yt · overview ×10");
+});
+
+test("a terminal's title names the chat's tab when it tells something", () => {
+  const prog = { name: "Claude Code", key: "claude", agent: true };
+  assert.equal(liveTitle({ title: "✳ Fix the tab names", program: prog }), "Fix the tab names");
+  assert.equal(liveTitle({ title: "✳ Claude Code", program: prog }), null);
+  assert.equal(liveTitle({ title: "~/Repos/x", program: prog }), null);
+  assert.equal(liveTitle({ title: "me@host: ~", program: prog }), null);
+  assert.equal(liveTitle({ title: "", program: prog }), null);
+});
+
+test("only a name the person gave counts as theirs", () => {
+  assert.equal(namedByPerson({ named: false, name: "2" }, null), false);
+  assert.equal(namedByPerson({ named: true, name: "Chat" }, null), false);
+  assert.equal(namedByPerson({ named: true, name: "Fix the tab names" }, "Fix the tab names"), false);
+  assert.equal(namedByPerson({ named: true, name: "Fundraising" }, "Fix the tab names"), true);
+});
+
+test("a chat's name is its first message's first line, not a command", () => {
+  assert.equal(firstTitle([{ kind: "user", text: "/clear" }, { kind: "user", text: "\n  Plan the   launch\nmore" }]), "Plan the launch");
+  assert.equal(firstTitle([{ kind: "user", text: "x".repeat(80) }]).length, 60);
+  assert.equal(firstTitle([{ kind: "text", text: "hi" }]), null);
 });

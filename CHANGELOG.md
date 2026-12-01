@@ -32,6 +32,20 @@ Items carry the finding ID of the 2026-12-01 audit where they fix one.
   so it also works where Claude Code runs as `node` (L3).
 
 ### Added
+- A chat's tab can move to another space: opened as an overlay `{move: <tab>, to: <space>}`, the
+  mod opens the chat's tab in that space, moves the chat's record to it and closes the old tab;
+  the bridge keeps running. The macOS theme's spaces list uses it when a chat tab is dropped on
+  a space (before, the drop did nothing: the theme only moved terminal panes).
+- Repeated tool rows are folded. Calls of one tool in a row show as one row ("Ran 5 commands",
+  "Youtube Analytics · overview ×10"), opening to one row per call: its own line, or for MCP
+  tools the inputs that set it apart. Thoughts in a row show as one. The steps between two of
+  Claude's replies fold into one line ("Used 15 tools · thought twice · 1 failed"); while Claude
+  works, its last three steps stay unfolded. MCP tools read as "Server · tool" instead of
+  `mcp__server__server_tool` (the full name shows on hover).
+- A chat tab is named after the conversation instead of "Chat": switched from the terminal app it
+  keeps the title the terminal app gave the tab, and a chat started as a chat takes its first
+  message's first line. A name you gave the tab stays, and switching back to the terminal app lets
+  it name the tab again.
 - Files dragged from the files panel (herdr-macos-theme's `files-md`) onto the chat go into the
   message as @ references, as files dropped from Finder do. Herdr's own file drag reaches terminals
   only, so the panel shares the pressed row's path and the chat takes a release over it as the drop.

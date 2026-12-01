@@ -21,7 +21,10 @@ Claude Chat View is unofficial. It is not affiliated with Anthropic or Herdr.
 - **A chat instead of a terminal.** Replies stream in as Claude writes them. Code shows in boxes
   with a Copy button, tables as grids, and every message has a Copy button while the pointer is
   over it. Tool calls are one-line rows ("Read src/main.js", "Ran npm test") that open to show their
-  input and output; Claude's thinking folds away the same way. Any part of a reply, a code box, a
+  input and output; Claude's thinking folds away the same way. Calls of one tool in a row become
+  one row ("Ran 5 commands", "Youtube Analytics · overview ×10"), and the steps between two replies
+  fold into one line ("Used 15 tools · thought twice"; the last three stay open while Claude
+  works); each opens down to every call. A chat's tab keeps the conversation's name. Any part of a reply, a code box, a
   tool's input and output or Claude's thinking can be selected and copied (one box at a time;
   table cells and diffs can't be selected yet).
 - **Cards for what needs you.** A permission request shows what Claude wants to do, with Allow,
