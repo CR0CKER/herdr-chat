@@ -903,8 +903,9 @@ export default class Chat extends View {
 
   // Turns the records into rows, in order.
   history() {
-    const items = [], results = new Map(), answers = new Map();
+    const items = [], results = new Map(), answers = new Map(), shells = new Map();
     let working = false, running = false, init = null, ended = null, mode = null, userCount = 0, modelId = null, effort = null;
+    let shellOk = false; // the running bridge runs ! commands (one started before they existed doesn't)
     let states = false; // Claude Code reports session states: then idle, not a result, ends a turn
     const recs = this.recs;
     for (const r of recs) {
@@ -914,7 +915,7 @@ export default class Chat extends View {
     for (const r of recs) {
       if (r.parent) continue; // a sub-agent's own steps: its Agent row stands for them
       // Everything before a start is finished history (imported transcripts have no turn results).
-      if (r.k === "bridge" && r.event === "start") { running = true; ended = null; working = false; }
+      if (r.k === "bridge" && r.event === "start") { running = true; ended = null; working = false; shellOk = Boolean(r.shell); }
       if (r.k === "bridge" && r.event === "exit") { running = false; working = false; ended = r; }
       if (r.k === "bridge" && r.event === "error") items.push({ kind: "error", text: r.message });
       // /clear: what came before is gone from Claude Code's context, so from the chat too.
@@ -925,6 +926,10 @@ export default class Chat extends View {
       if (r.k === "model") modelId = r.model;
       if (r.k === "effort") effort = r.effort;
       if (r.k === "user") { items.push({ kind: "user", text: r.text }); working = true; userCount++; }
+      // A ! command (the bridge runs it; Claude reads it with the next message): one row, its output
+      // filled in when it ends.
+      if (r.k === "shell") { const it = { kind: "shell", id: r.id, command: r.command, result: null }; shells.set(r.id, it); items.push(it); }
+      if (r.k === "shell_done" && shells.has(r.id)) shells.get(r.id).result = r;
       if (r.k === "assistant") for (const b of r.blocks ?? []) {
         if (b.type === "text" && b.text.trim()) items.push({ kind: "text", text: b.text, id: `${r.id}-${items.length}` });
         if (b.type === "thinking" && b.text.trim()) items.push({ kind: "thinking", text: b.text, id: `${r.id}-${items.length}` });
@@ -939,7 +944,7 @@ export default class Chat extends View {
       }
     }
     const initCommands = (init?.commands ?? []).filter((n) => typeof n === "string").map((name) => ({ name, description: "", hint: "" }));
-    return { rows: items, working, running, init, ended, mode, userCount, initCommands, modelId, effort };
+    return { rows: items, working, running, init, ended, mode, userCount, initCommands, modelId, effort, shellOk };
   }
 
   // ---- sending ------------------------------------------------------------------------------
@@ -1016,7 +1021,10 @@ export default class Chat extends View {
   // The messages you sent, oldest first (repeats in a row once).
   sentPrompts() {
     const out = [];
-    for (const it of this.built?.rows ?? []) if (it.kind === "user" && it.text && out.at(-1) !== it.text) out.push(it.text);
+    for (const it of this.built?.rows ?? []) {
+      const text = it.kind === "user" ? it.text : it.kind === "shell" ? `!${it.command}` : null;
+      if (text && out.at(-1) !== text) out.push(text);
+    }
     return out;
   }
 
@@ -1191,6 +1199,7 @@ export default class Chat extends View {
     const chosen = this.slashList()?.[this.slashSel];
     const text = chosen ? `/${chosen.name}` : composedText(this.input).trim();
     if (!text) return;
+    if (!chosen && text.startsWith("!")) { this.runShell(text.slice(1).trim(), cx); return; }
     this.input.set_value("");
     this.stick = this.follow = true;
     this.since = null;
@@ -1211,6 +1220,26 @@ export default class Chat extends View {
       try { cx.notify(); } catch { /* the chat redraws on its next change */ }
     });
     cx.notify();
+  }
+
+  // A ! command: the bridge runs it in the chat's folder and shows it as a row; Claude reads it and
+  // its output with the next message, as in Claude Code's terminal app. Not sent as a message.
+  runShell(command, cx) {
+    if (!command) return;
+    if (!this.history().shellOk) {
+      notify({ title: "! commands need a restart of this chat", body: "Its Claude Code started before they existed: switch to Terminal and back, or start a new chat.", level: "info" });
+      return;
+    }
+    const typed = this.input.value();
+    this.input.set_value("");
+    this.slashText = "";
+    this.stick = this.follow = true;
+    Promise.resolve(this.send({ type: "herdr_shell", id: uuid(), command })).catch((e) => {
+      this.input.set_value(typed); // back in the composer rather than lost
+      notify({ title: "Command not run", body: String(e?.message ?? e), level: "error" });
+      try { cx.notify(); } catch { /* the chat redraws on its next change */ }
+    });
+    cx?.notify?.();
   }
 
   setMode(id, cx) {
@@ -1503,7 +1532,10 @@ export default class Chat extends View {
         .child(modelLabel(this.models, this.currentModel, this.currentEffort)).child(svg(`${ICONS}/chevron-down.svg`).size(12)))
       .content(modelMenu);
     const usage = usageLine(this.usage, Date.now());
-    const card = v_flex().id("chat-composer").p(10).gap(6).rounded(18).bg(t.raised).border_1().border_color(t.border)
+    // Shell mode (the text starts with "!"), as in Claude Code's terminal app: an accent edge and a line
+    // saying where the command runs and what Claude gets.
+    const shellMode = (this.slashText ?? "").startsWith("!");
+    const card = v_flex().id("chat-composer").p(10).gap(6).rounded(18).bg(t.raised).border_1().border_color(shellMode ? t.accent : t.border)
       // "/" menu open: HerdrChatSlash; empty or an untouched recalled message: HerdrChatRecall (Up and
       // Down walk the sent messages); else HerdrChatComposer.
       .key_context(slash ? "HerdrChatSlash" : files ? "HerdrChatFiles" : this.recalling() ? "HerdrChatRecall" : "HerdrChatComposer")
@@ -1524,6 +1556,8 @@ export default class Chat extends View {
       // itself and the chat's handler never hears them. The arrangement tested by hand on
       // 2026-11-29: a drop handler on the field AND on its immediate wrapper (the wrapper's ran;
       // without the field's, drops stopped again). dropFiles ignores a repeat of the same drop.
+      .when(shellMode, (el) => el.child(div().px(4).text_size(12.5).text_color(t.accent)
+        .child(`Shell command in ${(this.cwd ?? "").split("/").filter(Boolean).pop() ?? "the chat's folder"} · Claude sees it with your next message`)))
       .child(div().id("chat-field").on_drop((e, cx) => this.dropFiles(e.paths, cx))
         // The field's width, for chips: what Herdr reports as left on a chip's line didn't keep a
         // long one inside the field (2026-11-30).
@@ -1889,6 +1923,7 @@ export default class Chat extends View {
         .when(open, (el) => el.child(div().pl(18).text_color(t.muted).text_size(13.5).child(TextView.markdown(`${id}-md`, it.text).selectable(true))));
     }
     if (it.kind === "tool") return this.tool(it, id, t);
+    if (it.kind === "shell") return this.shellRow(it, id, t);
     if (it.kind === "permission") {
       const card = this.permission(it, id, t);
       if (it.answer || it.request !== this.waiting) return card;
@@ -1999,6 +2034,24 @@ export default class Chat extends View {
         .when(Boolean(diff), (e) => e.child(diff))
         .when(!diff && it.input && Object.keys(it.input).length > 0, (e) => e.child(block(it.name === "Bash" ? it.input.command : JSON.stringify(it.input, null, 2), "in")))
         .when(Boolean(it.result?.text), (e) => e.child(block(it.result.text, "out")))));
+  }
+
+  // A ! command: "! command", a spinner and Stop while it runs, then its output (selectable).
+  shellRow(it, id, t) {
+    const r = it.result, running = !r;
+    const failed = Boolean(r) && !r.stopped && r.code !== 0;
+    const status = running ? "" : r.stopped ? "stopped" : r.code === null || r.code === undefined || r.code === 0 ? "" : `exit ${r.code}`;
+    const out = r ? [r.stdout, r.stderr].filter((x) => x && x.trim()).join("\n").replace(/\n+$/, "") : "";
+    return v_flex().id(id).gap(6)
+      .child(h_flex().gap(8).items_center().text_size(13.5).text_color(failed ? t.ansi1 : t.muted)
+        .child(running ? svg(`${ICONS}/spinner.svg`).size(14).flex_none().text_color(t.working).spin(900) : svg(`${ICONS}/terminal.svg`).size(14).flex_none())
+        .child(div().flex_1().min_w(0).truncate().font_family(settings()?.font_family).child(`! ${it.command}`))
+        .when(Boolean(status), (el) => el.child(div().flex_none().text_size(12.5).text_color(t.dim).child(status)))
+        .when(running, (el) => el.child(div().id(`${id}-stop`).flex_none().text_size(12.5).text_color(t.accent).cursor_pointer()
+          .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+          .on_click((_e, cx) => { this.send({ type: "herdr_shell_stop", id: it.id }); cx.notify(); }).child("Stop"))))
+      .when(Boolean(out), (el) => el.child(div().pl(22).child(div().w_full().rounded(8).overflow_hidden()
+        .child(TextView.markdown(`${id}-out`, codeFence(out)).selectable(true)))));
   }
 
   // Diff lines in the terminal font: removed on red, added on green.

@@ -1210,3 +1210,59 @@ test("a code fence holds any text as it is", () => {
   assert.equal(codeFence(null), "```\n\n```");
   assert.equal(codeFence("a\tb"), "```\na    b\n```");
 });
+
+// ! commands (2026-12-01): a message starting with ! runs in the chat's folder through the bridge
+// (it never goes to Claude as a message); it shows as a row with its output, and Up brings it back.
+test("a ! message runs as a shell command, not a message to Claude", () => {
+  const c = chat();
+  c.recs = [{ k: "bridge", event: "start", shell: true }];
+  const out = [];
+  c.send = (obj) => { out.push(obj); return Promise.resolve(); };
+  c.input = composer("!  git status ", 14);
+  c.onSubmit({}, cx);
+  assert.equal(out.length, 1);
+  assert.equal(out[0].type, "herdr_shell");
+  assert.equal(out[0].command, "git status");
+  assert.match(out[0].id, /^[0-9a-f-]{36}$/);
+  assert.equal(c.input.state.text, "");
+  assert.equal((c.pending ?? []).length, 0, "no message waits for Claude's echo");
+});
+
+test("a lone ! sends nothing", () => {
+  const c = chat();
+  const out = [];
+  c.send = (obj) => { out.push(obj); return Promise.resolve(); };
+  c.input = composer("!  ", 3);
+  c.onSubmit({}, cx);
+  assert.equal(out.length, 0);
+});
+
+test("a shell command and its output become one row, in order, and Up recalls it", async () => {
+  reset();
+  const c = chat();
+  files.set(view(1), [
+    { k: "bridge", event: "start" }, { k: "user", text: "hi" },
+    { k: "shell", id: "a", command: "ls" },
+    { k: "shell", id: "b", command: "sleep 9" },
+    { k: "shell_done", id: "a", code: 0, stopped: false, stdout: "x\n", stderr: "" },
+  ].map(line).join(""));
+  await c.load(cx);
+  const rows = c.history().rows;
+  assert.deepEqual(rows.map((r) => r.kind), ["user", "shell", "shell"]);
+  assert.equal(rows[1].command, "ls");
+  assert.equal(rows[1].result.stdout, "x\n");
+  assert.equal(rows[2].result, null, "still running");
+  c.built = c.history();
+  assert.deepEqual(c.sentPrompts(), ["hi", "!ls", "!sleep 9"]);
+});
+
+test("a chat whose bridge predates ! commands doesn't send one", () => {
+  const c = chat();
+  c.recs = [{ k: "bridge", event: "start" }]; // an older bridge: no "shell"
+  const out = [];
+  c.send = (obj) => { out.push(obj); return Promise.resolve(); };
+  c.input = composer("!ls", 3);
+  c.onSubmit({}, cx);
+  assert.equal(out.length, 0);
+  assert.equal(c.input.state.text, "!ls", "kept in the composer");
+});
