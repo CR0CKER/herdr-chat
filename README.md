@@ -1,5 +1,10 @@
 # Claude Chat View
 
+Last updated: 2026-12-01 07:45 AM CET
+
+[![CI](https://github.com/CR0CKER/herdr-chat/actions/workflows/ci.yml/badge.svg)](https://github.com/CR0CKER/herdr-chat/actions/workflows/ci.yml)
+[![License: Apache-2.0](https://img.shields.io/github/license/CR0CKER/herdr-chat)](LICENSE)
+
 Claude Code as a chat in [Herdr](https://herdr.dev), in place of its terminal: your messages in
 bubbles, Claude's replies as rendered Markdown with code boxes and tables, tool calls as compact rows
 you can open, and permission requests, questions and plans as cards you answer with a click or a
@@ -96,6 +101,10 @@ messages from an inbox folder there. Since its terminal has no pane, Herdr's own
 see it, so it also writes the chat's status to `status.json` there, for layouts to show.
 Everything the chat sends and receives is in [docs/protocol.md](docs/protocol.md).
 
+The chats' folders are readable by you alone (`0700`), since they hold whole conversations. Each
+chat keeps a raw log for debugging (`events.jsonl`), capped at 10 MB plus one older file, and
+deleted 14 days after the chat ended; the chat's own history stays.
+
 ## Limits
 
 - The stream-json control messages are the Agent SDK's wire format, not a published API: a Claude
@@ -109,12 +118,26 @@ Everything the chat sends and receives is in [docs/protocol.md](docs/protocol.md
 - macOS: written for it, not yet tried on a Mac (pasting files and images, and starting Claude Code
   when Herdr was opened from the Dock).
 
+## Troubleshooting
+
+- **"This conversation is open in Claude Code's terminal app"**: another Claude Code has the
+  session. Close it there (or end it), then press Resume in the chat.
+- **"Couldn't start Claude Code"**: `claude` isn't on your login shell's PATH or in its usual
+  places (`~/.local/bin`, `~/.claude/local`, Homebrew). Check `command -v claude` in a new terminal.
+- **"Claude Code didn't stop within 8 s, so it was ended"**: Stop got no answer; Resume goes on
+  with the conversation.
+- **A chat tab shows nothing**: look at `~/.local/state/herdr-chat/<session>/events.jsonl` (the
+  raw log) and the `bridge` records in its `view-*.jsonl` for the error.
+
 ## Tests
 
 ```sh
 python3 -m unittest discover tests   # the bridge
 node --test tests/view.test.mjs      # the chat view's logic (Herdr's modules stubbed)
+uvx ruff check mods tests            # lint (ruff.toml); CI also runs mypy and shellcheck
 ```
+
+CI runs all of these on every pull request (`.github/workflows/ci.yml`).
 
 ## License
 

@@ -1,0 +1,24 @@
+# Changelog
+
+All notable changes to herdr-chat. Dated sections (the mod has no version numbers); newest first.
+Items carry the finding ID of the 2026-12-01 audit where they fix one.
+
+## 2026-12-01
+
+### Fixed
+- The raw log `events.jsonl` no longer grows without limit: streaming deltas (about half of it)
+  are left out, it moves to `events.jsonl.1` past 10 MB, and an ended chat's raw logs are deleted
+  after 14 days (M1).
+- The chats' folders and files are readable by their owner only (`0700` / `0600`); they were
+  world-readable (M2).
+- A message the chat was still writing to the inbox could be read half-written and lost; the
+  bridge now waits for the file's final newline (M3).
+- Opening a terminal session as a chat no longer erases the chat's history when Claude Code's
+  transcript can't be found (L1), and one unreadable transcript line no longer stops it (L2).
+- The one-writer-per-session check tells a reused pid apart by Claude Code's recorded start time,
+  so it also works where Claude Code runs as `node` (L3).
+
+### Added
+- CI: the bridge's tests on Python 3.13 (Linux) and on macOS's own python3 (3.9), the view's tests, ruff, mypy and shellcheck,
+  with actions pinned by commit and tools pinned by hash; Dependabot for both (M4, L5).
+- This changelog, a Troubleshooting section and status badges in the README (L4).
