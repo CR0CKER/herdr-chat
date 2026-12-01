@@ -615,15 +615,128 @@ function toolLine(name, input, cwd) {
     case "Task": case "Agent": return [`Agent: ${input?.description ?? ""}`, "layers"];
     case "ToolSearch": return [name, "search"];
     // Any other tool: a wrench (Herdr's "square" read as an empty checkbox).
-    default: return [name, `${OWN_ICONS}/wrench.svg`];
+    default: return [mcpLabel(name) ?? name, `${OWN_ICONS}/wrench.svg`];
   }
 }
 
-export { panelDrop, mentionAt, fileMatches, editLines, chatRules, ruleText, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine, sessionFor, blockOutline, plainText, chipMarkdown, fitLabel, fitColumns, keyBindings, tableCell };
+// An MCP tool's name as people read it: mcp__youtube-analytics__youtube_analytics_overview →
+// "Youtube Analytics · overview" (the server's name, the tool's without its repeat of it). Null
+// for a name that isn't an MCP tool's.
+function mcpLabel(name) {
+  const m = /^mcp__(.+?)__(.+)$/.exec(String(name ?? ""));
+  if (!m) return null;
+  let server = m[1].replace(/^claude_ai_/, "");
+  // A plugin's server: mcp__plugin_<plugin>_<server>__tool, the plugin's name has no "_".
+  const plugin = /^plugin_[^_]+_(.+)$/.exec(server);
+  if (plugin) server = plugin[1];
+  const words = server.split(/[-_\s]+/).filter(Boolean);
+  const prefix = words.join("_").toLowerCase() + "_";
+  let tool = m[2];
+  if (tool.toLowerCase().replace(/-/g, "_").startsWith(prefix) && tool.length > prefix.length) tool = tool.slice(prefix.length);
+  const title = words.map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(" ");
+  return `${title} · ${tool.replace(/_/g, " ")}`;
+}
+
+// What tells calls of one tool apart: per call, the inputs whose values differ between the calls
+// ("video_id: abc · start: 2026-11-01"; at most 3, each cut short). Empty when all are the same.
+function inputDiffs(inputs, keys = 3, width = 40) {
+  const value = (v) => (typeof v === "string" ? v : JSON.stringify(v) ?? "");
+  const all = [...new Set(inputs.flatMap((x) => (x && typeof x === "object" ? Object.keys(x) : [])))];
+  const differ = all.filter((k) => new Set(inputs.map((x) => JSON.stringify(x?.[k]))).size > 1);
+  const cut = (s) => (s.length > width ? `${s.slice(0, width - 1)}…` : s);
+  return inputs.map((x) => differ.filter((k) => x?.[k] !== undefined).slice(0, keys)
+    .map((k) => `${k}: ${cut(value(x[k]).replace(/\s+/g, " "))}`).join(" · "));
+}
+
+// The rows as drawn: thoughts in a row become one, calls of one tool in a row one group ("tools"),
+// and the steps between two of Claude's replies (calls, groups, thoughts) fold into one "run".
+// While Claude works, the last `keep` steps stay unfolded, so what it's doing stays in view.
+function foldRows(items, working, keep = 3) {
+  const grouped = [];
+  for (const it of items) {
+    const prev = grouped[grouped.length - 1];
+    if (it.kind === "thinking" && prev?.kind === "thinking" && !it.live && !prev.live) {
+      grouped[grouped.length - 1] = { ...prev, text: `${prev.text}\n\n---\n\n${it.text}` };
+    } else if (it.kind === "tool" && prev && (prev.kind === "tool" || prev.kind === "tools") && prev.name === it.name) {
+      if (prev.kind === "tools") prev.calls.push(it);
+      else grouped[grouped.length - 1] = { kind: "tools", id: prev.id, name: it.name, calls: [prev, it] };
+    } else grouped.push(it);
+  }
+  const work = (x) => x.kind === "tool" || x.kind === "tools" || x.kind === "thinking";
+  const rows = [];
+  for (let i = 0; i < grouped.length;) {
+    let j = i;
+    while (j < grouped.length && work(grouped[j])) j++;
+    // The steps still going on: their last ones stay out of the fold.
+    const end = working && j === grouped.length ? Math.max(i, j - keep) : j;
+    if (end - i >= 2) {
+      const steps = grouped.slice(i, end);
+      const calls = steps.flatMap((x) => (x.kind === "tools" ? x.calls : x.kind === "tool" ? [x] : []));
+      rows.push({ kind: "run", id: steps[0].id, rows: steps, tools: calls.length,
+        thoughts: steps.filter((x) => x.kind === "thinking").length,
+        failed: calls.filter((c) => c.result?.error).length,
+        running: calls.some((c) => !c.result) });
+      rows.push(...grouped.slice(end, j));
+      i = j;
+    } else if (j > i) { rows.push(...grouped.slice(i, j)); i = j; }
+    else rows.push(grouped[i++]);
+  }
+  return rows;
+}
+
+// A terminal's title as a tab name, the way the tab bar reads it (Adwaita's tabs mod: label):
+// without the status glyph Claude Code puts first; null when it says nothing about the
+// conversation (empty, the program's own name, a path, user@host).
+function liveTitle(pane) {
+  const raw = String(pane?.title ?? "");
+  const clean = raw.replace(/^[^\p{L}\p{N}\p{Ps}\p{Pi}]+/u, "").replace(/^\[ [!.] \] /, "").replace(/\s+/g, " ").trim().slice(0, 60);
+  const path = /^[~/]|^[A-Za-z]:\\/.test(raw.replace(/^[^\p{L}\p{N}~/]+/u, ""));
+  const prog = pane?.program;
+  if (!clean || path || clean.includes("@") || clean === pane?.terminal || clean === prog?.name || clean.toLowerCase() === prog?.key) return null;
+  return clean;
+}
+
+// A chat's name from its first message (not a slash or ! command): its first line, cut short.
+function firstTitle(items) {
+  const text = items.find((it) => it.kind === "user" && it.text && !/^[/!]/.test(it.text.trim()))?.text;
+  const line = splitFileRefs(String(text ?? "")).text.split("\n").map((l) => l.trim()).find(Boolean) ?? "";
+  const clean = line.replace(/\s+/g, " ");
+  return clean.length > 60 ? `${clean.slice(0, 59).trimEnd()}…` : clean || null;
+}
+
+// Whether the person named the tab: Herdr counts any name given as named, also "Chat" and the
+// name this mod carried over (`auto`), which aren't the person's.
+const namedByPerson = (tab, auto) => Boolean(tab?.named) && tab.name !== "Chat" && tab.name !== auto;
+
+// A group's line: what its calls did together ("Ran 5 commands"), or the tool and a count.
+function groupLine(name, n, line) {
+  switch (name) {
+    case "Bash": return `Ran ${n} commands`;
+    case "Read": return `Read ${n} files`;
+    case "Write": return `Wrote ${n} files`;
+    case "Edit": case "MultiEdit": return `Made ${n} edits`;
+    case "Glob": case "Grep": return `Searched ${n} times`;
+    case "WebFetch": return `Fetched ${n} pages`;
+    case "WebSearch": return `Searched the web ${n} times`;
+    case "Task": case "Agent": return `Ran ${n} agents`;
+    default: return `${line} ×${n}`;
+  }
+}
+
+// "Used 15 tools · thought twice · 1 failed".
+function runSummary(run) {
+  const times = (n) => (n === 1 ? "once" : n === 2 ? "twice" : `${n} times`);
+  return [run.tools ? `Used ${run.tools} tool${run.tools === 1 ? "" : "s"}` : null,
+    run.thoughts ? `${run.tools ? "thought" : "Thought"} ${times(run.thoughts)}` : null,
+    run.failed ? `${run.failed} failed` : null].filter(Boolean).join(" · ");
+}
+
+export { mcpLabel, inputDiffs, foldRows, runSummary, groupLine, liveTitle, namedByPerson, firstTitle, panelDrop, mentionAt, fileMatches, editLines, chatRules, ruleText, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine, sessionFor, blockOutline, plainText, chipMarkdown, fitLabel, fitColumns, keyBindings, tableCell };
 export default class Chat extends View {
   init(_props, cx) {
     const p = props() ?? {};
     if (p.switch) { if (!checking()) this.switchTab(p.switch, cx); return; }
+    if (p.move) { if (!checking()) this.moveTab(p.move, p.to, cx); return; }
     if (!p.session) { if (!checking()) this.launch(cx); return; }
     this.session = p.session;
     this.cwd = p.cwd;
@@ -759,6 +872,7 @@ export default class Chat extends View {
         const before = this.since;
         this.noteShown(!tab || shownTab === tab, Date.now(), this.model().items.length);
         if (this.since !== before) cx.notify();
+        await this.nameTab();
       }
     });
   }
@@ -792,12 +906,14 @@ export default class Chat extends View {
 
   // Replaces a tab by a new one in the same place, holding `spec` (tab.new's argv or mod): the
   // content never shares a tab, which would show Herdr's split chrome (a grey line) for a moment.
-  // A name the person gave the tab stays; otherwise `name` (or Herdr's own naming).
-  async replaceTab(cx, oldTab, spec, name) {
+  // A name the person gave the tab stays; otherwise `name` (or Herdr's own naming). `auto` is the
+  // name this mod gave the tab, not the person. Returns whether the new tab's name is automatic.
+  async replaceTab(cx, oldTab, spec, name, auto) {
     const space = spaces().find((sp) => (sp.tabs ?? []).some((t) => t.id === oldTab));
     if (!space) throw new Error("The tab is gone");
     const old = space.tabs.find((t) => t.id === oldTab);
-    const keep = old.named && old.name !== "Chat" ? old.name : name;
+    const own = namedByPerson(old, auto);
+    const keep = own ? old.name : name;
     const before = new Set(space.tabs.map((t) => t.id));
     run("tab.new", { ...spec, space: space.id, focus: true, ...(keep ? { name: keep } : {}) });
     let fresh = null;
@@ -806,7 +922,7 @@ export default class Chat extends View {
     const at = (spaces().find((sp) => sp.id === space.id)?.tabs ?? []).findIndex((t) => t.id === oldTab);
     if (at >= 0) run("tab.move", { id: fresh, index: at + 1 }); // into the old tab's place (1-based)
     run("tab.close", { id: oldTab, confirmed: true });
-    return { tab: fresh, space: space.id };
+    return { tab: fresh, space: space.id, autoName: own ? null : name ?? null };
   }
 
   async switchTab(tab, cx) {
@@ -828,7 +944,8 @@ export default class Chat extends View {
           if (!gone) throw new Error("Claude Code didn't stop");
         }
         await stopRecordedBridge(cx, meta); // also one the record lost track of
-        const fresh = await this.replaceTab(cx, tab, { folder: meta.cwd, argv: ["claude", "--resume", meta.session] }, null);
+        // No name: the terminal app's own title names the tab again (unless the person named it).
+        const fresh = await this.replaceTab(cx, tab, { folder: meta.cwd, argv: ["claude", "--resume", meta.session] }, null, meta.autoName);
         await saveMeta({ ...meta, ...fresh, mode: "terminal", bridge: null });
       } else {
         // Terminal → chat: only between turns, on the session the tab runs (see sessionFor).
@@ -841,7 +958,8 @@ export default class Chat extends View {
         // Back in the chat it came from (its folder is named after its first session, see chatDir).
         const chat = meta?.session === session ? meta.chat : undefined;
         await exec("mkdir", ["-p", `${chatDir({ session, chat })}/inbox`]);
-        const fresh = await this.replaceTab(cx, tab, { mod: "herdr-chat", props: { session, chat, cwd } }, "Chat");
+        // The chat keeps the name the terminal app gave the tab (its title of the conversation).
+        const fresh = await this.replaceTab(cx, tab, { mod: "herdr-chat", props: { session, chat, cwd } }, liveTitle(cli) ?? "Chat", meta?.autoName);
         // Closing the old tab ended the terminal app; then the session is free to resume headless.
         await until(cx, () => !alive(cli.terminal), 5000);
         // A bridge of this chat still running while its tab was a terminal is an orphan (one an
@@ -852,6 +970,40 @@ export default class Chat extends View {
       }
     } catch (e) {
       notify({ title: "Couldn't switch", body: String(e?.message ?? e), level: "error" });
+    } finally {
+      switching().delete(tab);
+      if (overlay) closeOverlay(overlay);
+    }
+  }
+
+  // Moves a chat's tab to another space (the macOS theme's spaces list opens this mod as an overlay
+  // {move: <tab>, to: <space>} when a chat tab is dropped on a space). Herdr has no command for it
+  // and a chat has no terminal to park, so a new chat tab on the same chat opens there, the chat's
+  // record follows it (before the old tab closes: a chat whose tab is gone gets its bridge stopped),
+  // and the old tab closes. The bridge keeps running throughout; the tab's name goes along.
+  async moveTab(tab, to, cx) {
+    const overlay = props()?.overlay;
+    if (switching().has(tab)) { if (overlay) closeOverlay(overlay); return; }
+    switching().add(tab);
+    try {
+      const from = spaces().find((sp) => (sp.tabs ?? []).some((t) => t.id === tab));
+      if (!from) throw new Error("The tab is gone");
+      if (from.id === to) return;
+      if (!spaces().some((sp) => sp.id === to)) throw new Error("The space is gone");
+      if (!panes().some((x) => x.tab === tab && x.mod === "herdr-chat")) throw new Error("This tab isn't a chat");
+      const meta = (await metas()).find((m) => m.tab === tab);
+      if (!meta) throw new Error("This chat has no record");
+      const old = from.tabs.find((t) => t.id === tab);
+      const before = new Set(spaces().flatMap((sp) => sp.tabs ?? []).map((t) => t.id));
+      run("tab.new", { mod: "herdr-chat", props: { session: meta.session, chat: meta.chat, cwd: meta.cwd }, space: to, focus: true,
+        ...(old.named ? { name: old.name } : {}) });
+      let fresh = null;
+      await until(cx, () => (fresh = (spaces().find((sp) => sp.id === to)?.tabs ?? []).find((t) => !before.has(t.id))?.id ?? null), 4000);
+      if (!fresh) throw new Error("The new tab didn't open");
+      await saveMeta({ ...meta, tab: fresh, space: to });
+      run("tab.close", { id: tab, confirmed: true });
+    } catch (e) {
+      notify({ title: "Couldn't move the chat", body: String(e?.message ?? e), level: "error" });
     } finally {
       switching().delete(tab);
       if (overlay) closeOverlay(overlay);
@@ -916,6 +1068,19 @@ export default class Chat extends View {
     }
     await this.keepSession();
     cx.notify();
+  }
+
+  // A chat still called "Chat" takes its first message as its name, as the bridge titles it (a
+  // name the person gave, or one carried over from the terminal app, stays).
+  async nameTab() {
+    const m = this.meta;
+    const tab = spaces().flatMap((sp) => sp.tabs ?? []).find((tb) => tb.id === m?.tab);
+    if (!tab || namedByPerson(tab, m.autoName) || (tab.named && tab.name !== "Chat")) return;
+    const name = firstTitle(this.model().items);
+    if (!name || name === tab.name) return;
+    run("tab.rename", { id: tab.id, name });
+    this.meta = { ...m, autoName: name };
+    try { await saveMeta(this.meta); } catch { this.meta = m; }
   }
 
   // After a /clear Claude Code goes on under a new session (the latest init's): the chat's record
@@ -1479,8 +1644,9 @@ export default class Chat extends View {
     this.waitingItem = [...items].reverse().find((x) => x.kind === "permission" && !x.answer) ?? null;
     this.waiting = this.waitingItem?.request ?? null;
     if (!this.waiting) this.asking = null;
-    const from = Math.max(0, items.length - this.shown);
-    const rows = items.slice(from).map((it, i) => this.item(it, from + i, t));
+    const folded = foldRows(items, working);
+    const from = Math.max(0, folded.length - this.shown);
+    const rows = folded.slice(from).map((it, i) => this.item(it, from + i, t));
     if (from > 0) rows.unshift(h_flex().id("chat-earlier").justify_center()
       .child(this.button(t, "chat-earlier-button", `Show earlier messages (${from})`, false, (_e, cx) => {
         this.shown += WINDOW; this.stick = false; cx.notify();
@@ -1960,8 +2126,9 @@ export default class Chat extends View {
         .child(`${list.length} command${list.length === 1 ? "" : "s"} · ↑↓ choose · Tab fills in · Enter sends · Esc closes`));
   }
 
-  item(it, i, t) {
-    const id = `chat-${i}`;
+  // `i` is the row's place, or (`nested`) the id of a row inside a folded run.
+  item(it, i, t, nested) {
+    const id = nested ? i : `chat-${i}`;
     if (it.kind === "user") {
       const { files, text } = splitFileRefs(it.text);
       // Logseq blocks opened from their chips, below the bubble.
@@ -1993,6 +2160,8 @@ export default class Chat extends View {
         .when(open, (el) => el.child(div().pl(18).text_color(t.muted).text_size(13.5).child(TextView.markdown(`${id}-md`, it.text).selectable(true))));
     }
     if (it.kind === "tool") return this.tool(it, id, t);
+    if (it.kind === "tools") return this.toolGroup(it, id, t);
+    if (it.kind === "run") return this.workRun(it, id, t);
     if (it.kind === "shell") return this.shellRow(it, id, t);
     if (it.kind === "permission") {
       const card = this.permission(it, id, t);
@@ -2083,8 +2252,43 @@ export default class Chat extends View {
         .child(div().text_size(12).text_color(t.dim).child(`1–${Math.min(9, q.options?.length ?? 1)} choose · Enter ${last ? "sends" : "goes on"}`)));
   }
 
-  tool(it, id, t) {
-    const [line, icon] = toolLine(it.name, it.input, this.cwd);
+  // Steps folded into one line ("Used 15 tools · thought twice"); open, they show as usual.
+  workRun(it, id, t) {
+    const key = `run-${it.id}`, open = this.open.has(key);
+    return v_flex().id(id).gap(10)
+      .child(h_flex().id(`${id}-head`).gap(6).items_center().cursor_pointer().text_color(it.failed ? t.ansi1 : t.dim).text_size(13.5)
+        .on_click((_e, cx) => { open ? this.open.delete(key) : this.open.add(key); cx.notify(); })
+        .child(svg(`${ICONS}/chevron-${open ? "down" : "right"}.svg`).size(12).flex_none())
+        .child(runSummary(it))
+        .when(it.running, (el) => el.child(svg(`${ICONS}/spinner.svg`).size(12).flex_none().text_color(t.working).spin(900))))
+      .when(open, (el) => el.child(v_flex().pl(18).gap(10).children(it.rows.map((r, k) => this.item(r, `${id}-r${k}`, t, true)))));
+  }
+
+  // Calls of one tool in a row: one line with their count; open, each call with what sets it apart.
+  toolGroup(it, id, t) {
+    const key = `group-${it.id}`, open = this.open.has(key);
+    const [line, icon] = toolLine(it.name, it.calls[0]?.input, this.cwd);
+    const failed = it.calls.filter((c) => c.result?.error).length, done = it.calls.every((c) => c.result);
+    // Calls whose own line says what they did keep it; the others (MCP and unknown tools, whose
+    // line is only their name) show the inputs that set them apart.
+    const plain = line === it.name || line === mcpLabel(it.name);
+    const diffs = plain ? inputDiffs(it.calls.map((c) => c.input)) : null;
+    return v_flex().id(id).gap(6)
+      .child(h_flex().id(`${id}-head`).gap(8).items_center().cursor_pointer().text_size(13.5).text_color(failed ? t.ansi1 : t.muted)
+        .when(it.name.startsWith("mcp__"), (el) => el.tooltip(it.name))
+        .on_click((_e, cx) => { open ? this.open.delete(key) : this.open.add(key); cx.notify(); })
+        .child(done ? svg(icon.includes("/") ? icon : `${ICONS}/${icon}.svg`).size(14).flex_none() : svg(`${ICONS}/spinner.svg`).size(14).flex_none().text_color(t.working).spin(900))
+        .child(div().min_w(0).truncate().child(groupLine(it.name, it.calls.length, line)))
+        .when(failed > 0, (el) => el.child(div().flex_none().text_size(12.5).child(`${failed} failed`)))
+        .child(div().flex_1())
+        .child(svg(`${ICONS}/chevron-${open ? "down" : "right"}.svg`).size(12).flex_none().text_color(t.dim)))
+      .when(open, (el) => el.child(v_flex().pl(22).gap(6).children(it.calls.map((c, k) =>
+        this.tool(c, `${id}-c${k}`, t, diffs ? diffs[k] || `#${k + 1}` : undefined)))));
+  }
+
+  tool(it, id, t, label) {
+    const [toolText, icon] = toolLine(it.name, it.input, this.cwd);
+    const line = label ?? toolText;
     const open = this.open.has(it.id), done = Boolean(it.result), failed = it.result?.error;
     // Selectable, as a code fence (see codeFence); `key` keeps input and output apart.
     const block = (text, key) => div().w_full().rounded(8).overflow_hidden()
@@ -2093,6 +2297,7 @@ export default class Chat extends View {
     const diff = edit ? this.diffView(edit, id, t) : null;
     return v_flex().id(id).gap(6)
       .child(h_flex().id(`${id}-head`).gap(8).items_center().cursor_pointer().text_size(13.5).text_color(failed ? t.ansi1 : t.muted)
+        .when(!label && String(it.name).startsWith("mcp__"), (el) => el.tooltip(it.name))
         .on_click((_e, cx) => { open ? this.open.delete(it.id) : this.open.add(it.id); cx.notify(); })
         .child(done ? svg(icon.includes("/") ? icon : `${ICONS}/${icon}.svg`).size(14).flex_none() : svg(`${ICONS}/spinner.svg`).size(14).flex_none().text_color(t.working).spin(900))
         .child(div().flex_1().min_w(0).truncate().child(line))
