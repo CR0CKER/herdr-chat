@@ -209,6 +209,141 @@ def tool_text(content):
     return text if len(text) <= TOOL_TEXT else text[:TOOL_TEXT] + f"\n… ({len(text) - TOOL_TEXT} more characters)"
 
 
+SHELL_CONTEXT = 30000    # characters of a ! command's output Claude gets (Claude Code's own cap)
+SHELL_INPUT = re.compile(r"^<bash-input>(.*)</bash-input>$", re.S)
+SHELL_OUTPUT = re.compile(r"^<bash-stdout>(.*?)</bash-stdout><bash-stderr>(.*)</bash-stderr>$", re.S)
+SHELL_BLOCK = re.compile(r"<bash-input>.*?</bash-input>\n<bash-stdout>.*?</bash-stdout><bash-stderr>.*?</bash-stderr>\n\n", re.S)
+
+
+def capped(text, limit):
+    """`text` cut at `limit` characters, saying how many more there were."""
+    return text if len(text) <= limit else text[:limit] + f"\n… ({len(text) - limit} more characters)"
+
+
+def shell_context(command, stdout, stderr):
+    """A ! command and its output as Claude Code's terminal app saves them in a conversation
+    (<bash-input>, then <bash-stdout> and <bash-stderr>), for Claude to read with the next message."""
+    return (f"<bash-input>{command}</bash-input>\n"
+            f"<bash-stdout>{capped(stdout, SHELL_CONTEXT)}</bash-stdout><bash-stderr>{capped(stderr, SHELL_CONTEXT)}</bash-stderr>\n\n")
+
+
+def without_shell_context(text):
+    """A message's own text without the ! commands sent ahead of it (the chat shows those as rows)."""
+    if not isinstance(text, str):
+        return text
+    while True:
+        m = SHELL_BLOCK.match(text)
+        if not m:
+            return text
+        text = text[m.end():]
+
+
+def with_shell_context(msg, context):
+    """The person's message with `context` (pending ! commands) put before its text; unchanged for
+    a slash command, which must stay first (the commands wait for the next message), or no context."""
+    content = (msg.get("message") or {}).get("content")
+    if not context or not isinstance(content, str) or content.lstrip().startswith("/"):
+        return msg, False
+    return {**msg, "message": {**msg["message"], "content": context + content}}, True
+
+
+def read_capped(stream, limit, out):
+    """Reads `stream` to its end, keeping its first `limit` characters in out["text"] and counting
+    the rest in out["more"] (a command that prints without end can't fill the memory)."""
+    kept, more = [], 0
+    size = 0
+    for chunk in iter(lambda: stream.read(8192), ""):
+        room = limit - size
+        if room > 0:
+            kept.append(chunk[:room])
+            size += min(room, len(chunk))
+        more += max(0, len(chunk) - max(room, 0))
+    out["text"] = "".join(kept) + (f"\n… ({more} more characters)" if more else "")
+
+
+class Shells:
+    """The person's ! commands: each runs in the chat's folder with the shell's -c, without input,
+    in its own process group (Stop ends what it started too). Records "shell" when it starts and
+    "shell_done" when it ends; what Claude should see waits in `pending` for the next message."""
+
+    def __init__(self, view, cwd, env, program=None):
+        self.view, self.cwd, self.env = view, cwd, env
+        self.shell = program or env.get("SHELL") or "/bin/sh"
+        self.lock = threading.Lock()
+        self.procs = {}
+        self.stopped = set()
+        self.pending = []
+
+    def start(self, sid, command):
+        self.view.add({"k": "shell", "id": sid, "command": command})
+        t = threading.Thread(target=self.run, args=(sid, command), daemon=True)
+        t.start()
+        return t
+
+    def run(self, sid, command):
+        try:
+            p = subprocess.Popen([self.shell, "-c", command], cwd=self.cwd, env=self.env, stdin=subprocess.DEVNULL,
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors="replace",
+                                 start_new_session=True)
+        except OSError as e:
+            self.view.add({"k": "shell_done", "id": sid, "code": None, "stopped": False, "stdout": "", "stderr": str(e)})
+            return
+        with self.lock:
+            self.procs[sid] = p
+        out, err = {}, {}
+        readers = [threading.Thread(target=read_capped, args=(p.stdout, SHELL_CONTEXT, out), daemon=True),
+                   threading.Thread(target=read_capped, args=(p.stderr, SHELL_CONTEXT, err), daemon=True)]
+        for r in readers:
+            r.start()
+        code = p.wait()
+        for r in readers:
+            r.join()
+        with self.lock:
+            self.procs.pop(sid, None)
+            stopped = sid in self.stopped
+            self.pending.append(shell_context(command, out.get("text", ""), err.get("text", "")))
+        self.view.add({"k": "shell_done", "id": sid, "code": code, "stopped": stopped,
+                       "stdout": tool_text(out.get("text", "")), "stderr": tool_text(err.get("text", ""))})
+
+    def stop(self, sid):
+        with self.lock:
+            p = self.procs.get(sid)
+            if p is None:
+                return False
+            self.stopped.add(sid)
+        try:
+            os.killpg(p.pid, signal.SIGTERM)
+        except OSError:
+            return False
+
+        def kill_later():
+            time.sleep(3)
+            if p.poll() is None:
+                try:
+                    os.killpg(p.pid, signal.SIGKILL)
+                except OSError:
+                    pass
+        threading.Thread(target=kill_later, daemon=True).start()
+        return True
+
+    def stop_all(self):
+        with self.lock:
+            ids = list(self.procs)
+        for sid in ids:
+            self.stop(sid)
+
+    def take(self):
+        """The ! commands Claude hasn't seen, as one text, and none pending after."""
+        with self.lock:
+            text, self.pending = "".join(self.pending), []
+        return text
+
+    def drop(self):
+        """After a /clear: what was waiting belongs to the cleared conversation."""
+        with self.lock:
+            self.pending = []
+
+
 def command_text(text):
     """The slash command as typed ("/name args") from Claude Code's wrapper around it, or None.
     Claude Code echoes and saves a typed command as <command-message>, <command-name> and
@@ -437,6 +572,18 @@ def compact(ev, view):
     elif t == "user":
         content = ev.get("message", {}).get("content")
         if isinstance(content, str):
+            # A ! command the terminal app ran (an imported transcript): its input, then its output.
+            m = SHELL_INPUT.match(content)
+            if m:
+                view.shell_n = getattr(view, "shell_n", 0) + 1
+                view.add({"k": "shell", "id": f"imported-{view.shell_n}", "command": m.group(1)})
+                return
+            m = SHELL_OUTPUT.match(content)
+            if m and getattr(view, "shell_n", 0):
+                view.add({"k": "shell_done", "id": f"imported-{view.shell_n}", "code": None, "stopped": False,
+                          "stdout": tool_text(m.group(1)), "stderr": tool_text(m.group(2))})
+                return
+            content = without_shell_context(content)
             view.add({"k": "user", "text": command_text(content) or content})
             return
         for c in content or []:
@@ -444,7 +591,8 @@ def compact(ev, view):
                 view.add({"k": "tool_result", "id": c.get("tool_use_id"), "text": tool_text(c.get("content")),
                           "error": bool(c.get("is_error")), "parent": ev.get("parent_tool_use_id")})
             elif c.get("type") == "text" and not ev.get("isSynthetic"):
-                view.add({"k": "user", "text": command_text(c.get("text")) or c.get("text", "")})
+                text = without_shell_context(c.get("text", ""))
+                view.add({"k": "user", "text": command_text(text) or text})
     elif t == "control_request" and ev.get("request", {}).get("subtype") == "can_use_tool":
         r = ev["request"]
         view.add({"k": "permission", "request": ev.get("request_id"), "tool": r.get("tool_name"),
@@ -709,6 +857,7 @@ def main():
     note({"event": "start", "session": a.session, "resume": a.resume, "cwd": a.cwd, "imported": imported})
     if a.effort:  # Claude Code doesn't report the effort; the chat shows what it was started with
         view.add({"k": "effort", "effort": a.effort})
+    shells = Shells(view, a.cwd, env)  # the person's ! commands
     changes = {}  # the chat's model / effort requests waiting for Claude Code's answer
     # The turn: whether Claude Code reports session states (then idle, not result, ends a turn),
     # whether one runs, and when the last one ended (for the stop watchdog).
@@ -768,6 +917,8 @@ def main():
                     note({"event": "error", "message": f"commands: {e}"})
             elif t == "control_cancel_request":
                 report("working")  # the request it waited on was withdrawn
+            elif t == "conversation_reset":
+                shells.drop()  # /clear: waiting ! commands belong to the cleared conversation
             elif t == "system" and ev.get("subtype") == "session_state_changed":
                 turn["states"] = True
                 if ev.get("state") == "running":
@@ -825,12 +976,22 @@ def main():
                 except ValueError:
                     note({"event": "error", "message": "The chat sent a line that isn't JSON"})
                     continue
+                if msg.get("type") == "herdr_shell" and isinstance(msg.get("command"), str) and msg.get("id"):
+                    shells.start(str(msg["id"]), msg["command"])  # the chat's own: not for Claude Code
+                    continue
+                if msg.get("type") == "herdr_shell_stop":
+                    shells.stop(str(msg.get("id")))
+                    continue
                 if msg.get("type") == "user":
                     report("working")
                     content = msg.get("message", {}).get("content")
                     if not named["done"] and isinstance(content, str):
                         named["done"] = True
                         title(content)
+                    # ! commands since the last message go with this one, as in the terminal app (a
+                    # slash command must stay first, so they wait for the next message after it).
+                    if isinstance(content, str) and not content.lstrip().startswith("/"):
+                        msg, _ = with_shell_context(msg, shells.take())
                 elif msg.get("type") == "control_request" and (msg.get("request") or {}).get("subtype") == "interrupt" \
                         and turn["running"]:
                     # Stop: if Claude Code hasn't ended the turn after INTERRUPT_GRACE, end Claude
@@ -854,6 +1015,7 @@ def main():
                 to_claude(json.dumps(msg))
         time.sleep(0.08)
 
+    shells.stop_all()
     if claude.poll() is None:
         try:
             claude.stdin.close()

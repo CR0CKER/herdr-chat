@@ -6,6 +6,7 @@ import json
 import os
 import sys
 import tempfile
+import time
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -623,6 +624,83 @@ class ClaudeAlive(unittest.TestCase):
         info = bridge.ps_info(self.ME)
         self.assertIsNotNone(info)
         self.assertRegex(info[0], bridge.LSTART)
+
+
+
+class ShellCommands(unittest.TestCase):
+    """The person's ! commands in the chat: run by the bridge, shown as rows, and read by Claude
+    with the next message, in the terminal app's own format."""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.view = bridge.View(self.dir.name)
+
+    def tearDown(self):
+        self.dir.cleanup()
+
+    def run_shell(self, command, sid="s1"):
+        shells = bridge.Shells(self.view, self.dir.name, dict(os.environ), program="/bin/sh")
+        shells.start(sid, command).join(10)
+        return shells
+
+    def test_a_command_runs_in_the_chats_folder_and_shows_its_output(self):
+        shells = self.run_shell("pwd; echo oops >&2; exit 3")
+        recs = records(self.dir.name)
+        self.assertEqual(recs[0], {"k": "shell", "id": "s1", "command": "pwd; echo oops >&2; exit 3"})
+        done = recs[1]
+        self.assertEqual((done["k"], done["code"], done["stopped"]), ("shell_done", 3, False))
+        self.assertEqual(os.path.realpath(done["stdout"].strip()), os.path.realpath(self.dir.name))
+        self.assertEqual(done["stderr"], "oops\n")
+        self.assertIn("<bash-input>pwd; echo oops >&2; exit 3</bash-input>\n<bash-stdout>", shells.take())
+        self.assertEqual(shells.take(), "", "taken once")
+
+    def test_stop_ends_the_command_and_what_it_started(self):
+        shells = bridge.Shells(self.view, self.dir.name, dict(os.environ), program="/bin/sh")
+        t = shells.start("s2", "sleep 30 & sleep 30")
+        for _ in range(50):
+            if shells.procs.get("s2"):
+                break
+            time.sleep(0.05)
+        started = time.time()
+        self.assertTrue(shells.stop("s2"))
+        t.join(10)
+        self.assertLess(time.time() - started, 5)
+        done = records(self.dir.name)[-1]
+        self.assertTrue(done["stopped"])
+        self.assertFalse(shells.stop("s2"), "nothing left to stop")
+
+    def test_endless_output_is_capped(self):
+        self.run_shell("yes | head -c 200000")
+        done = records(self.dir.name)[-1]
+        self.assertLessEqual(len(done["stdout"]), bridge.TOOL_TEXT + 100)
+        self.assertIn("more characters", done["stdout"])
+
+    def test_the_context_goes_before_the_next_message_but_not_before_a_slash_command(self):
+        msg = {"type": "user", "message": {"role": "user", "content": "what failed?"}}
+        out, used = bridge.with_shell_context(msg, "<bash-input>x</bash-input>\n")
+        self.assertTrue(used)
+        self.assertEqual(out["message"]["content"], "<bash-input>x</bash-input>\nwhat failed?")
+        self.assertEqual(msg["message"]["content"], "what failed?", "the original stays as it was")
+        slash = {"type": "user", "message": {"role": "user", "content": "/clear"}}
+        self.assertEqual(bridge.with_shell_context(slash, "ctx"), (slash, False))
+        self.assertEqual(bridge.with_shell_context(msg, ""), (msg, False))
+
+    def test_the_chat_shows_the_message_without_the_commands_sent_with_it(self):
+        ctx = bridge.shell_context("ls", "a\nb\n", "") + bridge.shell_context("pwd", "/w\n", "")
+        bridge.compact({"type": "user", "message": {"role": "user", "content": ctx + "and now?"}}, self.view)
+        self.assertEqual(records(self.dir.name), [{"k": "user", "text": "and now?"}])
+
+    def test_long_output_is_capped_for_claude_too(self):
+        text = bridge.shell_context("big", "x" * (bridge.SHELL_CONTEXT + 50), "")
+        self.assertIn("(50 more characters)", text)
+
+    def test_imported_terminal_commands_become_shell_rows(self):
+        for content in ["<bash-input>git status</bash-input>",
+                        "<bash-stdout>clean</bash-stdout><bash-stderr></bash-stderr>"]:
+            bridge.compact({"type": "user", "message": {"role": "user", "content": content}}, self.view)
+        self.assertEqual(records(self.dir.name), [
+            {"k": "shell", "id": "imported-1", "command": "git status"},
+            {"k": "shell_done", "id": "imported-1", "code": None, "stopped": False, "stdout": "clean", "stderr": ""}])
 
 
 if __name__ == "__main__":

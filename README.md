@@ -1,6 +1,6 @@
 # Claude Chat View
 
-Last updated: 2026-12-01 09:52 AM CET
+Last updated: 2026-12-01 11:09 AM CET
 
 [![CI](https://github.com/CR0CKER/herdr-chat/actions/workflows/ci.yml/badge.svg)](https://github.com/CR0CKER/herdr-chat/actions/workflows/ci.yml)
 [![License: Apache-2.0](https://img.shields.io/github/license/CR0CKER/herdr-chat)](LICENSE)
@@ -37,6 +37,11 @@ Claude Chat View is unofficial. It is not affiliated with Anthropic or Herdr.
   the folder's files.
   Type `/` for the session's slash commands and skills, with their descriptions (↑↓ choose, Tab
   fills one in, Enter sends it).
+- **Shell commands.** Start a message with `!` to run it as a command in the chat's folder, as in
+  Claude Code's terminal app: it shows as a row with its output (Stop ends it), and Claude reads
+  the command and its output with your next message; no turn starts for it. Each command starts
+  in the chat's folder (a `cd` doesn't carry over) and runs without input, with your shell's
+  `-c`, so aliases from `.zshrc` aren't there.
 - **Files.** Drop files on the chat, or paste them (files copied in Files or Finder, or an image on
   the clipboard): each shows as a chip with its name, and Claude Code reads it, text and images alike. A
   screenshot's preview, dragged in on macOS, is copied into the chat's folder first, since macOS

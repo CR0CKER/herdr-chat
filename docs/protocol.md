@@ -139,6 +139,18 @@ herdr-core notes a blocked terminal to the terminal that started it (`<hc>t1g is
   would hit the terminal's ~4 KB line limit. Each file ends in a newline: the bridge leaves a file
   without one (possibly half-written) for up to 5 s, and the files after it wait too, so the
   order holds.
+- **! commands**: the mod sends `{"type": "herdr_shell", "id", "command"}` and, for Stop,
+  `{"type": "herdr_shell_stop", "id"}`; the bridge keeps both from Claude Code. It runs the
+  command with `$SHELL -c` in the chat's folder, stdin closed, in its own process group (Stop
+  sends SIGTERM to the group, SIGKILL 3 s later), keeping the first 30,000 characters of stdout
+  and of stderr. Records: `shell {id, command}` when it starts, `shell_done {id, code, stopped,
+  stdout, stderr}` when it ends (6,000 characters each). Claude gets them the way the terminal app
+  saves them, `<bash-input>…</bash-input>` then `<bash-stdout>…</bash-stdout><bash-stderr>…
+  </bash-stderr>`, put before the text of the person's next message (not before a slash command,
+  which must stay first: they wait for the message after it; a `/clear` drops them). The chat
+  shows that message without them. Headless Claude Code has no `!` of its own: a `!` message
+  reaches the model as text, which runs it with its Bash tool in a turn (checked 2026-12-01). An
+  imported transcript's terminal `!` commands become the same rows.
 - **Scrolling to the end**: a plain `ScrollHandle` has no `scroll_to_bottom` (only
   `VirtualListScrollHandle` does; calling it on the plain one did nothing visible, and Herdr listed
   no error). The chat puts an empty marker after the conversation and asks for it with
