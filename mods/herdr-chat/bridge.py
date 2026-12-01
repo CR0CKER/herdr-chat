@@ -41,6 +41,11 @@ STATUS = {"path": None, "state": "idle", "kind": None, "title": "Chat", "msg": N
 # The request id of the "initialize" control request the bridge sends at start: its answer lists
 # the session's slash commands (skills included) with descriptions, for the chat's "/" menu.
 COMMANDS_REQUEST = "herdr-chat-commands"
+TASK_REQUEST = "herdr-chat-task-"  # get_task_output polls (live output of a running Bash command)
+TASK_EVERY = 1.0                   # seconds between polls
+TASK_LINES = 8                     # last lines of a running command the chat shows
+TASK_CHARS = 2000                  # at most this many characters of them
+ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
 COMMAND_NAME = re.compile(r"<command-name>(.*?)</command-name>", re.S)
 COMMAND_ARGS = re.compile(r"<command-args>(.*?)</command-args>", re.S)
 
@@ -216,6 +221,98 @@ class View:
     def clear_live(self):
         self.live = {}
         self.write_live(force=True)
+
+
+def task_tail(output):
+    """The end of a running command's output, as a terminal shows it: colour codes dropped, a line
+    redrawn with carriage returns (a progress bar) as its last state, the last TASK_LINES lines."""
+    lines = [ln.rsplit("\r", 1)[-1] for ln in ANSI.sub("", output).rstrip("\n").split("\n")]
+    text = "\n".join(lines[-TASK_LINES:])
+    return text[-TASK_CHARS:], (len(lines) if output.strip() else 0)
+
+
+class TaskOutput:
+    """Live output of running Bash commands. Claude Code streams none: a foreground command that
+    runs past ~3 s becomes a task (system/task_started, local_bash), and get_task_output answers
+    with everything so far. Polled every TASK_EVERY s until the task or the tool's result ends it;
+    the last lines go to tasks.json ({tool_use_id: {text, lines}}), replaced whole each time."""
+
+    def __init__(self, state, send, interval=TASK_EVERY):
+        self.state, self.send, self.interval = state, send, interval
+        self.running = {}   # task_id: tool_use_id
+        self.pending = {}   # request_id: task_id
+        self.shown = {}     # tool_use_id: {text, lines}
+        self.n = 0
+        self.lock = threading.Lock()
+        self.thread = None
+        self.write()  # what a bridge that died left is gone: nothing runs yet
+
+    def poll(self):
+        with self.lock:
+            asks = []
+            for task in self.running:
+                self.n += 1
+                rid = f"{TASK_REQUEST}{self.n}"
+                self.pending[rid] = task
+                asks.append({"type": "control_request", "request_id": rid,
+                             "request": {"subtype": "get_task_output", "task_id": task}})
+        for msg in asks:
+            self.send(json.dumps(msg))
+
+    def loop(self):
+        while True:
+            time.sleep(self.interval)
+            with self.lock:
+                if not self.running:
+                    self.thread = None
+                    return
+            self.poll()
+
+    def write(self):
+        tmp = os.path.join(self.state, "tasks.json.tmp")
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(self.shown, f, ensure_ascii=False)
+        os.replace(tmp, os.path.join(self.state, "tasks.json"))
+
+    def end(self, task=None, tool=None):
+        with self.lock:
+            for t, u in list(self.running.items()):
+                if t == task or u == tool:
+                    del self.running[t]
+                    self.shown.pop(u, None)
+            self.write()
+
+    def event(self, ev):
+        """Takes what concerns it from one claude event; True when the event was its own."""
+        t, sub = ev.get("type"), ev.get("subtype")
+        if t == "system" and sub == "task_started":
+            if ev.get("task_type") == "local_bash" and ev.get("task_id") and ev.get("tool_use_id"):
+                with self.lock:
+                    self.running[ev["task_id"]] = ev["tool_use_id"]
+                    if self.interval and not self.thread:
+                        self.thread = threading.Thread(target=self.loop, daemon=True)
+                        self.thread.start()
+            return True
+        if t == "system" and (sub == "task_notification" or (sub == "task_updated" and
+                (ev.get("patch") or {}).get("status") in ("completed", "failed", "stopped", "killed"))):
+            self.end(task=ev.get("task_id"))
+            return True
+        if t == "user" and isinstance(ev.get("message", {}).get("content"), list):
+            for c in ev["message"]["content"]:
+                if isinstance(c, dict) and c.get("type") == "tool_result" and c.get("tool_use_id") in self.running.values():
+                    self.end(tool=c["tool_use_id"])
+            return False
+        r = ev.get("response") or {}
+        if t == "control_response" and str(r.get("request_id", "")).startswith(TASK_REQUEST):
+            with self.lock:
+                task = self.pending.pop(r["request_id"], None)
+                out = (r.get("response") or {}).get("output")
+                if task in self.running and r.get("subtype") == "success" and isinstance(out, str):
+                    text, lines = task_tail(out)
+                    self.shown[self.running[task]] = {"text": text, "lines": lines}
+                    self.write()
+            return True
+        return False
 
 
 def tool_text(content):
@@ -610,7 +707,8 @@ def compact(ev, view):
             view.mode = ev["permissionMode"]
             view.add({"k": "mode", "mode": ev["permissionMode"]})
     elif t == "control_response" and ev.get("response", {}).get("subtype") == "error" \
-            and ev["response"].get("request_id") != COMMANDS_REQUEST:  # no "/" menu is no error card
+            and ev["response"].get("request_id") != COMMANDS_REQUEST \
+            and not str(ev["response"].get("request_id", "")).startswith(TASK_REQUEST):  # no "/" menu or live output is no error card
         view.add({"k": "bridge", "event": "error", "message": ev["response"].get("error") or "Claude Code refused a request"})
     elif t == "stream_event":
         view.stream(ev)
@@ -961,6 +1059,8 @@ def main():
             except (BrokenPipeError, ValueError):
                 pass
 
+    tasks = TaskOutput(a.state, to_claude)
+
     def read_out():
         for line in claude.stdout:
             try:
@@ -977,6 +1077,7 @@ def main():
                 continue
             try:
                 compact(ev, view)
+                tasks.event(ev)
             except Exception as e:  # the view must never stop the relay
                 note({"event": "error", "message": f"view: {e}"})
             t = ev.get("type")

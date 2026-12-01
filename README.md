@@ -26,7 +26,8 @@ Claude Chat View is unofficial. It is not affiliated with Anthropic or Herdr.
   fold into one line ("Used 15 tools · thought twice"; the last three stay open while Claude
   works); each opens down to every call. A chat's tab keeps the conversation's name. Any part of a reply, a code box, a
   tool's input and output or Claude's thinking can be selected and copied (one box at a time;
-  table cells and diffs can't be selected yet).
+  table cells and diffs can't be selected yet). A command that runs for more than a few seconds
+  shows its last lines under its row while it runs.
 - **Cards for what needs you.** A permission request shows what Claude wants to do, with Allow,
   Allow for this chat and Decline. A question with options (AskUserQuestion) shows one question at
   a time, with its options, several where Claude allows, and room for your own answer. In Plan
