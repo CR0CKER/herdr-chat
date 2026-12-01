@@ -37,7 +37,7 @@ const extra = missing.map((name) => `const ${name} = () => {};`).join("\n");
 const dir = mkdtempSync(join(tmpdir(), "herdr-chat-view-"));
 const modPath = join(dir, "main.mjs");
 writeFileSync(modPath, `${stubs}\n${extra}\n${body}`);
-const { default: Chat, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine, sessionFor, chatRules, ruleText, editLines, mentionAt, fileMatches, blockOutline, plainText, chipMarkdown, fitLabel, fitColumns, keyBindings, tableCell, codeFence, bridgeToStop } = await import(modPath);
+const { default: Chat, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine, sessionFor, chatRules, ruleText, editLines, mentionAt, fileMatches, blockOutline, plainText, chipMarkdown, fitLabel, fitColumns, keyBindings, tableCell, codeFence, bridgeToStop, panelDrop } = await import(modPath);
 rmSync(dir, { recursive: true });
 
 const DIR = "/state/s1";
@@ -1282,4 +1282,23 @@ test("the bridge in bridge.json is stopped only when it still runs that chat's s
   assert.equal(bridgeToStop("{broken", ps, "s1"), null);
   assert.equal(bridgeToStop(null, ps, "s1"), null);
   assert.equal(bridgeToStop(JSON.stringify({ pid: "1; rm -rf /", session: "s1" }), ps, "s1"), null, "a pid must be a number");
+});
+
+// Dragging a file from the files panel (files-md) onto the chat did nothing (2026-12-01): Herdr's
+// drag_paths drag reaches terminals only, a mod's on_drop takes drops from outside the app. The
+// panel shares the pressed row's path; a release over the chat after a press elsewhere is the drop.
+test("a press on a files-panel row released over the chat drops that file", () => {
+  const drag = { paths: ["/work/demo/a.md"], on: null, at: 1000 };
+  assert.deepEqual(panelDrop(drag, 500, 2000), ["/work/demo/a.md"]);
+});
+
+test("no panel drop after a press in the chat itself, from another machine, stale or malformed", () => {
+  const drag = { paths: ["/work/demo/a.md"], on: null, at: 1000 };
+  assert.equal(panelDrop(drag, 1500, 2000), null);                          // the press was in the chat
+  assert.equal(panelDrop({ ...drag, on: "server" }, 500, 2000), null);      // a remote machine's path
+  assert.equal(panelDrop(drag, 500, 1000 + 61000), null);                   // pressed a minute ago
+  assert.equal(panelDrop(null, 500, 2000), null);
+  assert.equal(panelDrop({ paths: [], at: 1000 }, 500, 2000), null);
+  assert.equal(panelDrop({ paths: [42, ""], at: 1000 }, 500, 2000), null);
+  assert.equal(panelDrop({ paths: ["/a"] }, 500, 2000), null);              // no time
 });

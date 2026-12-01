@@ -199,6 +199,20 @@ function slashMatches(commands, query) {
 }
 const SLASH_ROWS = 8; // rows the menu shows at once; the list slides to keep the choice in view
 
+// Files dragged from the files panel (herdr-macos-theme's files-md). Herdr's drag_paths drag is
+// taken by terminals only, and a mod's on_drop hears drops from outside the app alone (checked
+// 2026-12-01), so the panel shares the row it was pressed on ({paths, on, at}) under PANEL_DRAG.
+// A release over the chat after that press, with no press in the chat since, is the drop: its
+// paths, or null. Paths on another machine are left out (Claude Code here couldn't read them).
+const PANEL_DRAG = "herdr-chat.panel-drag";
+const PANEL_DRAG_MS = 60000;
+function panelDrop(drag, pressedAt, now) {
+  if (!drag || typeof drag.at !== "number" || drag.on) return null;
+  if (drag.at <= (pressedAt ?? 0) || now - drag.at > PANEL_DRAG_MS) return null;
+  const paths = Array.isArray(drag.paths) ? drag.paths.filter((p) => typeof p === "string" && p.startsWith("/")) : [];
+  return paths.length ? paths : null;
+}
+
 // A user message's @ file references (as the composer writes them for dropped and pasted files:
 // @path, or @"path" with \" inside), split from its text: the bubble shows them as cards. Only
 // a reference at the start or after a space, and naming something with a "/" or "." in it, counts
@@ -605,7 +619,7 @@ function toolLine(name, input, cwd) {
   }
 }
 
-export { mentionAt, fileMatches, editLines, chatRules, ruleText, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine, sessionFor, blockOutline, plainText, chipMarkdown, fitLabel, fitColumns, keyBindings, tableCell };
+export { panelDrop, mentionAt, fileMatches, editLines, chatRules, ruleText, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine, sessionFor, blockOutline, plainText, chipMarkdown, fitLabel, fitColumns, keyBindings, tableCell };
 export default class Chat extends View {
   init(_props, cx) {
     const p = props() ?? {};
@@ -1158,6 +1172,15 @@ export default class Chat extends View {
     })();
   }
 
+  // A row of the files panel released over the chat (see panelDrop): its file, as a drop. Taken once;
+  // the composer and the chat both listen, in case the field keeps the release to itself.
+  takePanelDrop(cx) {
+    const paths = panelDrop(shared(PANEL_DRAG), this.pressedAt, Date.now());
+    if (!paths) return;
+    setShared(PANEL_DRAG, null);
+    this.dropFiles(paths, cx);
+  }
+
   // Files as @ reference chips at the cursor (see dropFiles).
   insertFiles(files, cx) {
     const root = (this.cwd ?? "").replace(/\/+$/, "");
@@ -1352,7 +1375,13 @@ export default class Chat extends View {
   }
 
   bindKeys(cx) {
-    try { cx.bind_keys(keyBindings(window()?.platform)); return true; } catch { return false; }
+    try {
+      cx.bind_keys(keyBindings(window()?.platform));
+      return true;
+    } catch (e) {
+      notify({ title: "Chat keys not bound", body: String(e?.message ?? e), level: "error" });
+      return false;
+    }
   }
 
   // ---- waiting cards: questions and keys --------------------------------------------------------
@@ -1466,7 +1495,8 @@ export default class Chat extends View {
       // A click outside the composer gives the chat the keyboard (the composer stops its own presses,
       // so its text field keeps the keyboard when clicked); Shift+Tab then reaches "HerdrChat".
       .track_focus(this.focus).key_context("HerdrChat")
-      .on_mouse_down("left", () => this.focus.focus())
+      .on_mouse_down("left", () => { this.pressedAt = Date.now(); this.focus.focus(); })
+      .on_mouse_up("left", (_e, cx) => this.takePanelDrop(cx))
       .on_action("herdr-chat-cycle-mode", (_e, cx) => this.cycleMode(cx))
       .on_drop((e, cx) => this.dropFiles(e.paths, cx))
       .child(div().relative().flex_1().min_h(0)
@@ -1590,7 +1620,8 @@ export default class Chat extends View {
       .on_action("herdr-chat-slash-close", (_e, cx) => this.slashClose(cx))
       .on_action("herdr-chat-queue", (_e, cx) => this.submit(cx, "queue"))
       .on_action("herdr-chat-newline", (_e, cx) => this.newline(cx))
-      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .on_mouse_down("left", (_e, cx) => { this.pressedAt = Date.now(); cx.stop_propagation(); })
+      .on_mouse_up("left", (_e, cx) => this.takePanelDrop(cx))
       // The field draws dropped files as chips (token renderer); with one it takes drops over
       // itself and the chat's handler never hears them. The arrangement tested by hand on
       // 2026-11-29: a drop handler on the field AND on its immediate wrapper (the wrapper's ran;

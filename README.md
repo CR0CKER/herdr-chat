@@ -1,6 +1,6 @@
 # Claude Chat View
 
-Last updated: 2026-12-01 11:09 AM CET
+Last updated: 2026-12-01 12:11 PM CET
 
 [![CI](https://github.com/CR0CKER/herdr-chat/actions/workflows/ci.yml/badge.svg)](https://github.com/CR0CKER/herdr-chat/actions/workflows/ci.yml)
 [![License: Apache-2.0](https://img.shields.io/github/license/CR0CKER/herdr-chat)](LICENSE)
@@ -135,6 +135,10 @@ deleted 14 days after the chat ended; the chat's own history stays.
   with the conversation.
 - **A chat tab shows nothing**: look at `~/.local/state/herdr-chat/<session>/events.jsonl` (the
   raw log) and the `bridge` records in its `view-*.jsonl` for the error.
+- **Up, Down, Tab or Esc do nothing in the "/" or @ menu** (Option+Enter no new line): Herdr rebuilt
+  its keymap and dropped the chat's keys. A chat binds them again when `keys.json` changes, so
+  saving it unchanged brings them back (or restart Herdr). What else rebuilds the keymap isn't
+  known yet (2026-12-01). If binding fails outright, a "Chat keys not bound" notice says why.
 
 ## Tests
 

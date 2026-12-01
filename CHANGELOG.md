@@ -6,6 +6,9 @@ Items carry the finding ID of the 2026-12-01 audit where they fix one.
 ## 2026-12-01
 
 ### Fixed
+- A failure to bind the chat's keys (the "/" and @ menus, Option+Enter) now shows a notice
+  instead of passing silently. The menus' keys stopped working once (2026-12-01) after a keymap
+  rebuild that didn't touch `keys.json`; the README's Troubleshooting says how to get them back.
 - Text in code boxes, tool input and output, thinking, and a permission's command or file can be
   selected, any part of it, as Claude's replies could already. Long code lines now wrap instead
   of scrolling sideways. Table cells and diffs still can't be selected.
@@ -29,6 +32,9 @@ Items carry the finding ID of the 2026-12-01 audit where they fix one.
   so it also works where Claude Code runs as `node` (L3).
 
 ### Added
+- Files dragged from the files panel (herdr-macos-theme's `files-md`) onto the chat go into the
+  message as @ references, as files dropped from Finder do. Herdr's own file drag reaches terminals
+  only, so the panel shares the pressed row's path and the chat takes a release over it as the drop.
 - `!` commands in the chat, as in Claude Code's terminal app: a message starting with `!` runs in
   the chat's folder, shows as a row with its output and a Stop, and goes to Claude with your
   next message. The composer shows when a message will run as a command. Terminal `!` commands
