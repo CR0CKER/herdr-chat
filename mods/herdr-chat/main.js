@@ -723,17 +723,19 @@ function menuModels(models, resolved) {
 function toolLine(name, input, cwd) {
   const rel = (p) => (p && cwd && String(p).startsWith(cwd + "/") ? String(p).slice(cwd.length + 1) : p);
   const first = (s) => String(s ?? "").split("\n")[0];
+  // While the input still streams in, a value may be missing: then the verb alone.
+  const say = (text, value) => (value === undefined || value === null || value === "" ? text.replace(/:$/, "") : `${text} ${value}`);
   switch (name) {
-    case "Bash": return [input?.description || `Ran ${first(input?.command)}`, "terminal"];
-    case "Read": return [`Read ${rel(input?.file_path)}`, "file-text"];
-    case "Write": return [`Wrote ${rel(input?.file_path)}`, "square-pen"];
-    case "Edit": case "MultiEdit": return [`Edited ${rel(input?.file_path)}`, "square-pen"];
-    case "Glob": return [`Found files: ${input?.pattern}`, "search"];
-    case "Grep": return [`Searched for ${input?.pattern}`, "search"];
-    case "WebFetch": return [`Fetched ${input?.url}`, "search"];
-    case "WebSearch": return [`Searched the web: ${input?.query}`, "search"];
+    case "Bash": return [input?.description || say("Ran", first(input?.command)), "terminal"];
+    case "Read": return [say("Read", rel(input?.file_path)), "file-text"];
+    case "Write": return [say("Wrote", rel(input?.file_path)), "square-pen"];
+    case "Edit": case "MultiEdit": return [say("Edited", rel(input?.file_path)), "square-pen"];
+    case "Glob": return [say("Found files:", input?.pattern), "search"];
+    case "Grep": return [say("Searched for", input?.pattern), "search"];
+    case "WebFetch": return [say("Fetched", input?.url), "search"];
+    case "WebSearch": return [say("Searched the web:", input?.query), "search"];
     case "TodoWrite": return ["Updated the to-do list", "check"];
-    case "Task": case "Agent": return [`Agent: ${input?.description ?? ""}`, "layers"];
+    case "Task": case "Agent": return [say("Agent:", input?.description), "layers"];
     case "ToolSearch": return [name, "search"];
     // Any other tool: a wrench (Herdr's "square" read as an empty checkbox).
     default: return [mcpLabel(name) ?? name, `${OWN_ICONS}/wrench.svg`];
@@ -852,7 +854,7 @@ function runSummary(run) {
     run.failed ? `${run.failed} failed` : null].filter(Boolean).join(" · ");
 }
 
-export { liveOutput, mcpLabel, inputDiffs, foldRows, runSummary, groupLine, liveTitle, namedByPerson, firstTitle, panelDrop, mentionAt, fileMatches, editLines, chatRules, ruleText, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine, sessionFor, blockOutline, plainText, chipMarkdown, fitLabel, fitColumns, keyBindings, tableCell };
+export { toolLine, liveOutput, mcpLabel, inputDiffs, foldRows, runSummary, groupLine, liveTitle, namedByPerson, firstTitle, panelDrop, mentionAt, fileMatches, editLines, chatRules, ruleText, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine, sessionFor, blockOutline, plainText, chipMarkdown, fitLabel, fitColumns, keyBindings, tableCell };
 export default class Chat extends View {
   init(_props, cx) {
     const p = props() ?? {};
