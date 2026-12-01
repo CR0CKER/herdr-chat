@@ -830,6 +830,9 @@ export default class Chat extends View {
         const fresh = await this.replaceTab(cx, tab, { mod: "herdr-chat", props: { session, chat, cwd } }, "Chat");
         // Closing the old tab ended the terminal app; then the session is free to resume headless.
         await until(cx, () => !alive(cli.terminal), 5000);
+        // A bridge of this chat still running while its tab was a terminal is an orphan (one an
+        // earlier switch lost track of): it would hold the session, so it goes first.
+        await stopRecordedBridge(cx, { session, chat });
         const bridge = await startBridge(cx, { session, chat, cwd, ...fresh, resume, importing: resume, mode: defaultMode(), model: lastModel(), effort: lastEffort() });
         await saveMeta({ session, chat, cwd, ...fresh, bridge, mode: "chat" });
       }

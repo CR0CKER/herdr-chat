@@ -15,6 +15,7 @@ Items carry the finding ID of the 2026-12-01 audit where they fix one.
   A second switch of a tab is now ignored while one runs, switching to the terminal also stops
   the bridge that actually started Claude Code, and a bridge that finds its own chat's bridge
   already running leaves the chat alone (it no longer rebuilds the history before checking).
+  A bridge such a switch left running is stopped by the next switch to the chat.
 - The raw log `events.jsonl` no longer grows without limit: streaming deltas (about half of it)
   are left out, it moves to `events.jsonl.1` past 10 MB, and an ended chat's raw logs are deleted
   after 14 days (M1).
