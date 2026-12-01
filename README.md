@@ -1,6 +1,6 @@
 # Claude Chat View
 
-Last updated: 2026-12-01 07:45 AM CET
+Last updated: 2026-12-01 09:52 AM CET
 
 [![CI](https://github.com/CR0CKER/herdr-chat/actions/workflows/ci.yml/badge.svg)](https://github.com/CR0CKER/herdr-chat/actions/workflows/ci.yml)
 [![License: Apache-2.0](https://img.shields.io/github/license/CR0CKER/herdr-chat)](LICENSE)
@@ -21,7 +21,9 @@ Claude Chat View is unofficial. It is not affiliated with Anthropic or Herdr.
 - **A chat instead of a terminal.** Replies stream in as Claude writes them. Code shows in boxes
   with a Copy button, tables as grids, and every message has a Copy button while the pointer is
   over it. Tool calls are one-line rows ("Read src/main.js", "Ran npm test") that open to show their
-  input and output; Claude's thinking folds away the same way.
+  input and output; Claude's thinking folds away the same way. Any part of a reply, a code box, a
+  tool's input and output or Claude's thinking can be selected and copied (one box at a time;
+  table cells and diffs can't be selected yet).
 - **Cards for what needs you.** A permission request shows what Claude wants to do, with Allow,
   Allow for this chat and Decline. A question with options (AskUserQuestion) shows one question at
   a time, with its options, several where Claude allows, and room for your own answer. In Plan
