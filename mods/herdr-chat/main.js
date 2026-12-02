@@ -95,6 +95,16 @@ export function settingKey(name, backend) {
   return b === "claude" ? `herdr-chat.${name}` : `herdr-chat.${b}.${name}`;
 }
 
+// What a switch of a tab does, from its chat record and whether the tab shows the chat: a Claude
+// chat goes to the terminal app and back; a Gemini chat has no terminal app (its id means nothing
+// to Claude Code: "No conversation found", 2026-12-02), so it stays a chat, and one left as a
+// terminal tab by an older version reopens as its chat.
+export function switchPlan(meta, showsChat) {
+  const gemini = backendOf(meta?.backend) === "antigravity";
+  if (showsChat) return gemini ? "refuse" : "to-terminal";
+  return gemini ? "reopen" : "to-chat";
+}
+
 // The tabs being switched between chat and terminal, shared by every copy of the mod (each switch
 // runs in its own overlay): a second click while a switch runs is ignored. A second switch of the
 // same tab used to start a second bridge on the session and leave the first running (2026-12-01).
@@ -960,7 +970,16 @@ export default class Chat extends View {
       const inTab = panes().filter((x) => x.tab === tab);
       const chatPane = inTab.find((x) => x.mod === "herdr-chat");
       const meta = (await metas()).find((m) => m.tab === tab);
-      if (chatPane) {
+      const plan = switchPlan(meta, Boolean(chatPane));
+      if (plan === "refuse") throw new Error("A Gemini chat has no terminal app to switch to");
+      if (plan === "reopen") {
+        // A Gemini chat an older version turned into a terminal tab: back into its chat, resumed.
+        const { session, chat, cwd, backend } = meta;
+        const fresh = await this.replaceTab(cx, tab, { mod: "herdr-chat", props: { session, chat, cwd, backend } }, meta.autoName ?? "Chat", meta.autoName);
+        await stopRecordedBridge(cx, meta);
+        const bridge = await startBridge(cx, { session, chat, cwd, ...fresh, resume: true, mode: defaultMode(backend), model: lastModel(backend), effort: lastEffort(backend), backend });
+        await saveMeta({ ...meta, ...fresh, bridge, mode: "chat" });
+      } else if (chatPane) {
         // Chat → terminal: end the bridge (Claude Code saves the session), then replace the chat's
         // tab by one running the terminal app on the same session, in the chat's folder.
         if (!meta) throw new Error("This chat has no record");

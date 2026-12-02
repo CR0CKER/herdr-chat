@@ -19,6 +19,9 @@ Items carry the finding ID of the 2026-12-01 audit where they fix one.
   Auto: Gemini chats keep their own last mode, and a start setting Antigravity refuses is skipped
   quietly (in the raw log only). The chat hears of the session once its start settings are in, so
   it shows the model and mode actually in use.
+- A layout's chat/terminal switch no longer turns a Gemini chat into a terminal running
+  `claude --resume` on its id ("No conversation found"): it says a Gemini chat has no terminal app,
+  and the same switch on such a tab reopens it as its chat.
 
 ## 2026-12-01
 

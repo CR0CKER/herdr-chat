@@ -37,7 +37,7 @@ const extra = missing.map((name) => `const ${name} = () => {};`).join("\n");
 const dir = mkdtempSync(join(tmpdir(), "herdr-chat-view-"));
 const modPath = join(dir, "main.mjs");
 writeFileSync(modPath, `${stubs}\n${extra}\n${body}`);
-const { default: Chat, mcpLabel, inputDiffs, foldRows, runSummary, groupLine, liveTitle, namedByPerson, firstTitle, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine, sessionFor, chatRules, ruleText, editLines, mentionAt, fileMatches, blockOutline, plainText, chipMarkdown, fitLabel, fitColumns, keyBindings, tableCell, codeFence, bridgeToStop, panelDrop, bridgeArgs, agentNames, settingKey } = await import(modPath);
+const { default: Chat, mcpLabel, inputDiffs, foldRows, runSummary, groupLine, liveTitle, namedByPerson, firstTitle, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine, sessionFor, chatRules, ruleText, editLines, mentionAt, fileMatches, blockOutline, plainText, chipMarkdown, fitLabel, fitColumns, keyBindings, tableCell, codeFence, bridgeToStop, panelDrop, bridgeArgs, agentNames, settingKey, switchPlan } = await import(modPath);
 rmSync(dir, { recursive: true });
 
 const DIR = "/state/s1";
@@ -1441,4 +1441,17 @@ test("a Gemini chat's init record says Antigravity runs it", async () => {
   files.set(view(1), line({ k: "bridge", event: "start", backend: "antigravity" }) + line({ k: "init", session: "s1", model: "gemini-3.1-pro", backend: "antigravity" }));
   await c.load(cx);
   assert.equal(c.model().init.backend, "antigravity");
+});
+
+test("a Gemini chat is never switched to Claude Code's terminal app", () => {
+  // 2026-12-02: the theme's switch button ran `claude --resume <gemini chat id>`: "No conversation found".
+  assert.equal(switchPlan({ backend: "antigravity", mode: "chat" }, true), "refuse");
+  assert.equal(switchPlan({ mode: "chat" }, true), "to-terminal");
+  assert.equal(switchPlan({ backend: "claude", mode: "chat" }, true), "to-terminal");
+});
+
+test("a Gemini chat left as a terminal tab reopens as its chat", () => {
+  assert.equal(switchPlan({ backend: "antigravity", mode: "terminal" }, false), "reopen");
+  assert.equal(switchPlan({ mode: "terminal" }, false), "to-chat");
+  assert.equal(switchPlan(undefined, false), "to-chat");
 });

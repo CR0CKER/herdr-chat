@@ -1,6 +1,6 @@
 # Claude Chat View
 
-Last updated: 2026-12-02 01:50 PM CET
+Last updated: 2026-12-02 01:54 PM CET
 
 [![CI](https://github.com/CR0CKER/herdr-chat/actions/workflows/ci.yml/badge.svg)](https://github.com/CR0CKER/herdr-chat/actions/workflows/ci.yml)
 [![License: Apache-2.0](https://img.shields.io/github/license/CR0CKER/herdr-chat)](LICENSE)
@@ -178,6 +178,14 @@ deleted 14 days after the chat ended; the chat's own history stays.
 - **"Antigravity refused the Gemini API key"** or a 403 in a Gemini chat: check the Keychain item
   (`security find-generic-password -s gemini-api-key` shows it without the key) and that the key is
   allowed to use the Gemini API (a key limited to other Google APIs is refused).
+- **"Error 403 … Request rejected in accordance with our terms of use and policies"** in a Gemini
+  chat's reply: Google refused the model for your key. On 2026-12-02 an org key got this for every
+  Gemini 4 model (Neon, Carbon, Hydrogen, Argon) even for a one-word prompt, while Gemini 3.x
+  answered; Antigravity lists the models either way. Pick another model, or ask whoever manages the
+  key to enable the model.
+- **A layout's chat/terminal switch on a Gemini chat** says "A Gemini chat has no terminal app";
+  a Gemini chat an older version turned into a terminal tab ("No conversation found with session
+  ID") goes back to its chat with the same switch.
 - **"Couldn't reopen the Antigravity session"**: Antigravity no longer has the chat's session; the
   chat goes on in a new one (the history stays on screen, Gemini doesn't remember it).
 - **A chat tab shows nothing**: look at `~/.local/state/herdr-chat/<session>/events.jsonl` (the
