@@ -428,6 +428,15 @@ function fitColumns(natural, width) {
 // Text as a Markdown code fence, for a selectable TextView: plain text can't be selected (only a
 // TextView can, 2026-12-01). One backtick longer than the longest run inside, so the text shows as
 // it is; tabs as four spaces, as the code boxes always drew them.
+// A running command's live output (the bridge's tasks.json: {tool_use_id: {text, lines}}): its
+// last lines and how many came before them, or null once it has a result or printed nothing.
+function liveOutput(tasks, it) {
+  const live = tasks?.[it.id];
+  if (it.result || !live?.text) return null;
+  const lines = live.text.split("\n");
+  return { lines, earlier: Math.max(0, (live.lines ?? lines.length) - lines.length) };
+}
+
 export function codeFence(text) {
   const body = String(text ?? "").replace(/\t/g, "    ");
   const fence = "`".repeat(Math.max(3, ...[...body.matchAll(/`+/g)].map((r) => r[0].length + 1)));
@@ -714,17 +723,19 @@ function menuModels(models, resolved) {
 function toolLine(name, input, cwd) {
   const rel = (p) => (p && cwd && String(p).startsWith(cwd + "/") ? String(p).slice(cwd.length + 1) : p);
   const first = (s) => String(s ?? "").split("\n")[0];
+  // While the input still streams in, a value may be missing: then the verb alone.
+  const say = (text, value) => (value === undefined || value === null || value === "" ? text.replace(/:$/, "") : `${text} ${value}`);
   switch (name) {
-    case "Bash": return [input?.description || `Ran ${first(input?.command)}`, "terminal"];
-    case "Read": return [`Read ${rel(input?.file_path)}`, "file-text"];
-    case "Write": return [`Wrote ${rel(input?.file_path)}`, "square-pen"];
-    case "Edit": case "MultiEdit": return [`Edited ${rel(input?.file_path)}`, "square-pen"];
-    case "Glob": return [`Found files: ${input?.pattern}`, "search"];
-    case "Grep": return [`Searched for ${input?.pattern}`, "search"];
-    case "WebFetch": return [`Fetched ${input?.url}`, "search"];
-    case "WebSearch": return [`Searched the web: ${input?.query}`, "search"];
+    case "Bash": return [input?.description || say("Ran", first(input?.command)), "terminal"];
+    case "Read": return [say("Read", rel(input?.file_path)), "file-text"];
+    case "Write": return [say("Wrote", rel(input?.file_path)), "square-pen"];
+    case "Edit": case "MultiEdit": return [say("Edited", rel(input?.file_path)), "square-pen"];
+    case "Glob": return [say("Found files:", input?.pattern), "search"];
+    case "Grep": return [say("Searched for", input?.pattern), "search"];
+    case "WebFetch": return [say("Fetched", input?.url), "search"];
+    case "WebSearch": return [say("Searched the web:", input?.query), "search"];
     case "TodoWrite": return ["Updated the to-do list", "check"];
-    case "Task": case "Agent": return [`Agent: ${input?.description ?? ""}`, "layers"];
+    case "Task": case "Agent": return [say("Agent:", input?.description), "layers"];
     case "ToolSearch": return [name, "search"];
     // Any other tool: a wrench (Herdr's "square" read as an empty checkbox).
     default: return [mcpLabel(name) ?? name, `${OWN_ICONS}/wrench.svg`];
@@ -843,7 +854,7 @@ function runSummary(run) {
     run.failed ? `${run.failed} failed` : null].filter(Boolean).join(" · ");
 }
 
-export { mcpLabel, inputDiffs, foldRows, runSummary, groupLine, liveTitle, namedByPerson, firstTitle, panelDrop, mentionAt, fileMatches, editLines, chatRules, ruleText, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine, sessionFor, blockOutline, plainText, chipMarkdown, fitLabel, fitColumns, keyBindings, tableCell };
+export { toolLine, liveOutput, mcpLabel, inputDiffs, foldRows, runSummary, groupLine, liveTitle, namedByPerson, firstTitle, panelDrop, mentionAt, fileMatches, editLines, chatRules, ruleText, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine, sessionFor, blockOutline, plainText, chipMarkdown, fitLabel, fitColumns, keyBindings, tableCell };
 export default class Chat extends View {
   init(_props, cx) {
     const p = props() ?? {};
@@ -1216,6 +1227,8 @@ export default class Chat extends View {
     try { this.meta = JSON.parse((await readTextFile(`${this.dir}/meta.json`)) || "null"); } catch { /* keep */ }
     // Usage windows (a small file the bridge replaces whole; absent with an older bridge).
     try { this.usage = JSON.parse((await readTextFile(`${this.dir}/usage.json`)) || "null"); } catch { /* keep */ }
+    // Running commands' live output (replaced whole by the bridge about once a second).
+    try { this.tasks = JSON.parse((await readTextFile(`${this.dir}/tasks.json`)) || "null"); } catch { /* keep */ }
     // The session's slash commands (the bridge asks Claude Code at start; a restart may change them).
     const bridges = this.bridges;
     if (!this.models?.length || bridges !== this.modelsFor) {
@@ -2485,6 +2498,7 @@ export default class Chat extends View {
       .child(TextView.markdown(`${id}-${key}`, codeFence(text)).selectable(true));
     const edit = editLines(it.name, it.input);
     const diff = edit ? this.diffView(edit, id, t) : null;
+    const live = liveOutput(this.tasks, it);
     return v_flex().id(id).gap(6)
       .child(h_flex().id(`${id}-head`).gap(8).items_center().cursor_pointer().text_size(13.5).text_color(failed ? t.ansi1 : t.muted)
         .when(!label && String(it.name).startsWith("mcp__"), (el) => el.tooltip(it.name))
@@ -2495,6 +2509,11 @@ export default class Chat extends View {
         .when(Boolean(edit) && edit.added + edit.removed > 0, (el) => el.child(h_flex().flex_none().gap(4).text_size(12.5)
           .child(div().text_color(t.ansi2).child(`+${edit.added}`)).child(div().text_color(t.ansi1).child(`−${edit.removed}`))))
         .child(svg(`${ICONS}/chevron-${open ? "down" : "right"}.svg`).size(12).flex_none().text_color(t.dim)))
+      // While it runs: its last lines, as the terminal app shows them (gone once the result is in).
+      .when(Boolean(live), (el) => el.child(v_flex().id(`${id}-live`).ml(22).px(12).py(6).rounded(8).bg(t.raised)
+        .overflow_hidden().font_family(settings()?.font_family).text_size(12.5).text_color(t.muted)
+        .when(live.earlier > 0, (e) => e.child(div().text_color(t.dim).child(`… ${live.earlier} earlier line${live.earlier === 1 ? "" : "s"}`)))
+        .children(live.lines.map((ln, k) => div().id(`${id}-live${k}`).whitespace_nowrap().overflow_hidden().child(ln || " ")))))
       .when(open, (el) => el.child(v_flex().pl(22).gap(6)
         .when(Boolean(diff), (e) => e.child(diff))
         .when(!diff && it.input && Object.keys(it.input).length > 0, (e) => e.child(block(it.name === "Bash" ? it.input.command : JSON.stringify(it.input, null, 2), "in")))

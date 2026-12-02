@@ -37,7 +37,7 @@ const extra = missing.map((name) => `const ${name} = () => {};`).join("\n");
 const dir = mkdtempSync(join(tmpdir(), "herdr-chat-view-"));
 const modPath = join(dir, "main.mjs");
 writeFileSync(modPath, `${stubs}\n${extra}\n${body}`);
-const { default: Chat, mcpLabel, inputDiffs, foldRows, runSummary, groupLine, liveTitle, namedByPerson, firstTitle, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine, sessionFor, chatRules, ruleText, editLines, mentionAt, fileMatches, blockOutline, plainText, chipMarkdown, fitLabel, fitColumns, keyBindings, tableCell, codeFence, bridgeToStop, panelDrop, bridgeArgs, agentNames, settingKey, switchPlan, agyTerminal, conversationInLog, runsAgy, takeInsert } = await import(modPath);
+const { default: Chat, mcpLabel, inputDiffs, foldRows, runSummary, groupLine, liveTitle, namedByPerson, firstTitle, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine, sessionFor, chatRules, ruleText, editLines, mentionAt, fileMatches, blockOutline, plainText, chipMarkdown, fitLabel, fitColumns, keyBindings, tableCell, codeFence, bridgeToStop, panelDrop, bridgeArgs, agentNames, settingKey, switchPlan, agyTerminal, conversationInLog, runsAgy, takeInsert, liveOutput, toolLine } = await import(modPath);
 rmSync(dir, { recursive: true });
 
 const DIR = "/state/s1";
@@ -1556,3 +1556,31 @@ test("only Logseq block references are taken from the inbox, never other text", 
   assert.equal(takeInsert({ ...at, text: two }, "tb1", 0, 10_500), null); // one reference per click
 });
 
+// Live output of a running Bash command (the bridge's tasks.json: {tool_use_id: {text, lines}}).
+test("a running command's last lines show under its row, with how many came before", () => {
+  const tasks = { toolu_1: { text: "line23\nline24\nline25\nline26\nline27\nline28\nline29\nline30", lines: 30 } };
+  const live = liveOutput(tasks, { id: "toolu_1", name: "Bash" });
+  assert.deepEqual(live.lines, ["line23", "line24", "line25", "line26", "line27", "line28", "line29", "line30"]);
+  assert.equal(live.earlier, 22);
+});
+
+test("no live output for a finished tool, another tool's id, or nothing printed yet", () => {
+  const tasks = { toolu_1: { text: "a", lines: 1 }, toolu_2: { text: "", lines: 0 } };
+  assert.equal(liveOutput(tasks, { id: "toolu_1", result: { text: "a" } }), null);
+  assert.equal(liveOutput(tasks, { id: "toolu_9" }), null);
+  assert.equal(liveOutput(tasks, { id: "toolu_2" }), null);
+  assert.equal(liveOutput(null, { id: "toolu_1" }), null);
+  assert.equal(liveOutput(tasks, { id: "toolu_1" }).earlier, 0);
+});
+
+// A tool row drawn while its input still streams in (an empty input): its verb, never "undefined".
+test("a tool row without its input yet says what it does, not undefined", () => {
+  for (const name of ["Read", "Write", "Edit", "MultiEdit", "Glob", "Grep", "WebFetch", "WebSearch", "Bash", "Task"]) {
+    const [line] = toolLine(name, {}, "/w");
+    assert.ok(!/undefined|null/.test(line), `${name}: ${line}`);
+    assert.ok(line.trim().length > 0, name);
+  }
+  assert.equal(toolLine("Read", {}, "/w")[0], "Read");
+  assert.equal(toolLine("Read", { file_path: "/w/a.js" }, "/w")[0], "Read a.js");
+  assert.equal(toolLine("Grep", { pattern: "foo" }, "/w")[0], "Searched for foo");
+});

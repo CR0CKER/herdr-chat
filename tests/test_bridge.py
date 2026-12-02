@@ -771,6 +771,108 @@ class OwnClaude(unittest.TestCase):
             self.assertFalse(bridge.own_claude(d, 1))
 
 
+# Live output of a running Bash command, as seen 2026-12-01 (Claude Code 2.1.333): a foreground
+# command that runs past ~3 s becomes a task (system/task_started, task_type local_bash), and
+# control_request get_task_output {task_id} answers with everything so far; task_notification ends it.
+STARTED = {"type": "system", "subtype": "task_started", "task_id": "bse5", "tool_use_id": "toolu_1", "task_type": "local_bash"}
+
+
+class TaskOutput(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.sent = []
+        self.tasks = bridge.TaskOutput(self.dir.name, self.sent.append, interval=None)  # no thread: poll() by hand
+
+    def tearDown(self):
+        self.dir.cleanup()
+
+    def file(self):
+        with open(os.path.join(self.dir.name, "tasks.json")) as f:
+            return json.load(f)
+
+    def reply(self, rid, output, total=None, subtype="success"):
+        return {"type": "control_response", "response": {"subtype": subtype, "request_id": rid,
+                "response": {"output": output, "total_bytes": total or len(output), "truncated": False}}}
+
+    def test_a_started_bash_task_is_asked_for_its_output(self):
+        self.assertTrue(self.tasks.event(STARTED))
+        self.tasks.poll()
+        msg = json.loads(self.sent[-1])
+        self.assertEqual(msg["type"], "control_request")
+        self.assertEqual(msg["request"], {"subtype": "get_task_output", "task_id": "bse5"})
+        self.assertTrue(msg["request_id"].startswith(bridge.TASK_REQUEST))
+
+    def test_only_bash_tasks_are_polled(self):
+        self.tasks.event({**STARTED, "task_type": "local_agent"})
+        self.tasks.poll()
+        self.assertEqual(self.sent, [])
+
+    def test_its_answer_shows_the_last_lines_under_the_tool(self):
+        self.tasks.event(STARTED)
+        self.tasks.poll()
+        rid = json.loads(self.sent[-1])["request_id"]
+        out = "".join(f"line{i}\n" for i in range(1, 31))
+        self.assertTrue(self.tasks.event(self.reply(rid, out)))
+        got = self.file()["toolu_1"]
+        self.assertEqual(got["text"].splitlines(), [f"line{i}" for i in range(31 - bridge.TASK_LINES, 31)])
+        self.assertEqual(got["lines"], 30)
+
+    def test_a_long_line_is_cut_to_its_end(self):
+        self.tasks.event(STARTED)
+        self.tasks.poll()
+        rid = json.loads(self.sent[-1])["request_id"]
+        self.tasks.event(self.reply(rid, "x" * 50000 + "END"))
+        self.assertLessEqual(len(self.file()["toolu_1"]["text"]), bridge.TASK_CHARS)
+        self.assertTrue(self.file()["toolu_1"]["text"].endswith("END"))
+
+    def test_the_end_of_the_task_removes_its_output(self):
+        self.tasks.event(STARTED)
+        self.tasks.poll()
+        self.tasks.event(self.reply(json.loads(self.sent[-1])["request_id"], "a\n"))
+        self.tasks.event({"type": "system", "subtype": "task_notification", "task_id": "bse5", "status": "completed"})
+        self.assertEqual(self.file(), {})
+        self.tasks.poll()
+        self.assertEqual(len(self.sent), 1)  # no more polling
+
+    def test_the_tools_result_ends_it_too(self):
+        self.tasks.event(STARTED)
+        self.tasks.event({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "toolu_1", "content": "a"}]}})
+        self.tasks.poll()
+        self.assertEqual(self.sent, [])
+
+    def test_an_answer_after_the_end_doesnt_bring_it_back(self):
+        self.tasks.event(STARTED)
+        self.tasks.poll()
+        rid = json.loads(self.sent[-1])["request_id"]
+        self.tasks.event({"type": "system", "subtype": "task_notification", "task_id": "bse5", "status": "completed"})
+        self.assertTrue(self.tasks.event(self.reply(rid, "late\n")))
+        self.assertEqual(self.file(), {})
+
+    def test_other_events_are_not_its_own(self):
+        self.assertFalse(self.tasks.event(self.reply("herdr-chat-commands", "x")))
+        self.assertFalse(self.tasks.event({"type": "assistant", "message": {}}))
+
+    def test_colour_codes_go_and_a_redrawn_line_shows_its_last_state(self):
+        text, lines = bridge.task_tail("\x1b[32mok\x1b[0m\n 10%\r 50%\r100%\n")
+        self.assertEqual(text, "ok\n100%")
+        self.assertEqual(lines, 2)
+
+    def test_no_output_yet_is_no_lines(self):
+        self.assertEqual(bridge.task_tail(""), ("", 0))
+
+    def test_a_new_bridge_drops_what_a_dead_one_left(self):
+        with open(os.path.join(self.dir.name, "tasks.json"), "w") as f:
+            json.dump({"toolu_old": {"text": "x", "lines": 1}}, f)
+        bridge.TaskOutput(self.dir.name, self.sent.append, interval=None)
+        self.assertEqual(self.file(), {})
+
+    def test_a_refused_poll_is_no_error_card(self):
+        view = bridge.View(self.dir.name)
+        bridge.compact({"type": "control_response", "response": {"subtype": "error", "request_id": bridge.TASK_REQUEST + "1",
+                        "error": "No task found"}}, view)
+        self.assertEqual(records(self.dir.name), [])
+
+
 if __name__ == "__main__":
     unittest.main()
 

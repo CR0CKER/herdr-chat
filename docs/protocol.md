@@ -114,6 +114,17 @@ turn, a resumed session):
   checked 2026-11-30). The bridge writes them to `<state>/usage.json`; the composer shows
   "5h 81% · 7d 53%" (warning colour at 90% or when not `allowed`; a window past its reset counts
   as 0%; the tooltip says when each resets).
+- Live output of a running Bash command (checked 2026-12-01, 2.1.333; found by ChmaraX/herdr-chat):
+  no output streams, but a foreground command that runs past ~3 s becomes a task:
+  `system/task_started {task_id, tool_use_id, task_type: "local_bash"}`. `control_request
+  {subtype: "get_task_output", task_id}` then answers `{output, total_bytes, truncated}` with
+  everything so far (cumulative, not a delta); `system/task_notification {task_id, status}` ends it,
+  just before the tool's `tool_result`. The bridge polls once a second (request ids
+  `herdr-chat-task-<n>`, whose errors make no error card) and writes the last 8 lines (colour codes
+  dropped, a line redrawn with `\r` as its last state) to `<state>/tasks.json`,
+  `{tool_use_id: {text, lines}}`, replaced whole and emptied when the task ends or a bridge starts.
+  The tool row shows them under its title while it runs, with "… N earlier lines". Commands under
+  ~3 s show only the spinner.
 
 ## Antigravity (Gemini chats), ACP
 
