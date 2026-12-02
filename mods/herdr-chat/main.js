@@ -69,12 +69,14 @@ async function startBridge(cx, opts) {
 
 // The bridge's command line for a chat. A Gemini chat (backend "antigravity") runs Antigravity in
 // Claude Code's place; it has no Claude Code transcript to import.
-export function bridgeArgs(bridge, { session, cwd, resume, importing, mode, model, effort, backend }, state) {
+export function bridgeArgs(bridge, { session, cwd, resume, importing, mode, model, effort, backend, conversation }, state) {
   const args = ["python3", bridge, "--state", state, "--session", session, "--cwd", cwd];
   const gemini = backendOf(backend) === "antigravity";
   if (gemini) args.push("--backend", "antigravity");
   if (resume) args.push("--resume");
-  if (importing && !gemini) args.push("--import");
+  // A Gemini chat taking over a conversation from Antigravity's terminal app (agyConversation).
+  if (gemini && conversation) args.push("--conversation", conversation);
+  if (importing) args.push("--import");
   if (mode && mode !== "default") args.push("--mode", mode);
   if (model) args.push("--model", model);
   if (effort) args.push("--effort", effort);
@@ -82,10 +84,10 @@ export function bridgeArgs(bridge, { session, cwd, resume, importing, mode, mode
 }
 
 // The chat's agent: Claude Code, or Google's Antigravity CLI for a Gemini chat (opened by the
-// herdr-chat-gemini launcher). Only Claude Code has a terminal app to switch to.
+// herdr-chat-gemini launcher). Each has a terminal app to switch to (claude, agy).
 const BACKENDS = {
   claude: { name: "Claude", agent: "Claude Code", terminal: true },
-  antigravity: { name: "Gemini", agent: "Antigravity", terminal: false },
+  antigravity: { name: "Gemini", agent: "Antigravity", terminal: true },
 };
 const backendOf = (b) => (Object.prototype.hasOwnProperty.call(BACKENDS, b ?? "") ? b : "claude");
 export function agentNames(backend) { return { ...BACKENDS[backendOf(backend)] }; }
@@ -95,14 +97,40 @@ export function settingKey(name, backend) {
   return b === "claude" ? `herdr-chat.${name}` : `herdr-chat.${b}.${name}`;
 }
 
-// What a switch of a tab does, from its chat record and whether the tab shows the chat: a Claude
-// chat goes to the terminal app and back; a Gemini chat has no terminal app (its id means nothing
-// to Claude Code: "No conversation found", 2026-12-02), so it stays a chat, and one left as a
-// terminal tab by an older version reopens as its chat.
-export function switchPlan(meta, showsChat) {
+// What a switch of a tab does, from its chat record, whether the tab shows the chat and which
+// agent's terminal app it runs ("claude", "agy" or null): a chat goes to its agent's terminal app
+// (a Gemini chat's id means nothing to Claude Code: "No conversation found", 2026-12-02), a
+// terminal app to a chat of its agent, and a Gemini chat left as a bare shell reopens as its chat.
+export function switchPlan(meta, showsChat, runs) {
   const gemini = backendOf(meta?.backend) === "antigravity";
-  if (showsChat) return gemini ? "refuse" : "to-terminal";
+  if (showsChat) return gemini ? "to-agy" : "to-terminal";
+  if (runs === "agy") return "agy-to-chat";
+  if (runs === "claude") return "to-chat";
   return gemini ? "reopen" : "to-chat";
+}
+
+// Whether a pane runs Antigravity's terminal app (agy): Herdr names it by the agent's report or
+// the program it runs.
+export function runsAgy(x) {
+  if (!x?.terminal) return false;
+  return x.app === "antigravity" || x.program?.key === "antigravity" || x.program?.name === "agy";
+}
+const runsClaude = (x) => Boolean(x?.terminal) && (x.app === "claude-code" || x.program?.key === "claude");
+
+// Antigravity's terminal app on a chat's conversation (none: a new one). It signs in with the org
+// key from the Keychain, as the chat does (gemini-api-key; without it, agy's own Google sign-in):
+// the key goes into agy's environment only, never into argv. --settings applies to this run only.
+export function agyTerminal(conversation) {
+  const script = 'k="${GEMINI_API_KEY:-$(/usr/bin/security find-generic-password -s gemini-api-key -w 2>/dev/null)}"; ' +
+    'if [ -n "$k" ]; then export GEMINI_API_KEY="$k"; exec agy --settings \'{"modelProvider":"gemini"}\' "$@"; fi; exec agy "$@"';
+  return ["/bin/sh", "-c", script, "sh", ...(conversation ? ["--conversation", conversation] : [])];
+}
+
+// The conversation an agy runs: the last its log names (agy 1.5.21: "Created conversation <id>",
+// "Sending user message to conversation <id>", ...), or null.
+export function conversationInLog(text) {
+  const ids = [...String(text ?? "").matchAll(/conversation ([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\b/g)];
+  return ids.length ? ids[ids.length - 1][1] : null;
 }
 
 // The tabs being switched between chat and terminal, shared by every copy of the mod (each switch
@@ -175,28 +203,58 @@ async function sessionFor(terminal, known) {
   throw new Error("Couldn't tell which Claude Code session this tab is running");
 }
 
+// The processes under a Herdr terminal's shell, breadth first (the shell's own children before
+// theirs: an agent's helpers run under it), as { pid, command }.
+async function processesUnder(terminal) {
+  const t = await hc(["get", terminal, "--json"]);
+  if (t?.code !== 0) return [];
+  const root = JSON.parse(t.stdout).pid;
+  const ps = await exec("ps", ["-A", "-o", "pid=,ppid=,comm="]);
+  const children = new Map();
+  const command = new Map();
+  for (const line of ps.stdout.split("\n")) {
+    const m = line.trim().match(/^(\d+)\s+(\d+)\s*(.*)$/);
+    if (!m) continue;
+    const [pid, ppid] = [Number(m[1]), Number(m[2])];
+    command.set(pid, m[3]);
+    children.set(ppid, [...(children.get(ppid) ?? []), pid]);
+  }
+  const out = [];
+  for (let queue = [...(children.get(root) ?? [])]; queue.length;) {
+    const pid = queue.shift();
+    out.push({ pid, command: command.get(pid) ?? "" });
+    queue.push(...(children.get(pid) ?? []));
+  }
+  return out;
+}
+
 // Claude Code's record ({ sessionId, cwd }) for the process under a Herdr terminal's shell, or null.
 async function runningSession(terminal) {
   try {
-    const t = await hc(["get", terminal, "--json"]);
-    if (t?.code !== 0) return null;
-    const root = JSON.parse(t.stdout).pid;
-    const ps = await exec("ps", ["-A", "-o", "pid=,ppid="]);
-    const children = new Map();
-    for (const line of ps.stdout.split("\n")) {
-      const [pid, ppid] = line.trim().split(/\s+/).map(Number);
-      if (pid && ppid) children.set(ppid, [...(children.get(ppid) ?? []), pid]);
-    }
-    // Breadth first: the shell's own children before theirs (Claude Code's helpers run under it).
-    for (let queue = [...(children.get(root) ?? [])]; queue.length;) {
-      const pid = queue.shift();
+    for (const { pid } of await processesUnder(terminal)) {
       const text = await readTextFile(`${home()}/.claude/sessions/${pid}.json`);
       const rec = text ? JSON.parse(text) : null;
       if (rec?.sessionId && rec?.cwd) return { sessionId: rec.sessionId, cwd: rec.cwd };
-      queue.push(...(children.get(pid) ?? []));
     }
   } catch { /* no record: the caller decides */ }
   return null;
+}
+
+// The conversation the agy under a Herdr terminal runs, or null (none yet: agy creates one with
+// the first message). agy keeps no record per process, but each run writes a log whose first line
+// names its pid (~/.gemini/antigravity-cli/log/cli-<start>.log, 1.5.21: "Starting language server
+// process with pid <pid>"); without one, the --conversation it was started with.
+async function agyConversation(terminal) {
+  try {
+    const agy = (await processesUnder(terminal)).find((p) => /(^|\/)agy$/.test(p.command));
+    if (!agy) return null;
+    const dir = `${home()}/.gemini/antigravity-cli/log`;
+    const r = await exec("sh", ["-c", 'for f in $(ls -t "$1"/cli-*.log 2>/dev/null); do head -1 "$f" | grep -q "with pid $2$" && cat "$f" && exit 0; done; exit 1', "sh", dir, String(agy.pid)]);
+    const fromLog = r.code === 0 ? conversationInLog(r.stdout) : null;
+    if (fromLog) return fromLog;
+    const args = await exec("ps", ["-o", "args=", "-p", String(agy.pid)]);
+    return String(args.stdout).match(/--conversation[= ]([0-9a-f-]{36})/)?.[1] ?? null;
+  } catch { return null; }
 }
 
 // Claude Code's permission modes the chat offers (in Shift+Tab order, as the terminal app cycles).
@@ -962,6 +1020,18 @@ export default class Chat extends View {
     return { tab: fresh, space: space.id, autoName: own ? null : name ?? null };
   }
 
+  // Ends a chat's bridge (its agent saves the conversation) before its tab becomes a terminal app.
+  async stopChat(cx, meta) {
+    if (!meta) throw new Error("This chat has no record");
+    if (await bridgeAlive(meta.bridge)) {
+      await hc(["kill", meta.bridge]);
+      let gone = false;
+      for (const end = Date.now() + 8000; Date.now() < end && !gone; await sleep(cx, 150)) gone = !(await bridgeAlive(meta.bridge));
+      if (!gone) throw new Error(`${agentNames(meta.backend).agent} didn't stop`);
+    }
+    await stopRecordedBridge(cx, meta); // also one the record lost track of
+  }
+
   async switchTab(tab, cx) {
     const overlay = props()?.overlay;
     if (switching().has(tab)) { if (overlay) closeOverlay(overlay); return; }
@@ -970,9 +1040,35 @@ export default class Chat extends View {
       const inTab = panes().filter((x) => x.tab === tab);
       const chatPane = inTab.find((x) => x.mod === "herdr-chat");
       const meta = (await metas()).find((m) => m.tab === tab);
-      const plan = switchPlan(meta, Boolean(chatPane));
-      if (plan === "refuse") throw new Error("A Gemini chat has no terminal app to switch to");
-      if (plan === "reopen") {
+      const agyPane = inTab.find(runsAgy);
+      const runs = agyPane ? "agy" : inTab.some(runsClaude) ? "claude" : null;
+      const plan = switchPlan(meta, Boolean(chatPane), runs);
+      if (plan === "to-agy") {
+        // Gemini chat → Antigravity's terminal app on the same conversation (the chat's ACP
+        // session id is agy's conversation id, saved in acp.json), in the chat's folder.
+        await this.stopChat(cx, meta);
+        let conversation = null;
+        try { conversation = JSON.parse(await readTextFile(`${chatDir(meta)}/acp.json`) ?? "")?.sessionId ?? null; } catch { /* a fresh one */ }
+        const fresh = await this.replaceTab(cx, tab, { folder: meta.cwd, argv: agyTerminal(conversation) }, null, meta.autoName);
+        await saveMeta({ ...meta, ...fresh, mode: "terminal", bridge: null });
+      } else if (plan === "agy-to-chat") {
+        // agy → a Gemini chat on the conversation it runs, its history shown (the shim imports
+        // what session/load replays). Back in the chat it came from when it was one.
+        if (agyPane.status === "working" || agyPane.status === "blocked") throw new Error("Gemini is busy: switch when it's done");
+        const conversation = await agyConversation(agyPane.terminal);
+        const from = backendOf(meta?.backend) === "antigravity" ? meta : null;
+        const session = from?.session ?? uuid();
+        const chat = from?.chat;
+        const cwd = from?.cwd || agyPane.cwd;
+        if (!cwd) throw new Error("Couldn't tell which folder this tab is in");
+        await exec("mkdir", ["-p", `${chatDir({ session, chat })}/inbox`]);
+        const backend = "antigravity";
+        const fresh = await this.replaceTab(cx, tab, { mod: "herdr-chat", props: { session, chat, cwd, backend } }, liveTitle(agyPane) ?? "Gemini", from?.autoName ?? meta?.autoName);
+        await until(cx, () => !alive(agyPane.terminal), 5000);
+        await stopRecordedBridge(cx, { session, chat });
+        const bridge = await startBridge(cx, { session, chat, cwd, ...fresh, backend, conversation, importing: Boolean(conversation), resume: Boolean(from), mode: defaultMode(backend), model: lastModel(backend), effort: lastEffort(backend) });
+        await saveMeta({ session, chat, cwd, backend, ...fresh, bridge, mode: "chat" });
+      } else if (plan === "reopen") {
         // A Gemini chat an older version turned into a terminal tab: back into its chat, resumed.
         const { session, chat, cwd, backend } = meta;
         const fresh = await this.replaceTab(cx, tab, { mod: "herdr-chat", props: { session, chat, cwd, backend } }, meta.autoName ?? "Chat", meta.autoName);
@@ -982,20 +1078,13 @@ export default class Chat extends View {
       } else if (chatPane) {
         // Chat → terminal: end the bridge (Claude Code saves the session), then replace the chat's
         // tab by one running the terminal app on the same session, in the chat's folder.
-        if (!meta) throw new Error("This chat has no record");
-        if (await bridgeAlive(meta.bridge)) {
-          await hc(["kill", meta.bridge]);
-          let gone = false;
-          for (const end = Date.now() + 8000; Date.now() < end && !gone; await sleep(cx, 150)) gone = !(await bridgeAlive(meta.bridge));
-          if (!gone) throw new Error("Claude Code didn't stop");
-        }
-        await stopRecordedBridge(cx, meta); // also one the record lost track of
+        await this.stopChat(cx, meta);
         // No name: the terminal app's own title names the tab again (unless the person named it).
         const fresh = await this.replaceTab(cx, tab, { folder: meta.cwd, argv: ["claude", "--resume", meta.session] }, null, meta.autoName);
         await saveMeta({ ...meta, ...fresh, mode: "terminal", bridge: null });
       } else {
         // Terminal → chat: only between turns, on the session the tab runs (see sessionFor).
-        const cli = inTab.find((x) => x.terminal && (x.app === "claude-code" || x.program?.key === "claude"));
+        const cli = inTab.find(runsClaude);
         if (!cli) throw new Error("This tab isn't running Claude Code");
         if (cli.status === "working" || cli.status === "blocked") throw new Error("Claude is busy: switch when it's done");
         const found = await sessionFor(cli.terminal, meta?.session);

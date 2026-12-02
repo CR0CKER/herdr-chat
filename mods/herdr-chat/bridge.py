@@ -448,6 +448,11 @@ def backend_args(a, claude_bin):
     args = [sys.executable, SHIM, "--state", a.state, "--session", a.session, "--cwd", a.cwd]
     if a.resume:
         args.append("--resume")
+    # A conversation of Antigravity's terminal app taken over by the chat, its history shown.
+    if getattr(a, "conversation", None):
+        args += ["--conversation", a.conversation]
+    if getattr(a, "import_", False):
+        args.append("--import")
     for flag, value in (("--model", a.model), ("--effort", a.effort), ("--mode", a.mode)):
         if value:
             args += [flag, value]
@@ -832,6 +837,7 @@ def main():
     ap.add_argument("--mode", choices=["default", "acceptEdits", "auto", "plan", "dontAsk"])
     ap.add_argument("--claude", default="claude")
     ap.add_argument("--backend", choices=sorted(AGENT_NAMES), default="claude")
+    ap.add_argument("--conversation")  # Antigravity only: the conversation of agy to continue
     a = ap.parse_args()
     agent = AGENT_NAMES[a.backend]  # for messages: "Claude Code" or "Antigravity"
     claude_only = a.backend == "claude"  # background copies, the session registry and transcripts

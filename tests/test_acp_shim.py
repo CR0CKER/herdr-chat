@@ -355,6 +355,47 @@ class StartSettings(unittest.TestCase):
         self.assertEqual(h.out[-1]["response"]["subtype"], "error")
 
 
+class Importing(unittest.TestCase):
+    """A conversation from Antigravity's terminal app opened as a chat: its history is shown."""
+
+    def test_the_replayed_history_becomes_the_chats_records(self):
+        with tempfile.TemporaryDirectory() as d:
+            view = bridge.View(d)
+            h = Harness()
+            h.t.loading, h.t.importing = True, True
+            for u in ({"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "Reply OK."}},
+                      {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "OK."}},
+                      {"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "Read note.txt"}},
+                      {**READ_CALL, "status": "completed", "content": READ_DONE["content"]},
+                      {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "It says hello"}}):
+                h.t.from_agent_update(u)
+            h.t.opened(OPENED, loaded=True)
+            for ev in h.out:
+                bridge.compact(ev, view)
+            recs = [(r["k"], r.get("text") or [b.get("text") or b.get("name") for b in r.get("blocks", [])] or r.get("id"))
+                    for r in bridge.view_records(d) if r["k"] in ("user", "assistant", "tool_result")]
+        self.assertEqual(recs, [("user", "Reply OK."), ("assistant", ["OK."]), ("user", "Read note.txt"),
+                                ("assistant", ["Read"]), ("tool_result", "1: hello"), ("assistant", ["It says hello"])])
+
+    def test_without_importing_the_replay_stays_hidden(self):
+        h = Harness()
+        h.t.loading = True
+        h.t.from_agent_update({"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "old"}})
+        h.t.opened(OPENED, loaded=True)
+        self.assertEqual([e["type"] for e in h.out], ["system", "system"])  # init and idle only
+
+
+class TakingOver(unittest.TestCase):
+    def test_a_given_conversation_wins_over_the_saved_one(self):
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "acp.json"), "w") as f:
+                json.dump({"sessionId": "saved-1"}, f)
+            self.assertEqual(shim.session_to_load(d, resume=True, conversation="from-terminal"), "from-terminal")
+            self.assertEqual(shim.session_to_load(d, resume=True, conversation=None), "saved-1")
+            self.assertIsNone(shim.session_to_load(d, resume=False, conversation=None))
+            self.assertEqual(shim.session_to_load(d, resume=False, conversation="from-terminal"), "from-terminal")
+
+
 class Content(unittest.TestCase):
     def test_files_named_with_at_go_along_as_links(self):
         with tempfile.TemporaryDirectory() as d:

@@ -1,6 +1,6 @@
 # Claude Chat View
 
-Last updated: 2026-12-02 01:54 PM CET
+Last updated: 2026-12-02 02:37 PM CET
 
 [![CI](https://github.com/CR0CKER/herdr-chat/actions/workflows/ci.yml/badge.svg)](https://github.com/CR0CKER/herdr-chat/actions/workflows/ci.yml)
 [![License: Apache-2.0](https://img.shields.io/github/license/CR0CKER/herdr-chat)](LICENSE)
@@ -120,8 +120,15 @@ Setup, once:
    `agy` only, never into the chat's files or logs. Without a key, `agy` uses its own login
    (`agy acp --login`), which may land on Google's free tier.
 
-A Gemini chat has no terminal app to switch to, and it remembers its own last mode, model and
-thinking level, apart from Claude chats'. A new chat starts with them where Antigravity allows it
+A Gemini chat switches to Antigravity's terminal app and back, as a Claude chat does with Claude
+Code's (a layout's chat/terminal button, or the chat's Terminal button): the terminal app opens the
+chat's conversation (`agy --conversation <id>`) signed in with the same Keychain key, for that run
+only (`--settings '{"modelProvider":"gemini"}'`; agy's saved settings stay as they are). An `agy`
+started in a tab by hand switches to a chat on the conversation it runs, its history shown. That
+one may be signed in with your own Google account instead: the chat goes on with the key, so a
+model only your account has (Gemini 4, for one) isn't there.
+
+A Gemini chat remembers its own last mode, model and thinking level, apart from Claude chats'. A new chat starts with them where Antigravity allows it
 and quietly keeps Antigravity's own otherwise (Auto, for one, needs Antigravity's terminal sandbox,
 which Google hasn't rolled out to every account). Usage windows aren't shown (Antigravity reports none).
 
@@ -131,7 +138,7 @@ Herdr's own layouts show a chat as an ordinary tab. Two layouts do more:
 [Adwaita for Herdr](https://github.com/CR0CKER/adwaita-for-herdr) and the
 [macOS theme for Herdr](https://github.com/CR0CKER/herdr-macos-theme) add "Chat with Claude" to the
 **+** menu, Claude's icon and the chat's status on chat tabs, a button that switches a Claude Code
-tab between chat and terminal, and chats in the Agents list and on the rail, with what a waiting
+or `agy` tab between chat and terminal (`agy` from the macOS theme's 2026-12-02 version), and chats in the Agents list and on the rail, with what a waiting
 chat waits for.
 
 ## How it works
@@ -159,7 +166,7 @@ deleted 14 days after the chat ended; the chat's own history stays.
   `~/.local/state/herdr-chat`, and Claude Code resumes it with `claude --resume`.
 - Long chats show their last 40 rows; "Show earlier messages" adds more.
 - Gemini chats: Antigravity's ACP is checked against `agy` 1.5.21; an update can change it
-  (`docs/protocol.md`). A Gemini chat can't switch to a terminal app, has no usage line, and its
+  (`docs/protocol.md`). A Gemini chat has no usage line, and its
   permission cards have Allow and Decline only (no "Allow for this chat"). Its thinking levels are the ones its model
   reports when the chat starts.
 - macOS: written for it, not yet tried on a Mac (pasting files and images, and starting Claude Code
@@ -183,9 +190,10 @@ deleted 14 days after the chat ended; the chat's own history stays.
   Gemini 4 model (Neon, Carbon, Hydrogen, Argon) even for a one-word prompt, while Gemini 3.x
   answered; Antigravity lists the models either way. Pick another model, or ask whoever manages the
   key to enable the model.
-- **A layout's chat/terminal switch on a Gemini chat** says "A Gemini chat has no terminal app";
-  a Gemini chat an older version turned into a terminal tab ("No conversation found with session
-  ID") goes back to its chat with the same switch.
+- **An `agy` tab switched to a chat starts a new conversation**: the chat found no conversation in
+  the tab's `agy` (none yet before the first message, or its log in
+  `~/.gemini/antigravity-cli/log` is gone). A Gemini chat an older version turned into a terminal
+  tab ("No conversation found with session ID") goes back to its chat with the same switch.
 - **"Couldn't reopen the Antigravity session"**: Antigravity no longer has the chat's session; the
   chat goes on in a new one (the history stays on screen, Gemini doesn't remember it).
 - **A chat tab shows nothing**: look at `~/.local/state/herdr-chat/<session>/events.jsonl` (the

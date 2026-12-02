@@ -4,7 +4,8 @@
 The bridge (bridge.py) runs Claude Code headless and speaks its stream-json (docs/protocol.md). For
 a Gemini chat it runs this program in Claude Code's place:
 
-    acp_shim.py --state <dir> --session <chat uuid> --cwd <dir> [--resume] [--mode m] [--model m] [--effort e]
+    acp_shim.py --state <dir> --session <chat uuid> --cwd <dir> [--resume] [--conversation id [--import]]
+                [--mode m] [--model m] [--effort e]
 
 It starts Google's Antigravity CLI as an ACP agent (`agy acp`: JSON-RPC 2.0 over stdio, the Agent
 Client Protocol, version 1) and translates both ways, so the bridge and the chat work unchanged:
@@ -131,7 +132,9 @@ class Translator:
         self.lock = threading.RLock()
         self.acp = None           # the agent's session id
         self.ready = False        # the session is open (messages wait until then)
-        self.loading = False      # session/load replays the history: not shown again
+        self.loading = False      # session/load replays the history: not shown again,
+        self.importing = False    # unless it is new to the chat (a conversation of agy's terminal app)
+        self.said = ""            # a replayed user message, in chunks
         self.waiting = []         # chat messages that came before the session was ready
         self.queue = []           # user messages waiting for the turn to end
         self.turn = None          # {"started": time} while a prompt runs
@@ -155,7 +158,10 @@ class Translator:
         with self.lock:
             if not loaded:
                 self.acp = result.get("sessionId") or self.acp
-            self.loading = False
+            if self.loading and self.importing:
+                self.replayed_user()
+                self.flush()
+            self.loading = self.importing = False
             self.mode = ((result.get("modes") or {}).get("currentModeId")) or self.mode
             for opt in result.get("configOptions") or []:
                 if not isinstance(opt, dict):
@@ -410,9 +416,17 @@ class Translator:
 
     def from_agent_update(self, update):
         with self.lock:
-            if self.loading:
+            if self.loading and not self.importing:
                 return  # the history of a loaded session: the chat already shows it
             kind = update.get("sessionUpdate")
+            if self.loading:  # importing: the history becomes the chat's messages
+                if kind == "user_message_chunk":
+                    c = update.get("content") or {}
+                    if c.get("type") == "text" and c.get("text"):
+                        self.flush()
+                        self.said += c["text"]
+                    return
+                self.replayed_user()
             if kind in ("agent_message_chunk", "agent_thought_chunk"):
                 c = update.get("content") or {}
                 if c.get("type") == "text" and c.get("text"):
@@ -447,18 +461,30 @@ class Translator:
             {"type": "tool_result", "tool_use_id": cid, "content": result_text(update),
              "is_error": update.get("status") == "failed"}]}, "parent_tool_use_id": None})
 
+    def replayed_user(self):
+        """A replayed user message, whole, once something else follows it."""
+        if self.said:
+            self.emit({"type": "user", "message": {"role": "user", "content": self.said}})
+            self.said = ""
+
     def stream(self, block_type, text):
-        """A chunk of text or thinking: streamed to the chat's live message as Claude Code does."""
+        """A chunk of text or thinking: streamed to the chat's live message as Claude Code does
+        (replayed history is only gathered: it shows whole, see flush)."""
+        quiet = self.loading
         if self.live is None:
             self.n += 1
             self.live = {"id": f"acp-{self.n}", "blocks": []}
-            self.emit({"type": "stream_event", "event": {"type": "message_start", "message": {"id": self.live["id"]}}})
+            if not quiet:
+                self.emit({"type": "stream_event", "event": {"type": "message_start", "message": {"id": self.live["id"]}}})
         blocks = self.live["blocks"]
         if not blocks or blocks[-1]["type"] != block_type:
             blocks.append({"type": block_type, "text": ""})
-            self.emit({"type": "stream_event", "event": {"type": "content_block_start", "index": len(blocks) - 1,
-                                                         "content_block": {"type": block_type}}})
+            if not quiet:
+                self.emit({"type": "stream_event", "event": {"type": "content_block_start", "index": len(blocks) - 1,
+                                                             "content_block": {"type": block_type}}})
         blocks[-1]["text"] += text
+        if quiet:
+            return
         delta = {"type": "text_delta", "text": text} if block_type == "text" else {"type": "thinking_delta", "thinking": text}
         self.emit({"type": "stream_event", "event": {"type": "content_block_delta", "index": len(blocks) - 1, "delta": delta}})
 
@@ -504,6 +530,12 @@ def saved_session(state):
             return json.load(f).get("sessionId")
     except (OSError, ValueError, AttributeError):
         return None
+
+
+def session_to_load(state, resume, conversation):
+    """The session to reopen: a conversation of agy's terminal app the chat takes over, else on
+    --resume the chat's own (acp.json), else none (a new one)."""
+    return conversation or (saved_session(state) if resume else None)
 
 
 class Agent:
@@ -570,6 +602,8 @@ def main():
     ap.add_argument("--session", required=True)
     ap.add_argument("--cwd", required=True)
     ap.add_argument("--resume", action="store_true")
+    ap.add_argument("--conversation")  # agy's conversation id (its terminal app's) to continue
+    ap.add_argument("--import", dest="import_", action="store_true")  # and show its history
     ap.add_argument("--model")
     ap.add_argument("--effort")
     ap.add_argument("--mode")
@@ -614,7 +648,7 @@ def main():
             if loaded:  # the saved session is gone: a new one, and the chat says so
                 emit({"type": "control_response", "response": {"subtype": "error", "request_id": "acp-load",
                                                                "error": f"Couldn't reopen the Antigravity session ({message}); started a new one."}})
-                t.loading = False
+                t.loading = t.importing = False
                 return agent.request("session/new", {"cwd": a.cwd, "mcpServers": []}, lambda r, e: after_open(r, e))
             fail(f"Antigravity couldn't start a session: {message}")
             agent.proc.terminate()
@@ -627,9 +661,9 @@ def main():
             fail(f"Antigravity refused the Gemini API key: {error.get('message') if isinstance(error, dict) else error}")
             agent.proc.terminate()
             return
-        saved = saved_session(a.state) if a.resume else None
+        saved = session_to_load(a.state, a.resume, a.conversation)
         if saved:
-            t.acp, t.loading = saved, True
+            t.acp, t.loading, t.importing = saved, True, a.import_
             agent.request("session/load", {"sessionId": saved, "cwd": a.cwd, "mcpServers": []},
                           lambda r, e: after_open(r, e, loaded=True))
         else:

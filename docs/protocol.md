@@ -127,7 +127,7 @@ Start: `agy acp --disable-telemetry`, with `GEMINI_API_KEY` in its environment, 
 `authenticate {methodId: "gemini-api-key"}`, and `session/new {cwd, mcpServers: []}` or, for a
 resumed chat, `session/load {sessionId, cwd, mcpServers: []}`. `initialize` reports
 `loadSession: true`; `session/load` replays the history as `session/update`s before it answers,
-which the shim drops (the chat shows its own history). The session id is saved in `<state>/acp.json`;
+which the shim drops (the chat shows its own history) unless it imports them (see below). The session id is saved in `<state>/acp.json`;
 the chat keeps its own session id (the init event carries it), so `/clear` needs no new chat record.
 
 `session/new`'s answer: `modes` (`default`, `accept-edits`, `auto`, `plan`), `models`
@@ -151,6 +151,24 @@ back (`cancel_async_message`). Stop sends `session/cancel` and answers any waiti
 request with `cancelled`; agy then ends the prompt with `stopReason: cancelled` (0.3 s in the check).
 agy 1.5.21 sends no `rate_limit_event` equivalent; its `usage_update` (context used/size) and
 `session_info_update` (a title) aren't used.
+
+**The terminal app and back.** ACP session ids are agy's conversation ids
+(`~/.gemini/antigravity-cli/conversations/<id>.db`), so the two share conversations both ways:
+
+- Chat → terminal: `agy --conversation <acp.json's id>`. The terminal app signs in with agy's own
+  login (keyring OAuth) unless told otherwise; `--settings '{"modelProvider":"gemini"}'` with
+  `GEMINI_API_KEY` in its environment makes it use the key (its log: `authMethod=gemini_api_key`),
+  and `--settings` applies to that run only (`~/.gemini/settings.json` stays as it was). Checked
+  2026-12-02, agy 1.5.22.
+- Terminal → chat: agy keeps no record per process. Each run writes
+  `~/.gemini/antigravity-cli/log/cli-<start time>.log`, whose first line is "Starting language
+  server process with pid <pid>" (the agy process itself) and which names the conversation as it
+  goes ("Created conversation <id>", "Sending user message to conversation <id>"); the last one
+  named is the one it runs. None before its first message. Fallback: `--conversation` in its argv.
+  The chat then sends `session/load` with that id; with `--import` the shim turns the replay into
+  the chat's records: `user_message_chunk`s (gathered) → `user`, the rest as in the table above,
+  without stream events. A conversation agy's terminal app holds open can be loaded over ACP (it
+  answered and replayed, 2026-12-02); the switch closes the tab first anyway.
 
 ## Herdr agent status (OSC 7501)
 

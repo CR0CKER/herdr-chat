@@ -13,6 +13,10 @@ Items carry the finding ID of the 2026-12-01 audit where they fix one.
   images, and resuming (the ACP session id is kept in the chat's `acp.json`). The Gemini API key
   comes from `$GEMINI_API_KEY` or the Keychain item `gemini-api-key` and goes to `agy` only.
 - `bridge.py --backend antigravity`; the bridge's messages name the agent that runs.
+- Gemini chats switch to Antigravity's terminal app and back: chat → `agy --conversation <id>` with
+  the Keychain key (for that run only), and an `agy` tab → a Gemini chat on the conversation it runs
+  (found in its log by pid), with the conversation's history imported from what ACP `session/load`
+  replays (`--conversation`, `--import`). The chat's Terminal button shows on Gemini chats too.
 
 ### Fixed
 - A new Gemini chat no longer shows "Auto mode is not available" when the last Claude chat was in
@@ -20,8 +24,8 @@ Items carry the finding ID of the 2026-12-01 audit where they fix one.
   quietly (in the raw log only). The chat hears of the session once its start settings are in, so
   it shows the model and mode actually in use.
 - A layout's chat/terminal switch no longer turns a Gemini chat into a terminal running
-  `claude --resume` on its id ("No conversation found"): it says a Gemini chat has no terminal app,
-  and the same switch on such a tab reopens it as its chat.
+  `claude --resume` on its id ("No conversation found"): it opens `agy` on it, and the same switch
+  on a tab an older version left that way reopens it as its chat.
 
 ## 2026-12-01
 

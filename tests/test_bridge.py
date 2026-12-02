@@ -408,7 +408,7 @@ class AntigravityLaunch(unittest.TestCase):
 
     def args(self, **kw):
         base = {"resume": False, "session": "s1", "model": None, "effort": None, "mode": None,
-                "state": "/st", "cwd": "/w", "backend": "antigravity"}
+                "state": "/st", "cwd": "/w", "backend": "antigravity", "conversation": None, "import_": False}
         base.update(kw)
         return bridge.backend_args(argparse.Namespace(**base), "/bin/claude")
 
@@ -426,6 +426,12 @@ class AntigravityLaunch(unittest.TestCase):
         self.assertIn("--resume", a)
         for flag, value in (("--model", "gemini-4-neon"), ("--effort", "high"), ("--mode", "plan")):
             self.assertEqual(a[a.index(flag) + 1], value)
+
+    def test_a_terminal_conversation_and_its_history_go_to_the_translator(self):
+        a = self.args(resume=True, conversation="21df59a7", import_=True)
+        self.assertEqual(a[a.index("--conversation") + 1], "21df59a7")
+        self.assertIn("--import", a)
+        self.assertNotIn("--conversation", self.args())
 
     def test_claude_is_still_the_default(self):
         a = bridge.backend_args(argparse.Namespace(resume=False, session="s1", model=None, effort=None, mode=None,
