@@ -256,8 +256,7 @@ class Translator:
         """The bridge's initialize: the commands and models (with thinking levels), as Claude Code
         answers it (bridge.py's save_commands and save_models read this)."""
         efforts = [e for e in ("low", "medium", "high", "xhigh") if e in self.efforts]
-        models = [{"value": m["value"], "resolvedModel": m["value"],
-                   "displayName": m["label"] + (" (refused for your key)" if m["value"] in self.refused else ""),
+        models = [{"value": m["value"], "resolvedModel": m["value"], "displayName": m["label"],
                    "description": m["description"], "supportedEffortLevels": efforts} for m in self.models]
         self.emit({"type": "control_response", "response": {"subtype": "success", "request_id": self.init_request,
                                                              "response": {"commands": self.commands, "models": models}}})

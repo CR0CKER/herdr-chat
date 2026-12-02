@@ -403,7 +403,7 @@ class RefusedModels(unittest.TestCase):
             self.assertEqual([e["type"] for e in h.out].count("result"), 1)
             self.assertEqual(h.t.model, "gemini-3.1-pro")
 
-    def test_the_next_chat_starts_on_a_model_that_answers_and_marks_the_refused_one(self):
+    def test_the_next_chat_starts_on_a_model_that_answers(self):
         with tempfile.TemporaryDirectory() as d:
             h = self.chat(d)
             h.say("hi")
@@ -415,7 +415,8 @@ class RefusedModels(unittest.TestCase):
             h2.t.init_request = "init-1"
             h2.t.answer_init()
             names = {m["value"]: m["displayName"] for m in h2.out[-1]["response"]["response"]["models"]}
-            self.assertIn("refused", names["gemini-4-neon"])
+            # Listed as agy names it, unmarked (the person asked for no "refused" label, 2026-12-02).
+            self.assertEqual(names["gemini-4-neon"], "Gemini 4 Neon")
             self.assertEqual(names["gemini-3.1-pro"], "Gemini 3.1 Pro")
 
     def test_when_every_model_is_refused_it_says_so_and_ends_the_turn(self):

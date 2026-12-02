@@ -19,7 +19,7 @@ Items carry the finding ID of the 2026-12-01 audit where they fix one.
   replays (`--conversation`, `--import`). The chat's Terminal button shows on Gemini chats too.
 - A Gemini chat whose model Google refuses for the key (403, though Antigravity lists it) moves to
   one that answers and sends the message again; the refusal is remembered for a week
-  (`antigravity-refused.json`), so later chats don't start on that model, and the model menu marks it.
+  (`antigravity-refused.json`), so later chats don't start on that model.
 
 ### Fixed
 - A new Gemini chat no longer shows "Auto mode is not available" when the last Claude chat was in

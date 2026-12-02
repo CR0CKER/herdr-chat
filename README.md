@@ -134,8 +134,8 @@ key was refused every Gemini 4 model). When it refuses the chat's model, the cha
 one that answers (Antigravity's own default for the key, else the next one) and sends your message
 again; Gemini then sees that message twice, since the refused try stays in the conversation. The
 refusal is remembered for a week (`~/.local/state/herdr-chat/antigravity-refused.json`): later
-chats don't start on that model, and the model menu marks it "refused for your key". Picking it
-anyway tries again, and a model that answers is no longer marked.
+chats don't start on that model (the model menu still lists it). Picking it anyway tries again,
+and a model that answers is no longer remembered as refused.
 
 A Gemini chat remembers its own last mode, model and thinking level, apart from Claude chats'. A new chat starts with them where Antigravity allows it
 and quietly keeps Antigravity's own otherwise (Auto, for one, needs Antigravity's terminal sandbox,
