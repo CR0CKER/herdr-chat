@@ -1430,6 +1430,9 @@ test("a Gemini chat remembers its own last model, apart from Claude's", () => {
   assert.equal(settingKey("model", "claude"), "herdr-chat.model");
   assert.equal(settingKey("model"), "herdr-chat.model");
   assert.equal(settingKey("effort", "antigravity"), "herdr-chat.antigravity.effort");
+  // The mode too: Claude's Auto isn't Antigravity's (agy refused it, 2026-12-02).
+  assert.equal(settingKey("mode", "antigravity"), "herdr-chat.antigravity.mode");
+  assert.equal(settingKey("mode", "claude"), "herdr-chat.mode");
 });
 
 test("a Gemini chat's init record says Antigravity runs it", async () => {

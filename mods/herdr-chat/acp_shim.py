@@ -149,8 +149,9 @@ class Translator:
 
     # ---- the session ---------------------------------------------------------------------------
 
-    def opened(self, result, loaded=False):
-        """The agent's answer to session/new or session/load: its id, modes, models and levels."""
+    def opened(self, result, loaded=False, announce=True):
+        """The agent's answer to session/new or session/load: its id, modes, models and levels.
+        Then the chat hears of the session (announce), unless start settings come first."""
         with self.lock:
             if not loaded:
                 self.acp = result.get("sessionId") or self.acp
@@ -168,6 +169,13 @@ class Translator:
                     self.effort = opt.get("currentValue") or self.effort
                     self.efforts = [o["value"] for o in values]
             self.save()
+            if announce:
+                self.announce()
+
+    def announce(self):
+        """The session is ready: init (with the mode and model in use), idle, the commands and
+        models, and the messages that waited."""
+        with self.lock:
             self.ready = True
             self.emit({"type": "system", "subtype": "init", "session_id": self.session, "model": self.model,
                        "cwd": self.cwd, "permissionMode": chat_mode(self.mode), "backend": "antigravity",
@@ -252,6 +260,39 @@ class Translator:
             self.ok(rid, {"cancelled": bool(gone)})
         else:
             self.refuse(rid, {"message": f"Not available with Antigravity: {sub}"})
+
+    def start_settings(self, mode, model, effort, done=None):
+        """A new chat's mode, model and level (the chat's last choices), then `done` (announce:
+        the chat's init then shows what is in use). One that agy refuses is skipped quietly (agy
+        1.5.21 refuses "auto" where its terminal sandbox isn't rolled out, 2026-12-02); only a
+        change the person makes reports a refusal."""
+        steps = []
+        acp_mode = MODES.get(mode or "default", "default")
+        if acp_mode != self.mode:
+            steps.append(("session/set_mode", {"sessionId": self.acp, "modeId": acp_mode}, "mode", acp_mode))
+        level = EFFORTS.get(effort or "")
+        for config, value, offered, current in (("model", model, [m["value"] for m in self.models], self.model),
+                                                ("thought_level", level, self.efforts, self.effort)):
+            if value and value != current and value in offered:
+                steps.append(("session/set_config_option", {"sessionId": self.acp, "configId": config, "value": value}, config, value))
+        left = {"n": len(steps)}
+
+        def settled(result, error, what, value):
+            if error:
+                sys.stderr.write(f"acp_shim: start {what} {value} refused: {error}\n")
+            elif what == "mode":
+                self.mode = value
+            elif what == "model":
+                self.model = value
+            else:
+                self.effort = value
+            left["n"] -= 1
+            if left["n"] == 0 and done:
+                done()
+        for method, params, what, value in steps:
+            self.request(method, params, lambda r, e, what=what, value=value: settled(r, e, what, value))
+        if not steps and done:
+            done()
 
     def set_option(self, rid, config, value, response):
         def done(result, error):
@@ -578,13 +619,8 @@ def main():
             fail(f"Antigravity couldn't start a session: {message}")
             agent.proc.terminate()
             return
-        t.opened(result, loaded=loaded)
-        if a.mode and MODES.get(a.mode, "default") != t.mode:
-            t.control("herdr-start-mode", {"subtype": "set_permission_mode", "mode": a.mode})
-        if a.model and a.model != t.model and any(m["value"] == a.model for m in t.models):
-            t.set_option("herdr-start-model", "model", a.model, {"model": a.model})
-        if a.effort and EFFORTS.get(a.effort) and EFFORTS[a.effort] != t.effort:
-            t.set_option("herdr-start-effort", "thought_level", EFFORTS[a.effort], {})
+        t.opened(result, loaded=loaded, announce=False)
+        t.start_settings(a.mode, a.model, a.effort, done=t.announce)
 
     def authenticated(_result, error):
         if error:

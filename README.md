@@ -1,6 +1,6 @@
 # Claude Chat View
 
-Last updated: 2026-12-02 01:45 PM CET
+Last updated: 2026-12-02 01:50 PM CET
 
 [![CI](https://github.com/CR0CKER/herdr-chat/actions/workflows/ci.yml/badge.svg)](https://github.com/CR0CKER/herdr-chat/actions/workflows/ci.yml)
 [![License: Apache-2.0](https://img.shields.io/github/license/CR0CKER/herdr-chat)](LICENSE)
@@ -120,8 +120,10 @@ Setup, once:
    `agy` only, never into the chat's files or logs. Without a key, `agy` uses its own login
    (`agy acp --login`), which may land on Google's free tier.
 
-A Gemini chat has no terminal app to switch to, and it remembers its own last model and thinking
-level, apart from Claude chats'. Usage windows aren't shown (Antigravity reports none).
+A Gemini chat has no terminal app to switch to, and it remembers its own last mode, model and
+thinking level, apart from Claude chats'. A new chat starts with them where Antigravity allows it
+and quietly keeps Antigravity's own otherwise (Auto, for one, needs Antigravity's terminal sandbox,
+which Google hasn't rolled out to every account). Usage windows aren't shown (Antigravity reports none).
 
 ### With a layout
 

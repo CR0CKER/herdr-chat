@@ -304,6 +304,57 @@ class Settings(unittest.TestCase):
         self.assertEqual(h.out[-1]["response"], {"subtype": "error", "request_id": "m", "error": "unknown model"})
 
 
+class StartSettings(unittest.TestCase):
+    """The mode, model and level a new chat starts with (the chat's last choices)."""
+
+    def test_a_refused_start_mode_is_skipped_without_an_error_card(self):
+        # agy 1.5.21 refuses "auto" where its terminal sandbox isn't rolled out (2026-12-02).
+        h = Harness().open()
+        h.t.start_settings("auto", None, None)
+        h.answer("session/set_mode", error={"message": "Auto mode is not available: it needs the OS terminal sandbox"})
+        self.assertEqual([e for e in h.out if e["type"] == "control_response" and e["response"]["subtype"] == "error"], [])
+        self.assertEqual(h.t.mode, "default")
+
+    def test_the_chat_hears_of_the_session_once_its_settings_are_in(self):
+        h = Harness()
+        h.t.opened(OPENED, announce=False)
+        h.t.start_settings("acceptEdits", "gemini-4-neon", None, done=h.t.announce)
+        self.assertEqual(h.out, [])  # nothing until agy answered
+        h.answer("session/set_mode")
+        h.answer("session/set_config_option")
+        init = h.out[0]
+        self.assertEqual((init["subtype"], init["permissionMode"], init["model"]), ("init", "acceptEdits", "gemini-4-neon"))
+
+    def test_without_start_settings_the_session_is_announced_at_once(self):
+        h = Harness()
+        h.t.opened(OPENED, announce=False)
+        h.t.start_settings("default", None, None, done=h.t.announce)
+        self.assertEqual(h.out[0]["subtype"], "init")
+
+    def test_a_refused_start_mode_still_announces_the_mode_in_use(self):
+        h = Harness()
+        h.t.opened(OPENED, announce=False)
+        h.t.start_settings("auto", None, None, done=h.t.announce)
+        h.answer("session/set_mode", error={"message": "Auto mode is not available"})
+        self.assertEqual(h.out[0]["permissionMode"], "default")
+        self.assertEqual([e for e in h.out if e["type"] == "control_response" and e["response"]["subtype"] == "error"], [])
+
+    def test_model_and_level_are_set_only_when_agy_offers_them_and_they_differ(self):
+        h = Harness().open()
+        h.t.start_settings("default", "gemini-4-neon", "high")
+        self.assertEqual([(s["params"].get("configId"), s["params"].get("value")) for s in h.sent],
+                         [("model", "gemini-4-neon"), ("thought_level", "high")])
+        h2 = Harness().open()
+        h2.t.start_settings("default", "claude-opus", "low")  # a Claude model, and the level it has
+        self.assertEqual(h2.sent, [])
+
+    def test_a_manual_mode_change_still_says_why_it_was_refused(self):
+        h = Harness().open()
+        h.t.from_chat({"type": "control_request", "request_id": "m", "request": {"subtype": "set_permission_mode", "mode": "auto"}})
+        h.answer("session/set_mode", error={"message": "Auto mode is not available"})
+        self.assertEqual(h.out[-1]["response"]["subtype"], "error")
+
+
 class Content(unittest.TestCase):
     def test_files_named_with_at_go_along_as_links(self):
         with tempfile.TemporaryDirectory() as d:

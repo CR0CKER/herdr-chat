@@ -14,6 +14,12 @@ Items carry the finding ID of the 2026-12-01 audit where they fix one.
   comes from `$GEMINI_API_KEY` or the Keychain item `gemini-api-key` and goes to `agy` only.
 - `bridge.py --backend antigravity`; the bridge's messages name the agent that runs.
 
+### Fixed
+- A new Gemini chat no longer shows "Auto mode is not available" when the last Claude chat was in
+  Auto: Gemini chats keep their own last mode, and a start setting Antigravity refuses is skipped
+  quietly (in the raw log only). The chat hears of the session once its start settings are in, so
+  it shows the model and mode actually in use.
+
 ## 2026-12-01
 
 ### Fixed

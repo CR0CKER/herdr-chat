@@ -203,7 +203,8 @@ const modeOf = (id) => MODES.find((m) => m.id === id) ?? MODES[0];
 // The model and effort chosen last, per agent (shared state, as the mode); none: the agent's own default.
 const lastModel = (b) => (typeof shared(settingKey("model", b)) === "string" ? shared(settingKey("model", b)) : null);
 const lastEffort = (b) => (typeof shared(settingKey("effort", b)) === "string" ? shared(settingKey("effort", b)) : null);
-const defaultMode = () => (MODES.some((m) => m.id === shared("herdr-chat.mode")) ? shared("herdr-chat.mode") : "default");
+// The mode is kept per agent too: Claude Code's Auto isn't Antigravity's (agy refused it, 2026-12-02).
+const defaultMode = (b) => (MODES.some((m) => m.id === shared(settingKey("mode", b))) ? shared(settingKey("mode", b)) : "default");
 
 // Tool calls in a line, as Claude's apps word them.
 // The "/" menu: the commands whose name matches what follows the "/", best first: a name that
@@ -919,7 +920,7 @@ export default class Chat extends View {
       let tab = null;
       await until(cx, () => (tab = (spaces().find((s) => s.id === space.id)?.tabs ?? []).find((t) => !before.has(t.id))?.id ?? null), 4000);
       if (!tab) throw new Error("The chat tab didn't appear");
-      const bridge = await startBridge(cx, { session, cwd, space: space.id, tab, resume: false, mode: defaultMode(), model: lastModel(backend), effort: lastEffort(backend), backend });
+      const bridge = await startBridge(cx, { session, cwd, space: space.id, tab, resume: false, mode: defaultMode(backend), model: lastModel(backend), effort: lastEffort(backend), backend });
       await saveMeta({ session, cwd, space: space.id, tab, bridge, mode: "chat", backend });
     } catch (e) {
       notify({ title: `Couldn't start a ${agentNames(props()?.backend).name} chat`, body: String(e?.message ?? e), level: "error" });
@@ -1499,7 +1500,7 @@ export default class Chat extends View {
   setMode(id, cx) {
     this.menuOpen = false;
     this.pendingMode = id; // shown at once; Claude Code confirms with a status event
-    setShared("herdr-chat.mode", id);
+    setShared(settingKey("mode", this.backend), id);
     this.send({ type: "control_request", request_id: `mode-${Date.now()}`, request: { subtype: "set_permission_mode", mode: id } });
     cx?.notify();
   }
