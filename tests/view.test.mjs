@@ -1659,12 +1659,14 @@ test("turning Remote Control on puts a card with its link where it happened; off
   assert.deepEqual(cardsOf(recs), [[2, { on: false, url: URL1, connected: false, ended: "off" }]]);
 });
 
-test("on again: a new link is a new card, the same link (asked twice) isn't", () => {
-  const recs = [start, { k: "remote", on: true, url: URL1 }, { k: "remote", on: true, url: URL1 }];
-  assert.equal(cardsOf(recs).length, 1);
+test("on again: a new link is a new card; the same link (asked twice) moves the card down to it", () => {
+  const recs = [start, { k: "remote", on: true, url: URL1 }, { k: "remote_state", state: "connected" }, { k: "remote", on: true, url: URL1 }];
+  // One card, now where it was asked for again, still connected (2026-12-02: the old card was far up).
+  assert.deepEqual(cardsOf(recs), [[3, { on: true, url: URL1, connected: true }]]);
+  recs.splice(2, 1);
   recs.push({ k: "remote", on: false }, { k: "remote", on: true, url: URL2 });
   const cards = cardsOf(recs);
-  assert.deepEqual(cards.map(([i, c]) => [i, c.on, c.url]), [[1, false, URL1], [4, true, URL2]]);
+  assert.deepEqual(cards.map(([i, c]) => [i, c.on, c.url]), [[2, false, URL1], [4, true, URL2]]);
 });
 
 test("a restart or a failure turns the card off and says why; a refusal is a card of its own", () => {

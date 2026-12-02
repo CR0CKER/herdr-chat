@@ -322,8 +322,8 @@ function withOwnCommands(commands, backend) {
 }
 // Remote Control's cards: {record index: card}, a card where it was turned on (or refused). Later
 // records change the card: off ("off"), a failure ("failed", with Claude Code's detail), a restart
-// of Claude Code, which ends it ("restart"). On again with the same link (asked twice) is the same
-// card; a new link is a new one. (Recorded 2026-12-02, Claude Code 2.1.334.)
+// of Claude Code, which ends it ("restart"). On again with the same link (asked twice) moves the
+// card down to where it was asked for; a new link is a new card. (Recorded 2026-12-02, 2.1.334.)
 function remoteCards(recs) {
   const cards = new Map();
   let card = null;
@@ -332,7 +332,11 @@ function remoteCards(recs) {
     if (r.k === "bridge" && r.event === "start") end("restart");
     else if (r.k === "remote" && r.error) { card = { on: false, error: r.error, ended: "refused" }; cards.set(i, card); }
     else if (r.k === "remote" && r.on) {
-      if (!(card?.on && card.url === r.url)) { card = { on: true, url: r.url }; cards.set(i, card); }
+      if (card?.on && card.url === r.url) {
+        // Asked again while on (the same link): the card moves down to where it was asked for.
+        for (const [k, c] of cards) if (c === card) cards.delete(k);
+      } else card = { on: true, url: r.url };
+      cards.set(i, card);
     } else if (r.k === "remote") end("off");
     else if (r.k === "remote_state" && card?.on) {
       if (r.state === "connected") card.connected = true;
