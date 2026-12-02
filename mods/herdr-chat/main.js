@@ -360,6 +360,12 @@ function elsewhere(recs) {
   return out;
 }
 
+// The composer's 1 px border: the theme's accent while its field has the cursor or holds a !
+// command (shell mode), its plain border otherwise.
+function composerBorder(t, { shell, focused } = {}) {
+  return shell || focused ? t.accent : t.border;
+}
+
 // "5m ago", "3h ago", "2d ago".
 function ago(at, now = Date.now()) {
   const m = Math.max(0, Math.floor((now - at) / 60000));
@@ -943,7 +949,7 @@ function runSummary(run) {
     run.failed ? `${run.failed} failed` : null].filter(Boolean).join(" · ");
 }
 
-export { slashMatches, remoteCards, elsewhere, chatCommand, withOwnCommands, resumeItems, terminalArgv, toolLine, liveOutput, mcpLabel, inputDiffs, foldRows, runSummary, groupLine, liveTitle, namedByPerson, firstTitle, panelDrop, mentionAt, fileMatches, editLines, chatRules, ruleText, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine, sessionFor, blockOutline, plainText, chipMarkdown, fitLabel, fitColumns, keyBindings, tableCell };
+export { composerBorder, slashMatches, remoteCards, elsewhere, chatCommand, withOwnCommands, resumeItems, terminalArgv, toolLine, liveOutput, mcpLabel, inputDiffs, foldRows, runSummary, groupLine, liveTitle, namedByPerson, firstTitle, panelDrop, mentionAt, fileMatches, editLines, chatRules, ruleText, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine, sessionFor, blockOutline, plainText, chipMarkdown, fitLabel, fitColumns, keyBindings, tableCell };
 export default class Chat extends View {
   init(_props, cx) {
     const p = props() ?? {};
@@ -980,6 +986,9 @@ export default class Chat extends View {
     this.slashText = "";
     this.slashSel = 0;
     this.slashTop = 0;
+    // The composer's hairline follows the cursor (composerBorder).
+    this.input.on("focus", (_e, cx) => { this.composerFocused = true; cx.notify(); });
+    this.input.on("blur", (_e, cx) => { this.composerFocused = false; cx.notify(); });
     this.input.on("change", (_e, cx) => {
       const v = this.input.value();
       if (v !== this.slashText) { this.slashText = v; this.slashSel = 0; this.slashTop = 0; if (v) this.picker = null; cx.notify(); }
@@ -2199,7 +2208,7 @@ export default class Chat extends View {
     // Shell mode (the text starts with "!"), as in Claude Code's terminal app: an accent edge and a line
     // saying where the command runs and what Claude gets.
     const shellMode = (this.slashText ?? "").startsWith("!");
-    const card = v_flex().id("chat-composer").p(10).gap(6).rounded(18).bg(t.raised).border_1().border_color(shellMode ? t.accent : t.border)
+    const card = v_flex().id("chat-composer").p(10).gap(6).rounded(18).bg(t.raised).border_1().border_color(composerBorder(t, { shell: shellMode, focused: this.composerFocused }))
       // "/" menu open: HerdrChatSlash; empty or an untouched recalled message: HerdrChatRecall (Up and
       // Down walk the sent messages); else HerdrChatComposer.
       .key_context(slash ? "HerdrChatSlash" : files ? "HerdrChatFiles" : this.recalling() ? "HerdrChatRecall" : "HerdrChatComposer")

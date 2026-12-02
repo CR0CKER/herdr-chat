@@ -37,7 +37,7 @@ const extra = missing.map((name) => `const ${name} = () => {};`).join("\n");
 const dir = mkdtempSync(join(tmpdir(), "herdr-chat-view-"));
 const modPath = join(dir, "main.mjs");
 writeFileSync(modPath, `${stubs}\n${extra}\n${body}`);
-const { default: Chat, mcpLabel, inputDiffs, foldRows, runSummary, groupLine, liveTitle, namedByPerson, firstTitle, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine, sessionFor, chatRules, ruleText, editLines, mentionAt, fileMatches, blockOutline, plainText, chipMarkdown, fitLabel, fitColumns, keyBindings, tableCell, codeFence, bridgeToStop, panelDrop, bridgeArgs, agentNames, settingKey, switchPlan, agyTerminal, conversationInLog, runsAgy, takeInsert, liveOutput, toolLine, chatCommand, withOwnCommands, resumeItems, terminalArgv, remoteCards, elsewhere, slashMatches } = await import(modPath);
+const { default: Chat, mcpLabel, inputDiffs, foldRows, runSummary, groupLine, liveTitle, namedByPerson, firstTitle, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine, sessionFor, chatRules, ruleText, editLines, mentionAt, fileMatches, blockOutline, plainText, chipMarkdown, fitLabel, fitColumns, keyBindings, tableCell, codeFence, bridgeToStop, panelDrop, bridgeArgs, agentNames, settingKey, switchPlan, agyTerminal, conversationInLog, runsAgy, takeInsert, liveOutput, toolLine, chatCommand, withOwnCommands, resumeItems, terminalArgv, remoteCards, elsewhere, slashMatches, composerBorder } = await import(modPath);
 rmSync(dir, { recursive: true });
 
 const DIR = "/state/s1";
@@ -1750,4 +1750,13 @@ test("an exact name or alias comes first in the / menu, then prefixes", () => {
 
 test("the chat's /remote-control answers to /rc in the menu", () => {
   assert.deepEqual(withOwnCommands([]).find((c) => c.name === "remote-control").aliases, ["rc"]);
+});
+
+// The composer's hairline: the accent colour while its field has the cursor (Nils, 2026-12-02), as
+// in shell mode; the plain border otherwise.
+test("the composer's border is the accent while it has the cursor or a ! command", () => {
+  const t = { accent: "ACCENT", border: "BORDER" };
+  assert.equal(composerBorder(t, { focused: true }), "ACCENT");
+  assert.equal(composerBorder(t, { shell: true }), "ACCENT");
+  assert.equal(composerBorder(t, {}), "BORDER");
 });
