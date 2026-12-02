@@ -530,13 +530,85 @@ def claude_env(base, login):
     return env
 
 
+def transcript_path(session, cwd):
+    """Claude Code's transcript of a session: ~/.claude/projects/<cwd as a key>/<session>.jsonl."""
+    key = re.sub(r"[^A-Za-z0-9]", "-", cwd)
+    return os.path.join(os.path.expanduser("~/.claude/projects"), key, f"{session}.jsonl")
+
+
+def session_title(path, scan=400):
+    """A transcript's first message as people typed it (its first line, at most 80 characters),
+    skipping Claude Code's bookkeeping as the import does; None when nobody said anything."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            for n, line in enumerate(f):
+                if n >= scan:
+                    return None
+                try:
+                    e = json.loads(line)
+                except ValueError:
+                    continue
+                if e.get("type") != "user" or e.get("isMeta") or e.get("isSidechain"):
+                    continue
+                content = e.get("message", {}).get("content")
+                if isinstance(content, list):
+                    content = next((c.get("text") for c in content if isinstance(c, dict) and c.get("type") == "text"), None)
+                if not isinstance(content, str) or not content.strip():
+                    continue
+                text = command_text(content)
+                if not text and content.lstrip().startswith(("<command-", "<local-command", "Caveat:", "<bash-")):
+                    continue
+                text = without_shell_context(text or content).strip().split("\n")[0]
+                return re.sub(r"\s+", " ", text)[:80] or None
+    except OSError:
+        return None
+    return None
+
+
+def list_sessions(cwd, exclude=None, limit=40):
+    """/resume's list: the conversations Claude Code keeps for this folder, newest first, each
+    {session, title, at (ms)}; those where nothing was said yet are left out."""
+    folder = os.path.dirname(transcript_path("x", cwd))
+    try:
+        names = [n for n in os.listdir(folder) if n.endswith(".jsonl") and n[:-6] != exclude]
+    except OSError:
+        return []
+    found = []
+    for name in names:
+        path = os.path.join(folder, name)
+        try:
+            found.append((os.path.getmtime(path), name[:-6], path))
+        except OSError:
+            continue
+    out = []
+    for mtime, session, path in sorted(found, reverse=True):
+        title = session_title(path)
+        if title:
+            out.append({"session": session, "title": title, "at": int(mtime * 1000)})
+        if len(out) >= limit:
+            break
+    return out
+
+
+def fork_pending(a):
+    """The conversation a forked chat copies, while the copy has no transcript yet (Claude Code
+    writes it with the copy's first message, checked 2026-12-02): then it is started as a copy
+    again, with the original's history. None once the copy exists, or for a chat no fork."""
+    source = getattr(a, "fork_from", None)
+    return source if source and not os.path.exists(transcript_path(a.session, a.cwd)) else None
+
+
 def claude_args(a, claude_bin):
     """Claude Code's command line for a chat. --thinking-display summarized: without it thinking
     blocks arrive empty (checked 2026-11-30)."""
     args = [claude_bin, "-p", "--input-format", "stream-json", "--output-format", "stream-json",
             "--verbose", "--include-partial-messages", "--replay-user-messages",
             "--permission-prompt-tool", "stdio", "--thinking-display", "summarized"]
-    args += ["--resume", a.session] if a.resume else ["--session-id", a.session]
+    source = fork_pending(a)
+    if source:  # /fork: a copy of the conversation, under the chat's own id
+        args += ["--resume", source, "--fork-session", "--session-id", a.session]
+    else:
+        args += ["--resume", a.session] if a.resume else ["--session-id", a.session]
     if a.model:
         args += ["--model", a.model]
     if a.effort:
@@ -814,8 +886,7 @@ def import_transcript(session, cwd, state, view):
     """Rebuilds the view from ~/.claude/projects/<cwd as a key>/<session>.jsonl. Returns how many
     messages it took. Slash commands show as typed; the transcript's own bookkeeping (meta,
     sub-agents, command output, caveats) is skipped."""
-    key = re.sub(r"[^A-Za-z0-9]", "-", cwd)
-    path = os.path.join(os.path.expanduser("~/.claude/projects"), key, f"{session}.jsonl")
+    path = transcript_path(session, cwd)
     taken = 0
     try:
         lines = open(path, encoding="utf-8")
@@ -952,12 +1023,17 @@ def stop_background(claude_bin, session, cwd, env):
 
 
 def main():
+    # bridge.py --sessions <cwd> [<exclude>]: /resume's list as JSON, then nothing else.
+    if len(sys.argv) >= 3 and sys.argv[1] == "--sessions":
+        print(json.dumps(list_sessions(sys.argv[2], sys.argv[3] if len(sys.argv) > 3 else None), ensure_ascii=False))
+        return 0
     ap = argparse.ArgumentParser()
     ap.add_argument("--state", required=True)
     ap.add_argument("--session", required=True)
     ap.add_argument("--cwd", required=True)
     ap.add_argument("--resume", action="store_true")
     ap.add_argument("--import", dest="import_", action="store_true")
+    ap.add_argument("--fork-from", dest="fork_from")  # /fork: the conversation this chat copies
     ap.add_argument("--model")
     ap.add_argument("--effort", choices=["low", "medium", "high", "xhigh", "max", "auto"])
     ap.add_argument("--mode", choices=["default", "acceptEdits", "auto", "plan", "dontAsk"])
@@ -1012,7 +1088,9 @@ def main():
             return 1
     # Only now, with the session free: a bridge that refuses leaves the chat's view as it is (it
     # used to rebuild it first, wiping the records of the bridge that holds the session).
-    imported = import_transcript(a.session, a.cwd, a.state, view) if a.import_ and claude_only else 0
+    # A fork not yet written shows the history of the conversation it copies.
+    source = fork_pending(a) if claude_only else None
+    imported = import_transcript(source or a.session, a.cwd, a.state, view) if a.import_ and claude_only else 0
     if stopped:
         note(stopped)
     args = backend_args(a, claude_bin)

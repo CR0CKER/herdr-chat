@@ -41,6 +41,9 @@ Claude Chat View is unofficial. It is not affiliated with Anthropic or Herdr.
   the folder's files.
   Type `/` for the session's slash commands and skills, with their descriptions (↑↓ choose, Tab
   fills one in, Enter sends it).
+- **Fork and resume.** `/fork` continues a copy of the conversation in a new tab, and this one
+  goes on as it was. `/resume` lists the folder's earlier conversations, terminal ones included,
+  newest first, and opens the chosen one in a new tab with its history.
 - **Shell commands.** Start a message with `!` to run it as a command in the chat's folder, as in
   Claude Code's terminal app: it shows as a row with its output (Stop ends it), and Claude reads
   the command and its output with your next message; no turn starts for it. Each command starts
@@ -174,8 +177,8 @@ deleted 14 days after the chat ended; the chat's own history stays.
 - One mode at a time per conversation: a session runs as a chat or in the terminal app, not both.
 - Bypassing all permissions isn't offered: Claude Code allows it only for sessions started with
   `--dangerously-skip-permissions`.
-- A closed chat can't be reopened from Herdr yet. Its history stays in
-  `~/.local/state/herdr-chat`, and Claude Code resumes it with `claude --resume`.
+- A closed chat comes back with `/resume` from a chat in the same folder. Chats in other folders
+  need a chat there first.
 - Long chats show their last 40 rows; "Show earlier messages" adds more.
 - Gemini chats: Antigravity's ACP is checked against `agy` 1.5.21; an update can change it
   (`docs/protocol.md`). A Gemini chat has no usage line, and its
