@@ -41,6 +41,7 @@ STATUS = {"path": None, "state": "idle", "kind": None, "title": "Chat", "msg": N
 # The request id of the "initialize" control request the bridge sends at start: its answer lists
 # the session's slash commands (skills included) with descriptions, for the chat's "/" menu.
 COMMANDS_REQUEST = "herdr-chat-commands"
+REMOTE_REQUEST = "herdr-chat-remote-"  # the chat's Remote Control requests (/remote-control)
 TASK_REQUEST = "herdr-chat-task-"  # get_task_output polls (live output of a running Bash command)
 TASK_EVERY = 1.0                   # seconds between polls
 TASK_LINES = 8                     # last lines of a running command the chat shows
@@ -692,6 +693,28 @@ def save_models(ev, state):
     return True
 
 
+def remote_change(msg):
+    """(request id, on or off) for the chat's request to turn Remote Control on or off
+    (control_request remote_control {enabled}), else None."""
+    req = msg.get("request") or {}
+    if msg.get("type") == "control_request" and req.get("subtype") == "remote_control":
+        return msg.get("request_id"), bool(req.get("enabled"))
+    return None
+
+
+def remote_record(pending, ev):
+    """The view record for Claude Code's answer to a Remote Control request in `pending` ({id: on}):
+    on with its link (session_url), off, or off with why it refused (checked 2026-12-02, 2.1.334)."""
+    r = ev.get("response") or {}
+    if ev.get("type") != "control_response" or r.get("request_id") not in pending:
+        return None
+    if r.get("subtype") != "success":
+        return {"k": "remote", "on": False, "error": r.get("error") or "Claude Code refused Remote Control"}
+    if not pending[r["request_id"]]:
+        return {"k": "remote", "on": False}
+    return {"k": "remote", "on": True, "url": (r.get("response") or {}).get("session_url")}
+
+
 def take_back(msg):
     """(request id, message uuid) for the chat's request to take back a queued message
     (cancel_async_message), else None."""
@@ -771,6 +794,9 @@ def compact(ev, view):
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump({**usage, "at": int(time.time() * 1000)}, f)
         os.replace(tmp, os.path.join(view.state, "usage.json"))
+    if t == "system" and ev.get("subtype") == "bridge_state":
+        # Remote Control's connection: ready, connected, failed, ... (none when it's turned off).
+        view.add({"k": "remote_state", "state": ev.get("state"), "detail": ev.get("detail")})
     if t == "system" and ev.get("subtype") == "session_state_changed" and ev.get("state"):
         view.add({"k": "state", "state": ev["state"]})  # running / idle: the turn's real start and end
     if t == "system" and ev.get("subtype") == "status" and ev.get("model"):
@@ -786,7 +812,7 @@ def compact(ev, view):
             view.add({"k": "mode", "mode": ev["permissionMode"]})
     elif t == "control_response" and ev.get("response", {}).get("subtype") == "error" \
             and ev["response"].get("request_id") != COMMANDS_REQUEST \
-            and not str(ev["response"].get("request_id", "")).startswith(TASK_REQUEST):  # no "/" menu or live output is no error card
+            and not str(ev["response"].get("request_id", "")).startswith((TASK_REQUEST, REMOTE_REQUEST)):  # no "/" menu, live output or Remote Control error card
         view.add({"k": "bridge", "event": "error", "message": ev["response"].get("error") or "Claude Code refused a request"})
     elif t == "stream_event":
         view.stream(ev)
@@ -1128,6 +1154,7 @@ def main():
     # whether one runs, and when the last one ended (for the stop watchdog).
     turn = {"states": False, "running": False, "ended": None}
     takebacks = {}  # the chat's take-back requests waiting for Claude Code's answer: {id: uuid}
+    remotes = {}    # the chat's Remote Control requests waiting for Claude Code's answer: {id: on}
     # Named after its first message, once there is one (an imported or resumed chat has it already).
     first = next((r.get("text") for r in view_records(a.state) if r.get("k") == "user" and r.get("text")), None)
     title(first or "Chat")
@@ -1184,6 +1211,10 @@ def main():
                 if gone:
                     takebacks.pop(ev["response"]["request_id"], None)
                     view.add(gone)
+                remote = remote_record(remotes, ev)
+                if remote:
+                    remotes.pop(ev["response"]["request_id"], None)
+                    view.add(remote)
                 try:
                     save_commands(ev, a.state)
                     save_models(ev, a.state)
@@ -1282,6 +1313,9 @@ def main():
                 elif settings_change(msg):
                     rid, kind, value = settings_change(msg)
                     changes[rid] = (kind, value)
+                elif remote_change(msg):
+                    rid, enabled = remote_change(msg)
+                    remotes[rid] = enabled
                 elif msg.get("type") == "control_response":
                     # The person answered a permission request: record it for the view.
                     view.add(answer_record(msg))
