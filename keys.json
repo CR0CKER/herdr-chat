@@ -1,6 +1,7 @@
 {
   "global": {
-    "cmd-shift-t": "mod.open:herdr-chat"
+    "cmd-shift-t": "mod.open:herdr-chat",
+    "cmd-shift-g": "mod.open:herdr-chat-gemini"
   },
   "mod:herdr-chat": {
     "shift-tab": "herdr-chat.mode"

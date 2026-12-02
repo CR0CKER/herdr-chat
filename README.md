@@ -1,6 +1,6 @@
 # Claude Chat View
 
-Last updated: 2026-12-01 12:11 PM CET
+Last updated: 2026-12-02 03:04 PM CET
 
 [![CI](https://github.com/CR0CKER/herdr-chat/actions/workflows/ci.yml/badge.svg)](https://github.com/CR0CKER/herdr-chat/actions/workflows/ci.yml)
 [![License: Apache-2.0](https://img.shields.io/github/license/CR0CKER/herdr-chat)](LICENSE)
@@ -71,6 +71,7 @@ Claude Chat View is unofficial. It is not affiliated with Anthropic or Herdr.
 
 - Herdr with herdr-core (`hc`) on this computer.
 - Claude Code (`claude`), logged in.
+- For Gemini chats only: Google's Antigravity CLI (`agy`) and a Gemini API key (see "Gemini chats").
 - `python3` (the bridge uses the standard library only). On macOS it comes with the Xcode Command
   Line Tools (`xcode-select --install`).
 - On Linux, `wl-paste` (wl-clipboard) for pasting files and images. On macOS, pasting uses
@@ -93,20 +94,68 @@ herdr-app do mod.open '{"name":"herdr-chat"}'
 or press Shift+Cmd+T (Ctrl+Shift+T on Linux), which the installer binds to that in `keys.json`.
 Inside a chat, `herdr-chat.terminal` continues it in the terminal app.
 
+### Gemini chats
+
+A Gemini chat is the same chat with Google's Antigravity CLI (`agy`) as its agent in place of
+Claude Code: replies, thinking, tool rows, permission cards (Allow / Decline), Stop, the modes
+(Ask first, Accept edits, Auto, Plan), its models and thinking levels, its slash commands, `!`
+commands and files all work as in a Claude chat. Press Shift+Cmd+G (Ctrl+Shift+G on Linux), or:
+
+```sh
+herdr-app do mod.open '{"name":"herdr-chat-gemini"}'
+```
+
+Setup, once:
+
+1. Install the Antigravity CLI: `brew install --cask antigravity-cli` (or Google's installer, which
+   puts `agy` in `~/.local/bin`).
+2. Put your Gemini API key in the Keychain, in a terminal (it asks for the key, so it stays out of
+   your shell history; `!` in Claude Code can't take the input):
+
+   ```sh
+   security add-generic-password -a "$USER" -s gemini-api-key -U -w
+   ```
+
+   On Linux, set `GEMINI_API_KEY` in the environment Herdr starts with instead. The key goes to
+   `agy` only, never into the chat's files or logs. Without a key, `agy` uses its own login
+   (`agy acp --login`), which may land on Google's free tier.
+
+A Gemini chat switches to Antigravity's terminal app and back, as a Claude chat does with Claude
+Code's (a layout's chat/terminal button, or the chat's Terminal button): the terminal app opens the
+chat's conversation (`agy --conversation <id>`) on the chat's model and mode, signed in with the
+same Keychain key, for that run only (`--settings '{"modelProvider":"gemini"}'`; agy's saved
+settings stay as they are). Back in the chat, it shows what was said in the terminal app too. An `agy`
+started in a tab by hand switches to a chat on the conversation it runs, its history shown. That
+one may be signed in with your own Google account instead: the chat goes on with the key, so a
+model only your account has (Gemini 4, for one) isn't there.
+
+Antigravity lists every Gemini model, but Google may refuse some for your key (on 2026-12-02 an org
+key was refused every Gemini 4 model). When it refuses the chat's model, the chat says so, moves to
+one that answers (Antigravity's own default for the key, else the next one) and sends your message
+again; Gemini then sees that message twice, since the refused try stays in the conversation. The
+refusal is remembered for a week (`~/.local/state/herdr-chat/antigravity-refused.json`): later
+chats don't start on that model (the model menu still lists it). Picking it anyway tries again,
+and a model that answers is no longer remembered as refused.
+
+A Gemini chat remembers its own last mode, model and thinking level, apart from Claude chats'. A new chat starts with them where Antigravity allows it
+and quietly keeps Antigravity's own otherwise (Auto, for one, needs Antigravity's terminal sandbox,
+which Google hasn't rolled out to every account). Usage windows aren't shown (Antigravity reports none).
+
 ### With a layout
 
 Herdr's own layouts show a chat as an ordinary tab. Two layouts do more:
 [Adwaita for Herdr](https://github.com/CR0CKER/adwaita-for-herdr) and the
 [macOS theme for Herdr](https://github.com/CR0CKER/herdr-macos-theme) add "Chat with Claude" to the
 **+** menu, Claude's icon and the chat's status on chat tabs, a button that switches a Claude Code
-tab between chat and terminal, and chats in the Agents list and on the rail, with what a waiting
+or `agy` tab between chat and terminal (`agy` from the macOS theme's 2026-12-02 version), and chats in the Agents list and on the rail, with what a waiting
 chat waits for.
 
 ## How it works
 
 A chat tab holds this mod as its only pane. A small bridge (`bridge.py`) runs Claude Code headless
 in its stream-json mode, the mode Anthropic's Agent SDK uses, as a herdr-core terminal without a
-pane. It writes what the chat shows to `~/.local/state/herdr-chat/<session>/` and reads your
+pane. In a Gemini chat it runs `acp_shim.py` instead, which speaks the same stream-json to the
+bridge and the Agent Client Protocol (ACP) to `agy acp`, so the bridge and the chat work the same. It writes what the chat shows to `~/.local/state/herdr-chat/<session>/` and reads your
 messages from an inbox folder there. Since its terminal has no pane, Herdr's own agent lists don't
 see it, so it also writes the chat's status to `status.json` there, for layouts to show.
 Everything the chat sends and receives is in [docs/protocol.md](docs/protocol.md).
@@ -125,6 +174,10 @@ deleted 14 days after the chat ended; the chat's own history stays.
 - A closed chat can't be reopened from Herdr yet. Its history stays in
   `~/.local/state/herdr-chat`, and Claude Code resumes it with `claude --resume`.
 - Long chats show their last 40 rows; "Show earlier messages" adds more.
+- Gemini chats: Antigravity's ACP is checked against `agy` 1.5.21; an update can change it
+  (`docs/protocol.md`). A Gemini chat has no usage line, and its
+  permission cards have Allow and Decline only (no "Allow for this chat"). Its thinking levels are the ones its model
+  reports when the chat starts.
 - macOS: written for it, not yet tried on a Mac (pasting files and images, and starting Claude Code
   when Herdr was opened from the Dock).
 
@@ -136,6 +189,22 @@ deleted 14 days after the chat ended; the chat's own history stays.
   places (`~/.local/bin`, `~/.claude/local`, Homebrew). Check `command -v claude` in a new terminal.
 - **"Claude Code didn't stop within 8 s, so it was ended"**: Stop got no answer; Resume goes on
   with the conversation.
+- **"Antigravity's CLI (agy) isn't installed"**: install it (see "Gemini chats"); the chat looks on
+  your login shell's PATH and in `~/.local/bin`.
+- **"Antigravity refused the Gemini API key"** or a 403 in a Gemini chat: check the Keychain item
+  (`security find-generic-password -s gemini-api-key` shows it without the key) and that the key is
+  allowed to use the Gemini API (a key limited to other Google APIs is refused).
+- **"Error 403 … Request rejected in accordance with our terms of use and policies"** in a Gemini
+  chat's reply: Google refused the model for your key. On 2026-12-02 an org key got this for every
+  Gemini 4 model (Neon, Carbon, Hydrogen, Argon) even for a one-word prompt, while Gemini 3.x
+  answered; Antigravity lists the models either way. The chat moves to a model that answers and
+  sends the message again (see "Gemini chats"); ask whoever manages the key to enable the model.
+- **An `agy` tab switched to a chat starts a new conversation**: the chat found no conversation in
+  the tab's `agy` (none yet before the first message, or its log in
+  `~/.gemini/antigravity-cli/log` is gone). A Gemini chat an older version turned into a terminal
+  tab ("No conversation found with session ID") goes back to its chat with the same switch.
+- **"Couldn't reopen the Antigravity session"**: Antigravity no longer has the chat's session; the
+  chat goes on in a new one (the history stays on screen, Gemini doesn't remember it).
 - **A chat tab shows nothing**: look at `~/.local/state/herdr-chat/<session>/events.jsonl` (the
   raw log) and the `bridge` records in its `view-*.jsonl` for the error.
 - **Up, Down, Tab or Esc do nothing in the "/" or @ menu** (Option+Enter no new line): Herdr rebuilt
@@ -146,7 +215,7 @@ deleted 14 days after the chat ended; the chat's own history stays.
 ## Tests
 
 ```sh
-python3 -m unittest discover tests   # the bridge
+python3 -m unittest discover tests   # the bridge and the Antigravity translator (acp_shim.py)
 node --test tests/view.test.mjs      # the chat view's logic (Herdr's modules stubbed)
 uvx ruff check mods tests            # lint (ruff.toml); CI also runs mypy and shellcheck
 ```

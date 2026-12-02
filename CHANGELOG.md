@@ -3,6 +3,43 @@
 All notable changes to herdr-chat. Dated sections (the mod has no version numbers); newest first.
 Items carry the finding ID of the 2026-12-01 audit where they fix one.
 
+## 2026-12-02
+
+### Added
+- Gemini chats: the same chat with Google's Antigravity CLI (`agy acp`) as its agent, opened with
+  Shift+Cmd+G (the new `herdr-chat-gemini` launcher mod). `acp_shim.py` translates between the
+  bridge's stream-json and the Agent Client Protocol: streamed replies and thinking, tool rows,
+  permission cards, Stop, modes, models and thinking levels, slash commands, `/clear`, `@` files and
+  images, and resuming (the ACP session id is kept in the chat's `acp.json`). The Gemini API key
+  comes from `$GEMINI_API_KEY` or the Keychain item `gemini-api-key` and goes to `agy` only.
+- `bridge.py --backend antigravity`; the bridge's messages name the agent that runs.
+- Gemini chats switch to Antigravity's terminal app and back: chat → `agy --conversation <id>` with
+  the Keychain key (for that run only), and an `agy` tab → a Gemini chat on the conversation it runs
+  (found in its log by pid), with the conversation's history imported from what ACP `session/load`
+  replays (`--conversation`, `--import`). The chat's Terminal button shows on Gemini chats too.
+- A Gemini chat whose model Google refuses for the key (403, though Antigravity lists it) moves to
+  one that answers and sends the message again; the refusal is remembered for a week
+  (`antigravity-refused.json`), so later chats don't start on that model.
+
+### Fixed
+- Switching a Claude Code tab to a chat failed with "Couldn't tell which Claude Code session this
+  tab is running" when the terminal ran Claude Code itself, with no shell (a tab an automation
+  started, such as Email Triage's): the session was looked for only in the shell's children.
+- A new Gemini chat no longer shows "Auto mode is not available" when the last Claude chat was in
+  Auto: Gemini chats keep their own last mode, and a start setting Antigravity refuses is skipped
+  quietly (in the raw log only). The chat hears of the session once its start settings are in, so
+  it shows the model and mode actually in use.
+- A layout's chat/terminal switch no longer turns a Gemini chat into a terminal running
+  `claude --resume` on its id ("No conversation found"): it opens `agy` on it, and the same switch
+  on a tab an older version left that way reopens it as its chat.
+- A new Gemini chat no longer starts on a model the key is refused: the last model picked (Gemini 4
+  Neon) made every new chat's first message fail with a 403.
+- Antigravity's terminal app opened from a chat uses the chat's model and mode (`--model`, `--mode`,
+  kept in `acp.json`); it took its own, Gemini 4 Neon, which the key is refused.
+- A chat switched back from `agy` showed its history twice, then (after a first fix) nothing: the
+  view is now rebuilt from the conversation once Antigravity replays it, and a rebuilt view has a new
+  generation (`view.json`), so the chat reads it anew even when it came out longer than before.
+
 ## 2026-12-01
 
 ### Fixed

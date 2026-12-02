@@ -4,11 +4,15 @@
 Started by the herdr-chat mod as a herdr-core terminal without a pane (outside Herdr's tabs):
 
     bridge.py --state <dir> --session <uuid> --cwd <dir> [--resume [--import]] [--mode <m>] [--model <m>]
+              [--backend claude|antigravity]
 
 --import rebuilds the chat's history from Claude Code's own transcript first (a conversation that
 ran in the terminal app is opened as a chat).
 
-- Runs `claude -p` in stream-json mode (see docs/protocol.md) in --cwd.
+- Runs `claude -p` in stream-json mode (see docs/protocol.md) in --cwd. With --backend antigravity
+  it runs acp_shim.py instead, which speaks the same stream-json and drives Google's Antigravity
+  CLI (a Gemini chat); the Claude-only steps (background copies, the session registry, transcript
+  import) are skipped.
 - Out: every line claude prints goes to <state>/events.jsonl (the raw log, for debugging); what the
   mod shows goes to a compact view: <state>/view-NNNN.jsonl (finished messages, tool results,
   permission requests, turn results; a new file every 256 KB, since mods read at most 1 MiB) and
@@ -159,6 +163,19 @@ class View:
             record["at"] = int(time.time() * 1000)
             with open(path, "a", encoding="utf-8") as f:
                 f.write(json.dumps(record, ensure_ascii=False) + "\n")
+
+    def reset(self):
+        """Starts the view over: no chunks, and a new generation in view.json, which tells the chat
+        to read it anew (a rebuilt view can end up longer than the old one, 2026-12-02)."""
+        with self.lock:
+            for name in os.listdir(self.state):
+                if name.startswith("view-") and name.endswith(".jsonl"):
+                    os.unlink(os.path.join(self.state, name))
+            self.n = 1
+            tmp = os.path.join(self.state, "view.json.tmp")
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump({"generation": time.time_ns()}, f)
+            os.replace(tmp, os.path.join(self.state, "view.json"))
 
     def write_live(self, force=False):
         now = time.time()
@@ -432,6 +449,29 @@ def claude_args(a, claude_bin):
     return args
 
 
+AGENT_NAMES = {"claude": "Claude Code", "antigravity": "Antigravity"}
+SHIM = os.path.join(os.path.dirname(os.path.abspath(__file__)), "acp_shim.py")
+
+
+def backend_args(a, claude_bin):
+    """The command line of the chat's agent: Claude Code's, or for --backend antigravity the
+    translator's (acp_shim.py, run with this Python), which takes the same settings."""
+    if getattr(a, "backend", "claude") != "antigravity":
+        return claude_args(a, claude_bin)
+    args = [sys.executable, SHIM, "--state", a.state, "--session", a.session, "--cwd", a.cwd]
+    if a.resume:
+        args.append("--resume")
+    # A conversation of Antigravity's terminal app taken over by the chat, its history shown.
+    if getattr(a, "conversation", None):
+        args += ["--conversation", a.conversation]
+    if getattr(a, "import_", False):
+        args.append("--import")
+    for flag, value in (("--model", a.model), ("--effort", a.effort), ("--mode", a.mode)):
+        if value:
+            args += [flag, value]
+    return args
+
+
 INTERRUPT_GRACE = 8.0  # seconds Claude Code gets to stop a turn before the bridge ends it
 
 
@@ -530,6 +570,22 @@ def usage_info(ev):
     return out or None
 
 
+def view_generation(state):
+    """The view's generation (view.json), or None before its first rebuild."""
+    try:
+        with open(os.path.join(state, "view.json"), encoding="utf-8") as f:
+            return json.load(f).get("generation")
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
+def start_over(view, records):
+    """Rebuilds the view from nothing but `records` (the bridge's start, say); the history follows."""
+    view.reset()
+    for rec in records:
+        view.add(dict(rec))
+
+
 def compact(ev, view):
     """Adds what the chat shows from one claude event to the view."""
     t = ev.get("type")
@@ -542,10 +598,12 @@ def compact(ev, view):
         os.replace(tmp, os.path.join(view.state, "usage.json"))
     if t == "system" and ev.get("subtype") == "session_state_changed" and ev.get("state"):
         view.add({"k": "state", "state": ev["state"]})  # running / idle: the turn's real start and end
+    if t == "system" and ev.get("subtype") == "status" and ev.get("model"):
+        view.add({"k": "model", "model": ev["model"]})  # a model the agent moved to (acp_shim)
     if t == "system" and ev.get("subtype") == "init":
         view.add({"k": "init", "session": ev.get("session_id"), "model": ev.get("model"), "cwd": ev.get("cwd"),
                   "mode": ev.get("permissionMode"), "commands": ev.get("slash_commands") or [],
-                  "version": ev.get("claude_code_version")})
+                  "version": ev.get("claude_code_version"), "backend": ev.get("backend") or "claude"})
     elif t == "system" and ev.get("subtype") == "status" and ev.get("permissionMode"):
         # The permission mode, after a set_permission_mode (and at start).
         if ev["permissionMode"] != view.mode:
@@ -665,10 +723,7 @@ def import_transcript(session, cwd, state, view):
         lines = open(path, encoding="utf-8")
     except OSError:
         return 0  # no transcript: the chat's own history stays (audit L1)
-    for name in os.listdir(state):
-        if name.startswith("view-") and name.endswith(".jsonl"):
-            os.unlink(os.path.join(state, name))
-    view.n = 1
+    view.reset()
     with lines:
         for line in lines:
             try:
@@ -809,7 +864,11 @@ def main():
     ap.add_argument("--effort", choices=["low", "medium", "high", "xhigh", "max", "auto"])
     ap.add_argument("--mode", choices=["default", "acceptEdits", "auto", "plan", "dontAsk"])
     ap.add_argument("--claude", default="claude")
+    ap.add_argument("--backend", choices=sorted(AGENT_NAMES), default="claude")
+    ap.add_argument("--conversation")  # Antigravity only: the conversation of agy to continue
     a = ap.parse_args()
+    agent = AGENT_NAMES[a.backend]  # for messages: "Claude Code" or "Antigravity"
+    claude_only = a.backend == "claude"  # background copies, the session registry and transcripts
 
     os.umask(0o077)  # the chat's files are its owner's alone (audit M2)
     inbox = os.path.join(a.state, "inbox")
@@ -829,10 +888,10 @@ def main():
     # Claude Code and the commands it runs get the login shell's PATH (see login_path).
     env = claude_env(os.environ, login_path())
     claude_bin = find_claude(a.claude, env["PATH"], os.path.expanduser("~"))
-    stopped = stop_background(claude_bin, a.session, a.cwd, env) if a.resume else None
+    stopped = stop_background(claude_bin, a.session, a.cwd, env) if a.resume and claude_only else None
     # One writer per session: another Claude Code with it open (the terminal app in another tab)
     # would write the same transcript. A closing one gets a few seconds; one that stays, keeps it.
-    if a.resume:
+    if a.resume and claude_only:
         sessions_dir = os.path.join(os.path.expanduser("~"), ".claude", "sessions")
         holders = session_holders(a.session, sessions_dir)
         for _ in range(16):
@@ -855,26 +914,30 @@ def main():
             return 1
     # Only now, with the session free: a bridge that refuses leaves the chat's view as it is (it
     # used to rebuild it first, wiping the records of the bridge that holds the session).
-    imported = import_transcript(a.session, a.cwd, a.state, view) if a.import_ else 0
+    imported = import_transcript(a.session, a.cwd, a.state, view) if a.import_ and claude_only else 0
     if stopped:
         note(stopped)
-    args = claude_args(a, claude_bin)
+    args = backend_args(a, claude_bin)
     try:
         claude = subprocess.Popen(args, cwd=a.cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                   stderr=subprocess.PIPE, text=True, bufsize=1, encoding="utf-8")
     except OSError as e:
-        note({"event": "error", "message": f"Couldn't start Claude Code: {e}"})
-        report("error", msg="Couldn't start Claude Code")
-        say(f"herdr-chat: couldn't start Claude Code: {e}\n")
+        note({"event": "error", "message": f"Couldn't start {agent}: {e}"})
+        report("error", msg=f"Couldn't start {agent}")
+        say(f"herdr-chat: couldn't start {agent}: {e}\n")
         return 1
 
     with open(os.path.join(a.state, "bridge.json"), "w") as f:
         json.dump({"pid": os.getpid(), "claude_pid": claude.pid, "session": a.session, "cwd": a.cwd,
                    "started_ms": int(time.time() * 1000)}, f)
     # "shell": this bridge runs ! commands (an older one would hand them to Claude Code).
-    note({"event": "start", "session": a.session, "resume": a.resume, "cwd": a.cwd, "imported": imported, "shell": True})
+    started = {"event": "start", "session": a.session, "resume": a.resume, "cwd": a.cwd, "imported": imported,
+               "shell": True, "backend": a.backend}
+    note(started)
     if a.effort:  # Claude Code doesn't report the effort; the chat shows what it was started with
         view.add({"k": "effort", "effort": a.effort})
+    # What a rebuilt view starts with (an Antigravity conversation imported: history_replay).
+    opening = [{"k": "bridge", **started}] + ([{"k": "effort", "effort": a.effort}] if a.effort else [])
     shells = Shells(view, a.cwd, env)  # the person's ! commands
     changes = {}  # the chat's model / effort requests waiting for Claude Code's answer
     # The turn: whether Claude Code reports session states (then idle, not result, ends a turn),
@@ -906,6 +969,12 @@ def main():
                 events.write(line)
                 continue
             events.write(line, ev)
+            if ev.get("type") == "system" and ev.get("subtype") == "history_replay":
+                try:
+                    start_over(view, opening)  # the conversation's history follows
+                except Exception as e:  # the view must never stop the relay
+                    note({"event": "error", "message": f"view: {e}"})
+                continue
             try:
                 compact(ev, view)
             except Exception as e:  # the view must never stop the relay
@@ -1017,7 +1086,7 @@ def main():
                     def watch(sent):
                         time.sleep(INTERRUPT_GRACE)
                         if interrupt_overdue(sent, turn["ended"], time.time()) and claude.poll() is None:
-                            note({"event": "error", "message": f"Claude Code didn't stop within {INTERRUPT_GRACE:.0f} s, so it was ended. Resume to go on."})
+                            note({"event": "error", "message": f"{agent} didn't stop within {INTERRUPT_GRACE:.0f} s, so it was ended. Resume to go on."})
                             claude.kill()
                     threading.Thread(target=watch, args=(time.time(),), daemon=True).start()
                 elif take_back(msg):
@@ -1052,7 +1121,7 @@ def main():
     note({"event": "exit", "code": code})
     report("idle")
     write_status(state="ended")
-    say(f"herdr-chat · Claude Code ended ({code})\n")
+    say(f"herdr-chat · {agent} ended ({code})\n")
     return 0 if code == 0 else 1
 
 

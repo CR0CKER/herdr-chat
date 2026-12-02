@@ -115,6 +115,73 @@ turn, a resumed session):
   "5h 81% · 7d 53%" (warning colour at 90% or when not `allowed`; a window past its reset counts
   as 0%; the tooltip says when each resets).
 
+## Antigravity (Gemini chats), ACP
+
+Checked on 2026-12-02 with Antigravity CLI (`agy`) 1.5.21 on macOS, using a Gemini API key.
+`agy acp` speaks the Agent Client Protocol (JSON-RPC 2.0 over stdio, protocolVersion 1).
+`acp_shim.py` is the client; the bridge runs it in Claude Code's place (`--backend antigravity`),
+and it speaks Claude Code's stream-json back (the subset above that the bridge reads).
+
+Start: `agy acp --disable-telemetry`, with `GEMINI_API_KEY` in its environment, then
+`initialize` (we declare no `fs` or `terminal` capabilities: agy reads and writes files itself),
+`authenticate {methodId: "gemini-api-key"}`, and `session/new {cwd, mcpServers: []}` or, for a
+resumed chat, `session/load {sessionId, cwd, mcpServers: []}`. `initialize` reports
+`loadSession: true`; `session/load` replays the history as `session/update`s before it answers,
+which the shim drops (the chat shows its own history) unless it imports them (see below). The session id is saved in `<state>/acp.json`;
+the chat keeps its own session id (the init event carries it), so `/clear` needs no new chat record.
+
+`session/new`'s answer: `modes` (`default`, `accept-edits`, `auto`, `plan`), `models`
+(model × level ids), and `configOptions` with `model` and `thought_level` (low/medium/high/xhigh
+offered per model). The shim uses the config options: `session/set_config_option {configId, value}`
+for the chat's model and effort, `session/set_mode {modeId}` for its mode. With an API key the
+answer's `_meta.antigravity.tier` is absent; with agy's own Google login it was
+`{"name": "Antigravity Starter Quota", "id": "free-tier"}` (2026-12-01).
+
+| ACP | stream-json the shim writes |
+|---|---|
+| `agent_message_chunk` / `agent_thought_chunk` | `stream_event` (message_start, content_block_start, text/thinking deltas), then one `assistant` message when a tool call, permission or the turn's end comes |
+| `tool_call` (`kind` read/edit/execute/search/fetch, `title`, `locations`, `rawInput`) | `assistant` with a `tool_use` named Read/Edit/Bash/Grep/WebFetch (else agy's title) |
+| `tool_call_update` with status completed/failed | `user` with a `tool_result` (its `content` text, a diff's path and new text, else `rawOutput`) |
+| `session/request_permission` (`toolCall`, `options` with kind allow_once/allow_always/reject_once) | `control_request` `can_use_tool`; the answer picks the option of the matching kind |
+| `available_commands_update` | the answer to the bridge's `initialize` (commands.json), sent again on each update |
+| `session/prompt`'s answer (`stopReason`) | `result` (`cancelled` → `terminal_reason: aborted_streaming`), then `session_state_changed: idle` |
+
+Messages sent while a prompt runs wait for its end (ACP has no steering); a waiting one can be taken
+back (`cancel_async_message`). Stop sends `session/cancel` and answers any waiting permission
+request with `cancelled`; agy then ends the prompt with `stopReason: cancelled` (0.3 s in the check).
+agy 1.5.21 sends no `rate_limit_event` equivalent; its `usage_update` (context used/size) and
+`session_info_update` (a title) aren't used.
+
+**Models refused for the key.** agy lists every model whatever the key may use. A refused one
+answers a prompt with the text "⚠ agent executor error: … Error 403, … PERMISSION_DENIED" and
+`stopReason: end_turn`. The shim marks it (`antigravity-refused.json` beside the chats' folders,
+for 7 days), sets the model to agy's default for the key (the `currentValue` of `session/new`)
+or the next not refused, says so (a `control_response` error, request id `acp-model`), tells the
+bridge the model (`system`/`status` with `model`, which the bridge maps to a `model` record) and
+sends the prompt again, once.
+
+**The terminal app and back.** ACP session ids are agy's conversation ids
+(`~/.gemini/antigravity-cli/conversations/<id>.db`), so the two share conversations both ways:
+
+- Chat → terminal: `agy --conversation <acp.json's id> --model <its model> [--mode <its mode>]`
+  (without `--model` the terminal app takes its own model, which the key may be refused).
+  `--model` takes a bare model id or one with a level (`gemini-3.1-pro`, `gemini-3.1-pro-low`). The terminal app signs in with agy's own
+  login (keyring OAuth) unless told otherwise; `--settings '{"modelProvider":"gemini"}'` with
+  `GEMINI_API_KEY` in its environment makes it use the key (its log: `authMethod=gemini_api_key`),
+  and `--settings` applies to that run only (`~/.gemini/settings.json` stays as it was). Checked
+  2026-12-02, agy 1.5.22.
+- Terminal → chat: agy keeps no record per process. Each run writes
+  `~/.gemini/antigravity-cli/log/cli-<start time>.log`, whose first line is "Starting language
+  server process with pid <pid>" (the agy process itself) and which names the conversation as it
+  goes ("Created conversation <id>", "Sending user message to conversation <id>"); the last one
+  named is the one it runs. None before its first message. Fallback: `--conversation` in its argv.
+  The chat then sends `session/load` with that id; with `--import` the shim first emits
+  `{"type": "system", "subtype": "history_replay"}` (once the replay begins: a failed load leaves
+  the view alone), on which the bridge starts the view over (new generation in `view.json`, its own
+  start record first), then turns the replay into the chat's records: `user_message_chunk`s (gathered) → `user`, the rest as in the table above,
+  without stream events. A conversation agy's terminal app holds open can be loaded over ACP (it
+  answered and replayed, 2026-12-02); the switch closes the tab first anyway.
+
 ## Herdr agent status (OSC 7501)
 
 A program reports its status by printing `ESC ] 7501 ; state=<s> [:kind=<k>] [:app=<a>] [:msg=<m>] BEL`,

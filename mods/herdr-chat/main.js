@@ -58,17 +58,83 @@ async function until(cx, test, ms = 5000) {
 // herdr.tab labels, so it never gets a pane (adopting it into the tab and parking it after showed
 // the tab split for a moment). Herdr's own agent lists don't see it either way; the bridge writes
 // the chat's status to status.json, which layouts can show (Adwaita for Herdr does).
-async function startBridge(cx, { session, chat, cwd, resume, importing, mode, model, effort }) {
+async function startBridge(cx, opts) {
+  const { session, chat } = opts;
   const args = ["run", "--bg", "--json", "--no-parent", "--label", `herdr-chat=${chat ?? session}`,
-    "--", "python3", bridgePath(), "--state", chatDir({ session, chat }), "--session", session, "--cwd", cwd];
+    "--", ...bridgeArgs(bridgePath(), opts, chatDir({ session, chat }))];
+  const r = await hc(args);
+  if (r.code !== 0) throw new Error(r.stderr || "Couldn't start the bridge");
+  return JSON.parse(r.stdout).address;
+}
+
+// The bridge's command line for a chat. A Gemini chat (backend "antigravity") runs Antigravity in
+// Claude Code's place; it has no Claude Code transcript to import.
+export function bridgeArgs(bridge, { session, cwd, resume, importing, mode, model, effort, backend, conversation }, state) {
+  const args = ["python3", bridge, "--state", state, "--session", session, "--cwd", cwd];
+  const gemini = backendOf(backend) === "antigravity";
+  if (gemini) args.push("--backend", "antigravity");
   if (resume) args.push("--resume");
+  // A Gemini chat taking over a conversation from Antigravity's terminal app (agyConversation).
+  if (gemini && conversation) args.push("--conversation", conversation);
   if (importing) args.push("--import");
   if (mode && mode !== "default") args.push("--mode", mode);
   if (model) args.push("--model", model);
   if (effort) args.push("--effort", effort);
-  const r = await hc(args);
-  if (r.code !== 0) throw new Error(r.stderr || "Couldn't start the bridge");
-  return JSON.parse(r.stdout).address;
+  return args;
+}
+
+// The chat's agent: Claude Code, or Google's Antigravity CLI for a Gemini chat (opened by the
+// herdr-chat-gemini launcher). Each has a terminal app to switch to (claude, agy).
+const BACKENDS = {
+  claude: { name: "Claude", agent: "Claude Code", terminal: true },
+  antigravity: { name: "Gemini", agent: "Antigravity", terminal: true },
+};
+const backendOf = (b) => (Object.prototype.hasOwnProperty.call(BACKENDS, b ?? "") ? b : "claude");
+export function agentNames(backend) { return { ...BACKENDS[backendOf(backend)] }; }
+// Shared choices per agent: a Gemini chat's last model is no Claude model (and back).
+export function settingKey(name, backend) {
+  const b = backendOf(backend);
+  return b === "claude" ? `herdr-chat.${name}` : `herdr-chat.${b}.${name}`;
+}
+
+// What a switch of a tab does, from its chat record, whether the tab shows the chat and which
+// agent's terminal app it runs ("claude", "agy" or null): a chat goes to its agent's terminal app
+// (a Gemini chat's id means nothing to Claude Code: "No conversation found", 2026-12-02), a
+// terminal app to a chat of its agent, and a Gemini chat left as a bare shell reopens as its chat.
+export function switchPlan(meta, showsChat, runs) {
+  const gemini = backendOf(meta?.backend) === "antigravity";
+  if (showsChat) return gemini ? "to-agy" : "to-terminal";
+  if (runs === "agy") return "agy-to-chat";
+  if (runs === "claude") return "to-chat";
+  return gemini ? "reopen" : "to-chat";
+}
+
+// Whether a pane runs Antigravity's terminal app (agy): Herdr names it by the agent's report or
+// the program it runs.
+export function runsAgy(x) {
+  if (!x?.terminal) return false;
+  return x.app === "antigravity" || x.program?.key === "antigravity" || x.program?.name === "agy";
+}
+const runsClaude = (x) => Boolean(x?.terminal) && (x.app === "claude-code" || x.program?.key === "claude");
+
+// Antigravity's terminal app on a chat's conversation (none: a new one), with the chat's model and
+// mode (acp.json; without --model agy takes its own, which the key may be refused: Gemini 4 Neon,
+// 2026-12-02). It signs in with the org key from the Keychain, as the chat does (gemini-api-key;
+// without it, agy's own Google sign-in): the key goes into agy's environment only, never into
+// argv. --settings applies to this run only.
+export function agyTerminal(conversation, { model, mode } = {}) {
+  const word = (v) => typeof v === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(v);
+  const extra = [...(word(model) ? ["--model", model] : []), ...(word(mode) && mode !== "default" ? ["--mode", mode] : [])];
+  const script = 'k="${GEMINI_API_KEY:-$(/usr/bin/security find-generic-password -s gemini-api-key -w 2>/dev/null)}"; ' +
+    'if [ -n "$k" ]; then export GEMINI_API_KEY="$k"; exec agy --settings \'{"modelProvider":"gemini"}\' "$@"; fi; exec agy "$@"';
+  return ["/bin/sh", "-c", script, "sh", ...(conversation ? ["--conversation", conversation] : []), ...extra];
+}
+
+// The conversation an agy runs: the last its log names (agy 1.5.21: "Created conversation <id>",
+// "Sending user message to conversation <id>", ...), or null.
+export function conversationInLog(text) {
+  const ids = [...String(text ?? "").matchAll(/conversation ([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\b/g)];
+  return ids.length ? ids[ids.length - 1][1] : null;
 }
 
 // The tabs being switched between chat and terminal, shared by every copy of the mod (each switch
@@ -141,28 +207,60 @@ async function sessionFor(terminal, known) {
   throw new Error("Couldn't tell which Claude Code session this tab is running");
 }
 
+// A Herdr terminal's process and those under it, breadth first (its own children before theirs:
+// an agent's helpers run under it), as { pid, command }. The terminal's own process counts: it is
+// usually a login shell, but an automation may start the agent itself (`claude …` with no shell,
+// 2026-12-02), and then the agent is the terminal's process.
+async function processesUnder(terminal) {
+  const t = await hc(["get", terminal, "--json"]);
+  if (t?.code !== 0) return [];
+  const root = JSON.parse(t.stdout).pid;
+  const ps = await exec("ps", ["-A", "-o", "pid=,ppid=,comm="]);
+  const children = new Map();
+  const command = new Map();
+  for (const line of ps.stdout.split("\n")) {
+    const m = line.trim().match(/^(\d+)\s+(\d+)\s*(.*)$/);
+    if (!m) continue;
+    const [pid, ppid] = [Number(m[1]), Number(m[2])];
+    command.set(pid, m[3]);
+    children.set(ppid, [...(children.get(ppid) ?? []), pid]);
+  }
+  const out = [];
+  for (let queue = [root]; queue.length;) {
+    const pid = queue.shift();
+    out.push({ pid, command: command.get(pid) ?? "" });
+    queue.push(...(children.get(pid) ?? []));
+  }
+  return out;
+}
+
 // Claude Code's record ({ sessionId, cwd }) for the process under a Herdr terminal's shell, or null.
 async function runningSession(terminal) {
   try {
-    const t = await hc(["get", terminal, "--json"]);
-    if (t?.code !== 0) return null;
-    const root = JSON.parse(t.stdout).pid;
-    const ps = await exec("ps", ["-A", "-o", "pid=,ppid="]);
-    const children = new Map();
-    for (const line of ps.stdout.split("\n")) {
-      const [pid, ppid] = line.trim().split(/\s+/).map(Number);
-      if (pid && ppid) children.set(ppid, [...(children.get(ppid) ?? []), pid]);
-    }
-    // Breadth first: the shell's own children before theirs (Claude Code's helpers run under it).
-    for (let queue = [...(children.get(root) ?? [])]; queue.length;) {
-      const pid = queue.shift();
+    for (const { pid } of await processesUnder(terminal)) {
       const text = await readTextFile(`${home()}/.claude/sessions/${pid}.json`);
       const rec = text ? JSON.parse(text) : null;
       if (rec?.sessionId && rec?.cwd) return { sessionId: rec.sessionId, cwd: rec.cwd };
-      queue.push(...(children.get(pid) ?? []));
     }
   } catch { /* no record: the caller decides */ }
   return null;
+}
+
+// The conversation the agy under a Herdr terminal runs, or null (none yet: agy creates one with
+// the first message). agy keeps no record per process, but each run writes a log whose first line
+// names its pid (~/.gemini/antigravity-cli/log/cli-<start>.log, 1.5.21: "Starting language server
+// process with pid <pid>"); without one, the --conversation it was started with.
+async function agyConversation(terminal) {
+  try {
+    const agy = (await processesUnder(terminal)).find((p) => /(^|\/)agy$/.test(p.command));
+    if (!agy) return null;
+    const dir = `${home()}/.gemini/antigravity-cli/log`;
+    const r = await exec("sh", ["-c", 'for f in $(ls -t "$1"/cli-*.log 2>/dev/null); do head -1 "$f" | grep -q "with pid $2$" && cat "$f" && exit 0; done; exit 1', "sh", dir, String(agy.pid)]);
+    const fromLog = r.code === 0 ? conversationInLog(r.stdout) : null;
+    if (fromLog) return fromLog;
+    const args = await exec("ps", ["-o", "args=", "-p", String(agy.pid)]);
+    return String(args.stdout).match(/--conversation[= ]([0-9a-f-]{36})/)?.[1] ?? null;
+  } catch { return null; }
 }
 
 // Claude Code's permission modes the chat offers (in Shift+Tab order, as the terminal app cycles).
@@ -176,10 +274,11 @@ const MODES = [
 ];
 const modeOf = (id) => MODES.find((m) => m.id === id) ?? MODES[0];
 // New chats start in the mode chosen last.
-// The model and effort chosen last (shared state, as the mode); none: Claude Code's own default.
-const lastModel = () => (typeof shared("herdr-chat.model") === "string" ? shared("herdr-chat.model") : null);
-const lastEffort = () => (typeof shared("herdr-chat.effort") === "string" ? shared("herdr-chat.effort") : null);
-const defaultMode = () => (MODES.some((m) => m.id === shared("herdr-chat.mode")) ? shared("herdr-chat.mode") : "default");
+// The model and effort chosen last, per agent (shared state, as the mode); none: the agent's own default.
+const lastModel = (b) => (typeof shared(settingKey("model", b)) === "string" ? shared(settingKey("model", b)) : null);
+const lastEffort = (b) => (typeof shared(settingKey("effort", b)) === "string" ? shared(settingKey("effort", b)) : null);
+// The mode is kept per agent too: Claude Code's Auto isn't Antigravity's (agy refused it, 2026-12-02).
+const defaultMode = (b) => (MODES.some((m) => m.id === shared(settingKey("mode", b))) ? shared(settingKey("mode", b)) : "default");
 
 // Tool calls in a line, as Claude's apps word them.
 // The "/" menu: the commands whose name matches what follows the "/", best first: a name that
@@ -740,6 +839,7 @@ export default class Chat extends View {
     if (!p.session) { if (!checking()) this.launch(cx); return; }
     this.session = p.session;
     this.cwd = p.cwd;
+    this.backend = backendOf(p.backend); // the agent: Claude Code, or Antigravity (a Gemini chat)
     this.dir = chatDir(p);
     this.chunks = [];        // view files read so far (the last one may still grow)
     // Each record is parsed once, as it arrives; `version` counts arrivals, so the rows are rebuilt
@@ -757,7 +857,7 @@ export default class Chat extends View {
     // (then a button jumps back). A plain ScrollHandle has no scroll_to_bottom (only virtual
     // lists do): the end is an empty marker after the conversation, revealed with scroll_to_item.
     this.stick = true;
-    this.input = TextareaState.new({ placeholder: "Reply to Claude…" });
+    this.input = TextareaState.new({ placeholder: `Reply to ${agentNames(this.backend).name}…` });
     this.input.set_auto_grow(1, 10);
     this.input.on("submit", (e, cx) => this.onSubmit(e, cx));
     // Ctrl+V with no text on the clipboard (a file copied in Files, or an image): the field finds
@@ -846,7 +946,7 @@ export default class Chat extends View {
       for (;;) {
         const command = await nextCommand();
         if (command === "mode") this.cycleMode(cx);
-        if (command === "terminal" && this.meta?.tab) openOverlay(SWITCHER(this.meta.tab));
+        if (command === "terminal" && this.meta?.tab && agentNames(this.backend).terminal) openOverlay(SWITCHER(this.meta.tab));
       }
     });
     cx.spawn(async (cx) => {
@@ -887,16 +987,17 @@ export default class Chat extends View {
       const focused = panes().find((x) => x.focused && x.cwd);
       const cwd = focused?.cwd || space.folder || home();
       const session = uuid();
+      const backend = backendOf(props()?.backend); // "antigravity": a Gemini chat (herdr-chat-gemini)
       await exec("mkdir", ["-p", `${stateDir(session)}/inbox`]);
       const before = new Set((space.tabs ?? []).map((t) => t.id));
-      run("tab.new", { name: "Chat", mod: "herdr-chat", props: { session, cwd }, focus: true });
+      run("tab.new", { name: "Chat", mod: "herdr-chat", props: { session, cwd, backend }, focus: true });
       let tab = null;
       await until(cx, () => (tab = (spaces().find((s) => s.id === space.id)?.tabs ?? []).find((t) => !before.has(t.id))?.id ?? null), 4000);
       if (!tab) throw new Error("The chat tab didn't appear");
-      const bridge = await startBridge(cx, { session, cwd, space: space.id, tab, resume: false, mode: defaultMode(), model: lastModel(), effort: lastEffort() });
-      await saveMeta({ session, cwd, space: space.id, tab, bridge, mode: "chat" });
+      const bridge = await startBridge(cx, { session, cwd, space: space.id, tab, resume: false, mode: defaultMode(backend), model: lastModel(backend), effort: lastEffort(backend), backend });
+      await saveMeta({ session, cwd, space: space.id, tab, bridge, mode: "chat", backend });
     } catch (e) {
-      notify({ title: "Couldn't start a chat", body: String(e?.message ?? e), level: "error" });
+      notify({ title: `Couldn't start a ${agentNames(props()?.backend).name} chat`, body: String(e?.message ?? e), level: "error" });
     } finally {
       if (overlay) closeOverlay(overlay);
     }
@@ -925,6 +1026,18 @@ export default class Chat extends View {
     return { tab: fresh, space: space.id, autoName: own ? null : name ?? null };
   }
 
+  // Ends a chat's bridge (its agent saves the conversation) before its tab becomes a terminal app.
+  async stopChat(cx, meta) {
+    if (!meta) throw new Error("This chat has no record");
+    if (await bridgeAlive(meta.bridge)) {
+      await hc(["kill", meta.bridge]);
+      let gone = false;
+      for (const end = Date.now() + 8000; Date.now() < end && !gone; await sleep(cx, 150)) gone = !(await bridgeAlive(meta.bridge));
+      if (!gone) throw new Error(`${agentNames(meta.backend).agent} didn't stop`);
+    }
+    await stopRecordedBridge(cx, meta); // also one the record lost track of
+  }
+
   async switchTab(tab, cx) {
     const overlay = props()?.overlay;
     if (switching().has(tab)) { if (overlay) closeOverlay(overlay); return; }
@@ -933,23 +1046,51 @@ export default class Chat extends View {
       const inTab = panes().filter((x) => x.tab === tab);
       const chatPane = inTab.find((x) => x.mod === "herdr-chat");
       const meta = (await metas()).find((m) => m.tab === tab);
-      if (chatPane) {
+      const agyPane = inTab.find(runsAgy);
+      const runs = agyPane ? "agy" : inTab.some(runsClaude) ? "claude" : null;
+      const plan = switchPlan(meta, Boolean(chatPane), runs);
+      if (plan === "to-agy") {
+        // Gemini chat → Antigravity's terminal app on the same conversation (the chat's ACP
+        // session id is agy's conversation id, saved in acp.json), in the chat's folder.
+        await this.stopChat(cx, meta);
+        let acp = {};
+        try { acp = JSON.parse(await readTextFile(`${chatDir(meta)}/acp.json`) ?? "") ?? {}; } catch { /* a fresh one */ }
+        const fresh = await this.replaceTab(cx, tab, { folder: meta.cwd, argv: agyTerminal(acp.sessionId ?? null, acp) }, null, meta.autoName);
+        await saveMeta({ ...meta, ...fresh, mode: "terminal", bridge: null });
+      } else if (plan === "agy-to-chat") {
+        // agy → a Gemini chat on the conversation it runs, its history shown (the shim imports
+        // what session/load replays). Back in the chat it came from when it was one.
+        if (agyPane.status === "working" || agyPane.status === "blocked") throw new Error("Gemini is busy: switch when it's done");
+        const conversation = await agyConversation(agyPane.terminal);
+        const from = backendOf(meta?.backend) === "antigravity" ? meta : null;
+        const session = from?.session ?? uuid();
+        const chat = from?.chat;
+        const cwd = from?.cwd || agyPane.cwd;
+        if (!cwd) throw new Error("Couldn't tell which folder this tab is in");
+        await exec("mkdir", ["-p", `${chatDir({ session, chat })}/inbox`]);
+        const backend = "antigravity";
+        const fresh = await this.replaceTab(cx, tab, { mod: "herdr-chat", props: { session, chat, cwd, backend } }, liveTitle(agyPane) ?? "Gemini", from?.autoName ?? meta?.autoName);
+        await until(cx, () => !alive(agyPane.terminal), 5000);
+        await stopRecordedBridge(cx, { session, chat });
+        const bridge = await startBridge(cx, { session, chat, cwd, ...fresh, backend, conversation, importing: Boolean(conversation), resume: Boolean(from), mode: defaultMode(backend), model: lastModel(backend), effort: lastEffort(backend) });
+        await saveMeta({ session, chat, cwd, backend, ...fresh, bridge, mode: "chat" });
+      } else if (plan === "reopen") {
+        // A Gemini chat an older version turned into a terminal tab: back into its chat, resumed.
+        const { session, chat, cwd, backend } = meta;
+        const fresh = await this.replaceTab(cx, tab, { mod: "herdr-chat", props: { session, chat, cwd, backend } }, meta.autoName ?? "Chat", meta.autoName);
+        await stopRecordedBridge(cx, meta);
+        const bridge = await startBridge(cx, { session, chat, cwd, ...fresh, resume: true, mode: defaultMode(backend), model: lastModel(backend), effort: lastEffort(backend), backend });
+        await saveMeta({ ...meta, ...fresh, bridge, mode: "chat" });
+      } else if (chatPane) {
         // Chat → terminal: end the bridge (Claude Code saves the session), then replace the chat's
         // tab by one running the terminal app on the same session, in the chat's folder.
-        if (!meta) throw new Error("This chat has no record");
-        if (await bridgeAlive(meta.bridge)) {
-          await hc(["kill", meta.bridge]);
-          let gone = false;
-          for (const end = Date.now() + 8000; Date.now() < end && !gone; await sleep(cx, 150)) gone = !(await bridgeAlive(meta.bridge));
-          if (!gone) throw new Error("Claude Code didn't stop");
-        }
-        await stopRecordedBridge(cx, meta); // also one the record lost track of
+        await this.stopChat(cx, meta);
         // No name: the terminal app's own title names the tab again (unless the person named it).
         const fresh = await this.replaceTab(cx, tab, { folder: meta.cwd, argv: ["claude", "--resume", meta.session] }, null, meta.autoName);
         await saveMeta({ ...meta, ...fresh, mode: "terminal", bridge: null });
       } else {
         // Terminal → chat: only between turns, on the session the tab runs (see sessionFor).
-        const cli = inTab.find((x) => x.terminal && (x.app === "claude-code" || x.program?.key === "claude"));
+        const cli = inTab.find(runsClaude);
         if (!cli) throw new Error("This tab isn't running Claude Code");
         if (cli.status === "working" || cli.status === "blocked") throw new Error("Claude is busy: switch when it's done");
         const found = await sessionFor(cli.terminal, meta?.session);
@@ -995,7 +1136,7 @@ export default class Chat extends View {
       if (!meta) throw new Error("This chat has no record");
       const old = from.tabs.find((t) => t.id === tab);
       const before = new Set(spaces().flatMap((sp) => sp.tabs ?? []).map((t) => t.id));
-      run("tab.new", { mod: "herdr-chat", props: { session: meta.session, chat: meta.chat, cwd: meta.cwd }, space: to, focus: true,
+      run("tab.new", { mod: "herdr-chat", props: { session: meta.session, chat: meta.chat, cwd: meta.cwd, backend: meta.backend }, space: to, focus: true,
         ...(old.named ? { name: old.name } : {}) });
       let fresh = null;
       await until(cx, () => (fresh = (spaces().find((sp) => sp.id === to)?.tabs ?? []).find((t) => !before.has(t.id))?.id ?? null), 4000);
@@ -1013,6 +1154,14 @@ export default class Chat extends View {
   // ---- following the bridge -----------------------------------------------------------------
 
   async load(cx) {
+    // A rebuilt view (an import) has a new generation: read it all again. The length check below
+    // misses one rebuilt longer than before (2026-12-02).
+    let gen = null;
+    try { gen = JSON.parse((await readTextFile(`${this.dir}/view.json`)) || "null")?.generation ?? null; } catch { /* none yet */ }
+    if (this.generation !== undefined && gen !== this.generation) {
+      this.chunks = []; this.parsed = []; this.recs = []; this.bridges = 0; this.version++;
+    }
+    this.generation = gen;
     // Finished chunks never change: read only the last one again, and any new ones.
     for (let n = Math.max(1, this.chunks.length); ; n++) {
       const text = await readTextFile(`${this.dir}/view-${String(n).padStart(4, "0")}.jsonl`);
@@ -1111,6 +1260,7 @@ export default class Chat extends View {
     this.mode = this.pendingMode ?? mode ?? "default";
     if (this.pendingMode && this.pendingMode === mode) this.pendingMode = null;
     this.initCommands = this.built.initCommands;
+    if (init?.backend) this.backend = backendOf(init.backend);
     const { modelId, effort } = this.built;
     if (this.pendingModel && this.pendingModel === modelId) this.pendingModel = null;
     if (this.pendingEffort && this.pendingEffort === effort) this.pendingEffort = null;
@@ -1472,7 +1622,7 @@ export default class Chat extends View {
   setMode(id, cx) {
     this.menuOpen = false;
     this.pendingMode = id; // shown at once; Claude Code confirms with a status event
-    setShared("herdr-chat.mode", id);
+    setShared(settingKey("mode", this.backend), id);
     this.send({ type: "control_request", request_id: `mode-${Date.now()}`, request: { subtype: "set_permission_mode", mode: id } });
     cx?.notify();
   }
@@ -1483,7 +1633,7 @@ export default class Chat extends View {
   setModel(m, cx) {
     this.modelMenuOpen = false;
     this.pendingModel = m.resolved;
-    setShared("herdr-chat.model", m.value);
+    setShared(settingKey("model", this.backend), m.value);
     this.send({ type: "control_request", request_id: `model-${Date.now()}`, request: { subtype: "set_model", model: m.value } });
     cx?.notify?.();
   }
@@ -1491,7 +1641,7 @@ export default class Chat extends View {
   setEffort(level, cx) {
     this.modelMenuOpen = false;
     this.pendingEffort = level;
-    setShared("herdr-chat.effort", level);
+    setShared(settingKey("effort", this.backend), level);
     this.send({ type: "control_request", request_id: `effort-${Date.now()}`, request: { subtype: "apply_flag_settings", settings: { effortLevel: level } } });
     cx?.notify?.();
   }
@@ -1686,7 +1836,7 @@ export default class Chat extends View {
             .child(svg(`${ICONS}/chevron-down.svg`).size(16))))))
       .when(Boolean(ended) && !running && Date.now() - (this.openedAt ?? 0) > 4000, (el) => el.child(column(h_flex().mx(24).mb(8).px(14).py(10).gap(10).items_center().rounded(10)
         .bg(t.raised).border_1().border_color(t.border)
-        .child(div().flex_1().text_color(t.muted).child("Claude Code isn't running for this chat."))
+        .child(div().flex_1().text_color(t.muted).child(`${agentNames(this.backend).agent} isn't running for this chat.`))
         .child(this.button(t, "chat-resume", "Resume", false, (_e, cx) => this.resume(cx))))))
       .when(Boolean(this.since), (el) => el.child(column(this.sinceCard(t, items))))
       .child(column(this.composer(t, working)));
@@ -1793,7 +1943,7 @@ export default class Chat extends View {
       // 2026-11-29: a drop handler on the field AND on its immediate wrapper (the wrapper's ran;
       // without the field's, drops stopped again). dropFiles ignores a repeat of the same drop.
       .when(shellMode, (el) => el.child(div().px(4).text_size(12.5).text_color(t.accent)
-        .child(`Shell command in ${(this.cwd ?? "").split("/").filter(Boolean).pop() ?? "the chat's folder"} · Claude sees it with your next message`)))
+        .child(`Shell command in ${(this.cwd ?? "").split("/").filter(Boolean).pop() ?? "the chat's folder"} · ${agentNames(this.backend).name} sees it with your next message`)))
       .child(div().id("chat-field").on_drop((e, cx) => this.dropFiles(e.paths, cx))
         // The field's width, for chips: what Herdr reports as left on a chip's line didn't keep a
         // long one inside the field (2026-11-30).
@@ -1805,12 +1955,12 @@ export default class Chat extends View {
       .child(h_flex().items_center().gap(8)
         .child(modeButton)
         .when(Boolean(this.currentModel), (el) => el.child(modelButton))
-        .child(div().id("chat-to-terminal").flex_none().h(28).px(10).gap(6).flex().items_center().rounded(8).cursor_pointer()
+        .when(agentNames(this.backend).terminal, (el) => el.child(div().id("chat-to-terminal").flex_none().h(28).px(10).gap(6).flex().items_center().rounded(8).cursor_pointer()
           .text_size(12.5).text_color(t.muted).hover((s) => s.bg(tint(t.foreground, 0.08)).text_color(t.foreground))
           .tooltip("Continue this conversation in Claude Code's terminal app")
           .when(!working && Boolean(this.meta?.tab), (el) => el.on_click(() => openOverlay(SWITCHER(this.meta.tab))))
           .when(working, (el) => el.opacity(0.4))
-          .child(svg(`${ICONS}/terminal.svg`).size(14)).child("Terminal"))
+          .child(svg(`${ICONS}/terminal.svg`).size(14)).child("Terminal")))
         .when(Boolean(usage), (el) => el.child(div().id("chat-usage").flex_none().px(6).text_size(12.5)
           .text_color(usage.warn ? t.blocked : t.dim).tooltip(usage.tip).child(usage.text)))
         .child(div().flex_1()) // keeps Send / Stop at the right (the keys are in the README)
@@ -1863,7 +2013,7 @@ export default class Chat extends View {
   sinceCard(t, items) {
     const f = sinceFacts(items, this.since.from);
     const facts = [
-      f.messages ? `${f.messages} message${f.messages === 1 ? "" : "s"} from Claude` : null,
+      f.messages ? `${f.messages} message${f.messages === 1 ? "" : "s"} from ${agentNames(this.backend).name}` : null,
       f.files.length ? `edited ${f.files.length > 3 ? `${f.files.length} files` : f.files.join(", ")}` : null,
       f.commands ? `ran ${f.commands} command${f.commands === 1 ? "" : "s"}` : null,
     ].filter(Boolean);

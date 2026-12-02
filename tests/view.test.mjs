@@ -37,7 +37,7 @@ const extra = missing.map((name) => `const ${name} = () => {};`).join("\n");
 const dir = mkdtempSync(join(tmpdir(), "herdr-chat-view-"));
 const modPath = join(dir, "main.mjs");
 writeFileSync(modPath, `${stubs}\n${extra}\n${body}`);
-const { default: Chat, mcpLabel, inputDiffs, foldRows, runSummary, groupLine, liveTitle, namedByPerson, firstTitle, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine, sessionFor, chatRules, ruleText, editLines, mentionAt, fileMatches, blockOutline, plainText, chipMarkdown, fitLabel, fitColumns, keyBindings, tableCell, codeFence, bridgeToStop, panelDrop } = await import(modPath);
+const { default: Chat, mcpLabel, inputDiffs, foldRows, runSummary, groupLine, liveTitle, namedByPerson, firstTitle, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine, sessionFor, chatRules, ruleText, editLines, mentionAt, fileMatches, blockOutline, plainText, chipMarkdown, fitLabel, fitColumns, keyBindings, tableCell, codeFence, bridgeToStop, panelDrop, bridgeArgs, agentNames, settingKey, switchPlan, agyTerminal, conversationInLog, runsAgy } = await import(modPath);
 rmSync(dir, { recursive: true });
 
 const DIR = "/state/s1";
@@ -89,6 +89,22 @@ test("a rewritten view (shorter than before) is read again from the start", asyn
   files.set(view(1), line({ k: "user", text: "new" }));
   await c.load(cx);
   assert.deepEqual(c.recs.map((r) => r.text), ["new"]);
+});
+
+test("a view rebuilt longer than before is read again too: its generation changed", async () => {
+  // A Gemini chat switched back from agy rebuilds its view from the conversation (2026-12-02):
+  // the new file can be longer than the old one, so length alone missed it and showed it twice.
+  reset();
+  const c = chat();
+  files.set(`${DIR}/view.json`, JSON.stringify({ generation: 1 }));
+  files.set(view(1), line({ k: "bridge", event: "start" }) + line({ k: "user", text: "one" }));
+  await c.load(cx);
+  files.set(`${DIR}/view.json`, JSON.stringify({ generation: 2 }));
+  files.set(view(1), line({ k: "user", text: "one" }) + line({ k: "user", text: "two, typed in agy" }));
+  await c.load(cx);
+  assert.deepEqual(c.recs.map((r) => r.text), ["one", "two, typed in agy"]);
+  await c.load(cx);
+  assert.equal(c.recs.length, 2);
 });
 
 test("the rows are rebuilt only when new records arrived", async () => {
@@ -689,6 +705,25 @@ test("the chat continues the session the tab's Claude Code runs, in its folder",
   try {
     assert.deepEqual(await sessionFor("t13", "an-older-chat"), { session: "b04a-session", cwd: "/Users/n/Claude", resume: true });
   } finally { leaveWorld(); }
+});
+
+test("a tab whose terminal runs Claude Code itself (no shell) continues its session", async () => {
+  // An automation started `claude …` as the terminal's own process (Herdr's "Email Triage",
+  // 2026-12-02): the record is the terminal's pid, not a child's. The switch refused the tab.
+  files.set("/home/test/.claude/sessions/1687.json", JSON.stringify({ pid: 1687, sessionId: "auto-1", cwd: "/a/b", kind: "interactive" }));
+  globalThis.__hc = async (args) => (args[0] === "get" && args[1] === "t13"
+    ? { code: 0, stdout: JSON.stringify({ address: "t13", pid: 1687, argv: ["claude", "--model", "sonnet"] }) } : { code: 1, stdout: "" });
+  globalThis.__exec = async (cmd) => {
+    if (cmd === "ps") return { code: 0, stdout: "  1687 75019 claude\n  1700  1687 Python\n" };
+    if (cmd === "test") return { code: 0, stdout: "" };
+    throw new Error(`unexpected ${cmd}`);
+  };
+  try {
+    assert.deepEqual(await sessionFor("t13", null), { session: "auto-1", cwd: "/a/b", resume: true });
+  } finally {
+    files.delete("/home/test/.claude/sessions/1687.json");
+    globalThis.__hc = undefined; globalThis.__exec = undefined;
+  }
 });
 
 test("a session with nothing saved yet keeps its id and starts empty", async () => {
@@ -1398,4 +1433,105 @@ test("a chat's name is its first message's first line, not a command", () => {
   assert.equal(firstTitle([{ kind: "user", text: "/clear" }, { kind: "user", text: "\n  Plan the   launch\nmore" }]), "Plan the launch");
   assert.equal(firstTitle([{ kind: "user", text: "x".repeat(80) }]).length, 60);
   assert.equal(firstTitle([{ kind: "text", text: "hi" }]), null);
+});
+
+// ---- Gemini chats (Antigravity as the agent) ---------------------------------------------------
+
+test("a Gemini chat's bridge runs Antigravity; a plain one stays Claude Code", () => {
+  const base = { session: "s1", cwd: "/w", resume: false, mode: "plan", model: "gemini-4-neon", effort: "high" };
+  const g = bridgeArgs("/app/bridge.py", { ...base, backend: "antigravity" }, "/st/s1");
+  assert.deepEqual(g.slice(g.indexOf("--backend"), g.indexOf("--backend") + 2), ["--backend", "antigravity"]);
+  assert.deepEqual(g.slice(0, 3), ["python3", "/app/bridge.py", "--state"]);
+  for (const [flag, value] of [["--mode", "plan"], ["--model", "gemini-4-neon"], ["--effort", "high"], ["--session", "s1"]]) {
+    assert.equal(g[g.indexOf(flag) + 1], value);
+  }
+  assert.ok(!bridgeArgs("/app/bridge.py", base, "/st/s1").includes("--backend"));
+  assert.ok(!bridgeArgs("/app/bridge.py", { ...base, backend: "claude" }, "/st/s1").includes("--backend"));
+});
+
+test("a Gemini chat taking over agy's conversation shows its history", () => {
+  const g = bridgeArgs("/b.py", { session: "s1", cwd: "/w", importing: true, conversation: "21df59a7", backend: "antigravity" }, "/st");
+  assert.equal(g[g.indexOf("--conversation") + 1], "21df59a7");
+  assert.ok(g.includes("--import"));
+  // Only a Gemini chat takes a conversation of agy's.
+  assert.ok(!bridgeArgs("/b.py", { session: "s1", cwd: "/w", conversation: "21df59a7" }, "/st").includes("--conversation"));
+});
+
+test("names and the terminal app follow the chat's agent", () => {
+  assert.deepEqual(agentNames("antigravity"), { name: "Gemini", agent: "Antigravity", terminal: true });
+  assert.deepEqual(agentNames(undefined), { name: "Claude", agent: "Claude Code", terminal: true });
+  assert.deepEqual(agentNames("something-else"), agentNames("claude"));
+});
+
+test("a Gemini chat remembers its own last model, apart from Claude's", () => {
+  assert.equal(settingKey("model", "claude"), "herdr-chat.model");
+  assert.equal(settingKey("model"), "herdr-chat.model");
+  assert.equal(settingKey("effort", "antigravity"), "herdr-chat.antigravity.effort");
+  // The mode too: Claude's Auto isn't Antigravity's (agy refused it, 2026-12-02).
+  assert.equal(settingKey("mode", "antigravity"), "herdr-chat.antigravity.mode");
+  assert.equal(settingKey("mode", "claude"), "herdr-chat.mode");
+});
+
+test("a Gemini chat's init record says Antigravity runs it", async () => {
+  reset();
+  const c = chat();
+  files.set(view(1), line({ k: "bridge", event: "start", backend: "antigravity" }) + line({ k: "init", session: "s1", model: "gemini-3.1-pro", backend: "antigravity" }));
+  await c.load(cx);
+  assert.equal(c.model().init.backend, "antigravity");
+});
+
+test("a Gemini chat switches to Antigravity's terminal app, a Claude chat to Claude Code's", () => {
+  // 2026-12-02: it used to run `claude --resume <gemini chat id>`: "No conversation found".
+  assert.equal(switchPlan({ backend: "antigravity", mode: "chat" }, true, null), "to-agy");
+  assert.equal(switchPlan({ mode: "chat" }, true, null), "to-terminal");
+  assert.equal(switchPlan({ backend: "claude", mode: "chat" }, true, null), "to-terminal");
+});
+
+test("a terminal tab becomes a chat of the agent it runs", () => {
+  assert.equal(switchPlan(undefined, false, "agy"), "agy-to-chat");
+  assert.equal(switchPlan({ backend: "antigravity", mode: "terminal" }, false, "agy"), "agy-to-chat");
+  assert.equal(switchPlan(undefined, false, "claude"), "to-chat");
+  // A Gemini chat an older version left as a terminal (Claude Code found nothing, the shell remains).
+  assert.equal(switchPlan({ backend: "antigravity", mode: "terminal" }, false, null), "reopen");
+  assert.equal(switchPlan(undefined, false, null), "to-chat"); // says "isn't running Claude Code"
+});
+
+test("agy tabs are told apart from Claude Code's and plain shells", () => {
+  assert.equal(runsAgy({ terminal: "t1", app: "antigravity", program: { key: "shell" } }), true);
+  assert.equal(runsAgy({ terminal: "t1", app: null, program: { key: "antigravity" } }), true);
+  assert.equal(runsAgy({ terminal: "t1", app: null, program: { key: "program", name: "agy" } }), true);
+  assert.equal(runsAgy({ terminal: "t1", app: "claude-code", program: { key: "claude" } }), false);
+  assert.equal(runsAgy({ terminal: null, mod: "herdr-chat", program: {} }), false);
+});
+
+test("Antigravity's terminal app opens the chat's conversation with the org key, which stays out of argv", () => {
+  const argv = agyTerminal("21df59a7-c801-46ad-9ec2-004a40acc6a0");
+  assert.equal(argv[0], "/bin/sh");
+  assert.equal(argv[1], "-c");
+  assert.match(argv[2], /gemini-api-key/);
+  assert.match(argv[2], /"modelProvider":"gemini"/);
+  assert.match(argv[2], /exec agy/);
+  assert.deepEqual(argv.slice(3), ["sh", "--conversation", "21df59a7-c801-46ad-9ec2-004a40acc6a0"]);
+  assert.deepEqual(agyTerminal(null).slice(3), ["sh"]); // no conversation yet: a fresh one
+});
+
+test("Antigravity's terminal app keeps the chat's model and mode", () => {
+  // Without --model agy's terminal app took its own (Gemini 4 Neon), which the key is refused (2026-12-02).
+  const argv = agyTerminal("c1", { model: "gemini-3.1-pro", mode: "accept-edits" });
+  assert.deepEqual(argv.slice(3), ["sh", "--conversation", "c1", "--model", "gemini-3.1-pro", "--mode", "accept-edits"]);
+  assert.deepEqual(agyTerminal("c1", { model: "gemini-3.1-pro", mode: "default" }).slice(3), ["sh", "--conversation", "c1", "--model", "gemini-3.1-pro"]);
+  assert.deepEqual(agyTerminal("c1", { model: "--evil" }).slice(3), ["sh", "--conversation", "c1"]); // never a flag
+});
+
+test("the conversation an agy runs is the last its log names", () => {
+  // Lines as agy 1.5.21 writes them (2026-12-02).
+  const log = [
+    "I1202 14:06:58.578117       1 server.go:1255] Created conversation a1a5f3da-ff42-4a10-bf50-c402c979605f (backend=BACKEND_TYPE_UNSPECIFIED)",
+    "I1202 14:06:58.578654       1 server.go:3630] GetConversationDetail: found conversation a1a5f3da-ff42-4a10-bf50-c402c979605f (active=true)",
+    "I1202 14:28:54.546212       1 server.go:1887] Sending user message to conversation 21df59a7-c801-46ad-9ec2-004a40acc6a0 ",
+    "I1202 14:28:58.902410     140 server.go:1337] Stream goroutine exited for 21df59a7-c801-46ad-9ec2-004a40acc6a0, sending",
+  ].join("\n");
+  assert.equal(conversationInLog(log), "21df59a7-c801-46ad-9ec2-004a40acc6a0");
+  assert.equal(conversationInLog("I1202 nothing here"), null);
+  assert.equal(conversationInLog(null), null);
 });
