@@ -92,6 +92,18 @@ class SaveCommands(unittest.TestCase):
                 {"name": "hello-marker", "description": "Test skill. (project)", "hint": ""},
                 {"name": "compact", "description": "Free up context", "hint": "<instructions>"}])
 
+    def test_keeps_a_commands_aliases(self):
+        # /cost and /stats are /usage (Claude Code 2.1.334): the "/" menu finds it by them too.
+        with tempfile.TemporaryDirectory() as d:
+            ev = {"type": "control_response", "response": {"subtype": "success", "request_id": bridge.COMMANDS_REQUEST,
+                  "response": {"commands": [{"name": "usage", "description": "Usage", "aliases": ["cost", "stats"]},
+                                            {"name": "x", "aliases": "not a list"}]}}}
+            bridge.save_commands(ev, d)
+            with open(os.path.join(d, "commands.json"), encoding="utf-8") as f:
+                saved = json.load(f)
+            self.assertEqual(saved[0]["aliases"], ["cost", "stats"])
+            self.assertNotIn("aliases", saved[1])
+
     def test_ignores_other_answers(self):
         with tempfile.TemporaryDirectory() as d:
             ev = {"type": "control_response", "response": {"subtype": "success", "request_id": "mode-1", "response": {}}}
@@ -990,6 +1002,70 @@ class TaskNotices(unittest.TestCase):
             bridge.compact({"type": "user", "message": {"role": "user", "content": NOTICE}}, bridge.View(st))
             bridge.compact({"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": NOTICE}]}}, bridge.View(st))
             self.assertEqual(records(st), [])
+
+
+# Remote Control, as recorded 2026-12-02 (Claude Code 2.1.334, tests/fixtures/remote-control.jsonl):
+# control_request remote_control {enabled, name?} answers {session_url, ...}; system/bridge_state
+# reports ready, then connected; turning it off answers a plain success.
+FIXTURE = os.path.join(HERE, "fixtures", "remote-control.jsonl")
+
+
+class RemoteControl(unittest.TestCase):
+    def on(self, rid="herdr-chat-remote-1", enabled=True):
+        return {"type": "control_request", "request_id": rid, "request": {"subtype": "remote_control", "enabled": enabled}}
+
+    def answer(self, rid, response=None, error=None):
+        r = {"subtype": "error", "request_id": rid, "error": error} if error else {"subtype": "success", "request_id": rid, "response": response}
+        return {"type": "control_response", "response": r}
+
+    def test_only_its_own_request_is_noted(self):
+        self.assertEqual(bridge.remote_change(self.on()), ("herdr-chat-remote-1", True))
+        self.assertEqual(bridge.remote_change(self.on(enabled=False)), ("herdr-chat-remote-1", False))
+        self.assertIsNone(bridge.remote_change({"type": "control_request", "request_id": "m", "request": {"subtype": "set_model", "model": "x"}}))
+        self.assertIsNone(bridge.remote_change({"type": "user", "message": {}}))
+
+    def test_on_gives_the_link_off_says_off_a_refusal_says_why(self):
+        pending = {"a": True, "b": False, "c": True}
+        self.assertEqual(bridge.remote_record(pending, self.answer("a", {"session_url": "https://claude.ai/code/session_01X"})),
+                         {"k": "remote", "on": True, "url": "https://claude.ai/code/session_01X"})
+        self.assertEqual(bridge.remote_record(pending, self.answer("b", None)), {"k": "remote", "on": False})
+        self.assertEqual(bridge.remote_record(pending, self.answer("c", error="Remote Control cannot be enabled from inside a remote session")),
+                         {"k": "remote", "on": False, "error": "Remote Control cannot be enabled from inside a remote session"})
+        self.assertIsNone(bridge.remote_record(pending, self.answer("other", {})))
+
+    def test_a_refusal_is_no_generic_error_card(self):
+        with tempfile.TemporaryDirectory() as st:
+            bridge.compact(self.answer(bridge.REMOTE_REQUEST + "1", error="nope"), bridge.View(st))
+            self.assertEqual(records(st), [])
+
+    def test_its_state_is_recorded(self):
+        with tempfile.TemporaryDirectory() as st:
+            bridge.compact({"type": "system", "subtype": "bridge_state", "state": "failed", "detail": "policy"}, bridge.View(st))
+            self.assertEqual(records(st), [{"k": "remote_state", "state": "failed", "detail": "policy"}])
+
+    def test_the_recorded_session_replays(self):
+        pending, got = {}, []
+        with tempfile.TemporaryDirectory() as st:
+            view = bridge.View(st)
+            for line in open(FIXTURE):
+                ev = json.loads(line)
+                if "_sent" in ev:
+                    change = bridge.remote_change(ev["_sent"])
+                    if change:
+                        pending[change[0]] = change[1]
+                    continue
+                bridge.compact(ev, view)
+                rec = bridge.remote_record(pending, ev)
+                if rec:
+                    view.add(rec)
+            got = [(r["k"], r.get("on", r.get("state")), r.get("url")) for r in records(st) if r["k"].startswith("remote")]
+        self.assertEqual(got, [
+            ("remote_state", "ready", None), ("remote", True, "https://claude.ai/code/session_01TEST"),
+            ("remote_state", "connected", None),
+            ("remote", False, None),
+            ("remote_state", "ready", None), ("remote", True, "https://claude.ai/code/session_01TEST"),
+            ("remote_state", "connected", None),
+            ("remote", True, "https://claude.ai/code/session_01TEST")])
 
 
 if __name__ == "__main__":
