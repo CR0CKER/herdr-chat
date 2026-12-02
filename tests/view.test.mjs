@@ -707,6 +707,25 @@ test("the chat continues the session the tab's Claude Code runs, in its folder",
   } finally { leaveWorld(); }
 });
 
+test("a tab whose terminal runs Claude Code itself (no shell) continues its session", async () => {
+  // An automation started `claude …` as the terminal's own process (Herdr's "Email Triage",
+  // 2026-12-02): the record is the terminal's pid, not a child's. The switch refused the tab.
+  files.set("/home/test/.claude/sessions/1687.json", JSON.stringify({ pid: 1687, sessionId: "auto-1", cwd: "/a/b", kind: "interactive" }));
+  globalThis.__hc = async (args) => (args[0] === "get" && args[1] === "t13"
+    ? { code: 0, stdout: JSON.stringify({ address: "t13", pid: 1687, argv: ["claude", "--model", "sonnet"] }) } : { code: 1, stdout: "" });
+  globalThis.__exec = async (cmd) => {
+    if (cmd === "ps") return { code: 0, stdout: "  1687 75019 claude\n  1700  1687 Python\n" };
+    if (cmd === "test") return { code: 0, stdout: "" };
+    throw new Error(`unexpected ${cmd}`);
+  };
+  try {
+    assert.deepEqual(await sessionFor("t13", null), { session: "auto-1", cwd: "/a/b", resume: true });
+  } finally {
+    files.delete("/home/test/.claude/sessions/1687.json");
+    globalThis.__hc = undefined; globalThis.__exec = undefined;
+  }
+});
+
 test("a session with nothing saved yet keeps its id and starts empty", async () => {
   tabWorld({ sessionId: "fresh-1", cwd: "/Users/n/Claude/Repos", saved: false });
   try {

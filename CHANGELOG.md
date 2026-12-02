@@ -22,6 +22,9 @@ Items carry the finding ID of the 2026-12-01 audit where they fix one.
   (`antigravity-refused.json`), so later chats don't start on that model.
 
 ### Fixed
+- Switching a Claude Code tab to a chat failed with "Couldn't tell which Claude Code session this
+  tab is running" when the terminal ran Claude Code itself, with no shell (a tab an automation
+  started, such as Email Triage's): the session was looked for only in the shell's children.
 - A new Gemini chat no longer shows "Auto mode is not available" when the last Claude chat was in
   Auto: Gemini chats keep their own last mode, and a start setting Antigravity refuses is skipped
   quietly (in the raw log only). The chat hears of the session once its start settings are in, so

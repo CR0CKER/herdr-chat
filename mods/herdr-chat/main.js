@@ -207,8 +207,10 @@ async function sessionFor(terminal, known) {
   throw new Error("Couldn't tell which Claude Code session this tab is running");
 }
 
-// The processes under a Herdr terminal's shell, breadth first (the shell's own children before
-// theirs: an agent's helpers run under it), as { pid, command }.
+// A Herdr terminal's process and those under it, breadth first (its own children before theirs:
+// an agent's helpers run under it), as { pid, command }. The terminal's own process counts: it is
+// usually a login shell, but an automation may start the agent itself (`claude …` with no shell,
+// 2026-12-02), and then the agent is the terminal's process.
 async function processesUnder(terminal) {
   const t = await hc(["get", terminal, "--json"]);
   if (t?.code !== 0) return [];
@@ -224,7 +226,7 @@ async function processesUnder(terminal) {
     children.set(ppid, [...(children.get(ppid) ?? []), pid]);
   }
   const out = [];
-  for (let queue = [...(children.get(root) ?? [])]; queue.length;) {
+  for (let queue = [root]; queue.length;) {
     const pid = queue.shift();
     out.push({ pid, command: command.get(pid) ?? "" });
     queue.push(...(children.get(pid) ?? []));
