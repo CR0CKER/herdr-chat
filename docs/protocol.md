@@ -201,6 +201,10 @@ herdr-core notes a blocked terminal to the terminal that started it (`<hc>t1g is
   on every change (state `ended` when it exits). Herdr's lists never see a pane-less terminal, so
   layouts that want chats in their agent lists read these files (Adwaita for Herdr's tab bar polls
   them once a second, checks the pid, and shares the result as shared `herdr-chat.chats`).
+- **Another mod → the composer**: shared state `herdr-chat.insert` = `{text, tab, at}` (herdr-inbox's
+  link icon on a TODO). `setShared` re-renders every mod; the chat whose `meta.tab` is `tab` takes
+  it once (`at` newer than the last taken, at most 15 s old), clears it, and inserts it at the
+  cursor, where it becomes a chip. Only a single `((uuid))` is taken: any mod can set shared state.
 - **Mod → bridge**: one JSON line per file in `<state>/inbox/`, written with `writeTextFile` (it
   replaces an existing file only given its current text). Typing into a terminal (`hc send`)
   would hit the terminal's ~4 KB line limit. Each file ends in a newline: the bridge leaves a file

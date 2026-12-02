@@ -6,6 +6,10 @@ Items carry the finding ID of the 2026-12-01 audit where they fix one.
 ## 2026-12-02
 
 ### Added
+- A Logseq block reference another panel sends (herdr-inbox's link icon on a TODO) lands in the
+  composer of the chat shown beside it, as a chip: shared state `herdr-chat.insert`
+  (`{text, tab, at}`), taken once by the chat whose tab it names, within 15 s, and only a single
+  `((uuid))`.
 - Gemini chats: the same chat with Google's Antigravity CLI (`agy acp`) as its agent, opened with
   Shift+Cmd+G (the new `herdr-chat-gemini` launcher mod). `acp_shim.py` translates between the
   bridge's stream-json and the Agent Client Protocol: streamed replies and thinking, tool rows,
