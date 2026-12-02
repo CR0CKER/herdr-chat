@@ -303,18 +303,56 @@ function slashMatches(commands, query) {
 const OWN_COMMANDS = [
   { name: "fork", description: "Continue a copy of this conversation in a new tab" },
   { name: "resume", description: "Open an earlier conversation from this folder in a new tab" },
+  { name: "remote-control", description: "Continue this chat on your phone or in a browser (also /rc)" },
 ];
+const OWN_NAMES = { fork: "fork", resume: "resume", "remote-control": "remote", rc: "remote" };
 function chatCommand(text, backend) {
   if (backendOf(backend) !== "claude") return null;
-  const m = /^\/(fork|resume)$/.exec(String(text ?? "").trim());
-  return m ? m[1] : null;
+  const m = /^\/(fork|resume|remote-control|rc)$/.exec(String(text ?? "").trim());
+  return m ? OWN_NAMES[m[1]] : null;
 }
 function withOwnCommands(commands, backend) {
   const list = commands ?? [];
   if (backendOf(backend) !== "claude") return list;
-  const own = new Set(OWN_COMMANDS.map((c) => c.name));
+  const own = new Set(Object.keys(OWN_NAMES));
   return [...OWN_COMMANDS, ...list.filter((c) => !own.has(c.name))];
 }
+// Remote Control's cards: {record index: card}, a card where it was turned on (or refused). Later
+// records change the card: off ("off"), a failure ("failed", with Claude Code's detail), a restart
+// of Claude Code, which ends it ("restart"). On again with the same link (asked twice) is the same
+// card; a new link is a new one. (Recorded 2026-12-02, Claude Code 2.1.334.)
+function remoteCards(recs) {
+  const cards = new Map();
+  let card = null;
+  const end = (why, error) => { if (card?.on) Object.assign(card, { on: false, connected: false, ended: why, ...(error ? { error } : {}) }); };
+  for (const [i, r] of (recs ?? []).entries()) {
+    if (r.k === "bridge" && r.event === "start") end("restart");
+    else if (r.k === "remote" && r.error) { card = { on: false, error: r.error, ended: "refused" }; cards.set(i, card); }
+    else if (r.k === "remote" && r.on) {
+      if (!(card?.on && card.url === r.url)) { card = { on: true, url: r.url }; cards.set(i, card); }
+    } else if (r.k === "remote") end("off");
+    else if (r.k === "remote_state" && card?.on) {
+      if (r.state === "connected") card.connected = true;
+      if (r.state === "failed" || r.state === "policy_disabled") end("failed", r.detail || r.state);
+    }
+  }
+  return cards;
+}
+
+// Permission requests Claude Code closed while Remote Control was on: answered on another device
+// (an answer there reaches the chat as control_cancel_request, seen 2026-12-02), not withdrawn.
+function elsewhere(recs) {
+  const out = new Set();
+  let on = false;
+  for (const r of recs ?? []) {
+    if (r.k === "bridge" && r.event === "start") on = false;
+    if (r.k === "remote") on = Boolean(r.on);
+    if (r.k === "remote_state" && (r.state === "failed" || r.state === "policy_disabled")) on = false;
+    if (r.k === "answer" && r.behavior === "cancelled" && on) out.add(r.request);
+  }
+  return out;
+}
+
 // "5m ago", "3h ago", "2d ago".
 function ago(at, now = Date.now()) {
   const m = Math.max(0, Math.floor((now - at) / 60000));
@@ -898,7 +936,7 @@ function runSummary(run) {
     run.failed ? `${run.failed} failed` : null].filter(Boolean).join(" · ");
 }
 
-export { chatCommand, withOwnCommands, resumeItems, terminalArgv, toolLine, liveOutput, mcpLabel, inputDiffs, foldRows, runSummary, groupLine, liveTitle, namedByPerson, firstTitle, panelDrop, mentionAt, fileMatches, editLines, chatRules, ruleText, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine, sessionFor, blockOutline, plainText, chipMarkdown, fitLabel, fitColumns, keyBindings, tableCell };
+export { remoteCards, elsewhere, chatCommand, withOwnCommands, resumeItems, terminalArgv, toolLine, liveOutput, mcpLabel, inputDiffs, foldRows, runSummary, groupLine, liveTitle, namedByPerson, firstTitle, panelDrop, mentionAt, fileMatches, editLines, chatRules, ruleText, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine, sessionFor, blockOutline, plainText, chipMarkdown, fitLabel, fitColumns, keyBindings, tableCell };
 export default class Chat extends View {
   init(_props, cx) {
     const p = props() ?? {};
@@ -1350,7 +1388,7 @@ export default class Chat extends View {
     if (this.pendingEffort && this.pendingEffort === effort) this.pendingEffort = null;
     this.currentModel = this.pendingModel ?? modelId;
     this.currentEffort = this.pendingEffort ?? effort;
-    return { items, working, running, init, ended };
+    return { items, working, running, init, ended, remote: this.built.remote };
   }
 
   // Turns the records into rows, in order.
@@ -1364,7 +1402,10 @@ export default class Chat extends View {
       if (r.k === "tool_result") results.set(r.id, r);
       if (r.k === "answer") answers.set(r.request, r);
     }
-    for (const r of recs) {
+    // Remote Control: its cards (where it was turned on) and requests answered on another device.
+    const cards = remoteCards(recs), away = elsewhere(recs);
+    for (const [i, r] of recs.entries()) {
+      if (cards.has(i)) items.push({ kind: "remote", id: `remote-${i}`, card: cards.get(i) });
       if (r.parent) continue; // a sub-agent's own steps: its Agent row stands for them
       // Everything before a start is finished history (imported transcripts have no turn results).
       if (r.k === "bridge" && r.event === "start") { running = true; ended = null; working = false; shellOk = Boolean(r.shell); }
@@ -1387,7 +1428,7 @@ export default class Chat extends View {
         if (b.type === "thinking" && b.text.trim()) items.push({ kind: "thinking", text: b.text, id: `${r.id}-${items.length}` });
         if (b.type === "tool_use") items.push({ kind: "tool", id: b.id, name: b.name, input: b.input, result: results.get(b.id) });
       }
-      if (r.k === "permission") items.push({ kind: "permission", ...r, answer: answers.get(r.request)?.behavior, answers: answers.get(r.request)?.answers });
+      if (r.k === "permission") items.push({ kind: "permission", ...r, answer: away.has(r.request) ? "elsewhere" : answers.get(r.request)?.behavior, answers: answers.get(r.request)?.answers });
       if (r.k === "state") { states = true; if (r.state === "running") working = true; if (r.state === "idle") working = false; }
       if (r.k === "result") {
         if (!states) working = false;
@@ -1396,7 +1437,8 @@ export default class Chat extends View {
       }
     }
     const initCommands = (init?.commands ?? []).filter((n) => typeof n === "string").map((name) => ({ name, description: "", hint: "" }));
-    return { rows: items, working, running, init, ended, mode, userCount, initCommands, modelId, effort, shellOk };
+    const remote = [...cards.values()].at(-1) ?? null; // the latest card: Remote Control as it is now
+    return { rows: items, working, running, init, ended, mode, userCount, initCommands, modelId, effort, shellOk, remote };
   }
 
   // ---- sending ------------------------------------------------------------------------------
@@ -1679,7 +1721,8 @@ export default class Chat extends View {
     if (own) {
       this.input.set_value("");
       this.slashText = "";
-      cx.spawn(async (cx) => (own === "fork" ? this.forkChat(cx) : this.openResume(cx)));
+      if (own === "remote") this.setRemote(true, cx);
+      else cx.spawn(async (cx) => (own === "fork" ? this.forkChat(cx) : this.openResume(cx)));
       cx.notify();
       return;
     }
@@ -1877,6 +1920,62 @@ export default class Chat extends View {
     else if (n === (always ? 3 : 2)) this.decline(it);
   }
 
+  // ---- Remote Control (/remote-control, /rc) ------------------------------------------------
+
+  // Turns Remote Control on or off: Claude Code's remote_control request (the bridge records the
+  // answer). Named after the chat's tab, as Claude's apps list it.
+  setRemote(on, cx) {
+    if (!this.model().running) {
+      notify({ title: "The chat isn't running", body: "Resume it first, then turn Remote Control on.", level: "info" });
+      return;
+    }
+    const tab = spaces().flatMap((sp) => sp.tabs ?? []).find((tb) => tb.id === this.meta?.tab);
+    const name = String(tab?.name || this.meta?.autoName || "Chat").slice(0, 60);
+    this.remotePending = { on, from: this.recs.length, at: Date.now() };
+    this.stick = this.follow = true;
+    Promise.resolve(this.send({ type: "control_request", request_id: `herdr-chat-remote-${Date.now()}`,
+      request: { subtype: "remote_control", enabled: on, ...(on ? { name } : {}) } })).catch((e) => {
+      this.remotePending = null;
+      notify({ title: "Couldn't reach Claude Code", body: String(e?.message ?? e), level: "error" });
+    });
+    cx.notify();
+  }
+
+  // Whether a request is out without Claude Code's answer yet (given up on after 30 s).
+  remoteWaiting() {
+    const p = this.remotePending;
+    if (!p) return false;
+    if (Date.now() - p.at > 30000 || this.recs.slice(p.from).some((r) => r.k === "remote")) { this.remotePending = null; return false; }
+    return true;
+  }
+
+  // A link Claude Code gave for Remote Control: opened only when it is claude.ai's.
+  openRemote(url) {
+    if (!/^https:\/\/claude\.ai\//.test(String(url ?? ""))) return;
+    exec(window()?.platform === "macos" ? "open" : "xdg-open", [url]).catch(() => {});
+  }
+
+  remoteCard(it, id, t) {
+    const c = it.card;
+    const latest = this.model().remote === c; // only the latest card has buttons
+    const why = { off: "turned off", restart: "ended when Claude Code restarted", failed: "lost its connection", refused: "Claude Code refused it" }[c.ended];
+    return v_flex().id(id).p(14).gap(10).rounded(12).bg(t.raised).border_1().border_color(c.on ? tint(t.accent, 0.5) : t.border)
+      .child(h_flex().gap(8).items_center()
+        .child(svg(`${OWN_ICONS}/smartphone.svg`).size(16).text_color(c.on ? t.accent : t.dim))
+        .child(div().font_bold().child(c.on ? "Remote Control is on" : `Remote Control is off${why ? `: ${why}` : ""}`)))
+      .when(c.on, (el) => el.child(div().text_size(13.5).text_color(t.muted)
+        .child(c.connected ? "Continue this chat on your phone (Claude app, Code) or in a browser:" : "Connecting…")))
+      .when(Boolean(c.error), (el) => el.child(div().text_size(13.5).text_color(t.muted).child(c.error)))
+      .when(c.on && Boolean(c.url), (el) => el.child(h_flex().gap(6).items_center()
+        .child(div().flex_1().min_w(0).child(TextView.markdown(`${id}-url`, `[${c.url}](${c.url})`).selectable(true)))
+        .child(this.copyButton(t, `${id}-copy`, "Copy the link", c.url))))
+      .when(latest, (el) => el.child(h_flex().gap(8)
+        .when(c.on && Boolean(c.url), (e) => e.child(this.button(t, `${id}-open`, "Open", false, () => this.openRemote(c.url))))
+        .child(c.on
+          ? this.button(t, `${id}-off`, "Turn off", false, (_e, cx) => this.setRemote(false, cx))
+          : this.button(t, `${id}-on`, "Turn on again", true, (_e, cx) => this.setRemote(true, cx)))));
+  }
+
   // ---- /fork and /resume ---------------------------------------------------------------------
 
   // /resume: this folder's earlier conversations (the bridge lists them) in the "/" menu's place.
@@ -1974,6 +2073,9 @@ export default class Chat extends View {
     for (const [i, b] of live.entries()) rows.push(this.item(
       b.type === "tool_use" ? { kind: "tool", id: b.id ?? `live-${i}`, name: b.name, input: {}, live: true }
         : { kind: b.type === "thinking" ? "thinking" : "text", text: b.text, id: `live-${i}`, live: true }, items.length + i, t));
+    if (this.remoteWaiting()) rows.push(div().id("chat-remote-wait").py(6).text_color(t.dim).child(
+      h_flex().gap(8).items_center().child(svg(`${ICONS}/spinner.svg`).size(14).text_color(t.working).spin(900))
+        .child(this.remotePending.on ? "Starting Remote Control…" : "Turning Remote Control off…")));
     if (working && !live.length) rows.push(div().id("chat-wait").py(6).text_color(t.dim).child(
       h_flex().gap(8).items_center().child(svg(`${ICONS}/spinner.svg`).size(14).text_color(t.working).spin(900)).child("Thinking…")));
     const empty = !items.length && !live.length;
@@ -2132,6 +2234,15 @@ export default class Chat extends View {
           .when(!working && Boolean(this.meta?.tab), (el) => el.on_click(() => openOverlay(SWITCHER(this.meta.tab))))
           .when(working, (el) => el.opacity(0.4))
           .child(svg(`${ICONS}/terminal.svg`).size(14)).child("Terminal")))
+        // Remote Control on: a phone and "Remote"; a click copies the session's link.
+        .when(Boolean(this.model().remote?.on), (el) => el.child(h_flex().id("chat-remote").flex_none().h(28).px(8).gap(6).items_center()
+          .rounded(8).cursor_pointer().text_size(12.5).text_color(t.accent)
+          .hover((s) => s.bg(tint(t.foreground, 0.08)))
+          .tooltip("Remote Control is on: click to copy the link for your phone or a browser")
+          .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+          .on_click((_e, cx) => this.copy("chat-remote", this.model().remote.url, cx))
+          .child(svg(this.copied === "chat-remote" ? `${ICONS}/check.svg` : `${OWN_ICONS}/smartphone.svg`).size(14))
+          .child(this.copied === "chat-remote" ? "Link copied" : "Remote")))
         .when(Boolean(usage), (el) => el.child(div().id("chat-usage").flex_none().px(6).text_size(12.5)
           .text_color(usage.warn ? t.blocked : t.dim).tooltip(usage.tip).child(usage.text)))
         .child(div().flex_1()) // keeps Send / Stop at the right (the keys are in the README)
@@ -2486,6 +2597,7 @@ export default class Chat extends View {
     if (it.kind === "tools") return this.toolGroup(it, id, t);
     if (it.kind === "run") return this.workRun(it, id, t);
     if (it.kind === "shell") return this.shellRow(it, id, t);
+    if (it.kind === "remote") return this.remoteCard(it, id, t);
     if (it.kind === "permission") {
       const card = this.permission(it, id, t);
       if (it.answer || it.request !== this.waiting) return card;
@@ -2514,7 +2626,7 @@ export default class Chat extends View {
   }
 
   planCard(it, id, t) {
-    if (it.answer) return this.done(t, id, it.answer === "allow", it.answer === "allow" ? "Plan approved" : it.answer === "cancelled" ? "Plan withdrawn" : "Kept planning");
+    if (it.answer) return this.done(t, id, it.answer === "allow" || it.answer === "elsewhere", it.answer === "allow" ? "Plan approved" : it.answer === "elsewhere" ? "Plan answered on another device" : it.answer === "cancelled" ? "Plan withdrawn" : "Kept planning");
     const waiting = it.request === this.waiting;
     return v_flex().id(id).p(16).gap(12).rounded(12).bg(t.raised).border_1().border_color(tint(t.accent, 0.5))
       .child(div().font_bold().child("Claude's plan"))
@@ -2533,7 +2645,7 @@ export default class Chat extends View {
     const questions = it.input?.questions ?? [];
     if (it.answer) return h_flex().id(id).gap(8).items_center().text_size(13).text_color(t.dim)
       .child(svg(`${ICONS}/${it.answer === "allow" ? "check" : "x"}.svg`).size(13))
-      .child(it.answer === "allow" ? `Answered: ${Object.values(it.answers ?? {}).join(" · ") || "sent"}` : "Declined to answer");
+      .child(it.answer === "allow" ? `Answered: ${Object.values(it.answers ?? {}).join(" · ") || "sent"}` : it.answer === "elsewhere" ? "Answered on another device" : "Declined to answer");
     const st = this.questionState(it);
     const q = questions[st.step] ?? {};
     const p = st.picks[st.step] ?? { chosen: [], other: "" };
@@ -2671,7 +2783,7 @@ export default class Chat extends View {
     if (it.tool === "AskUserQuestion") return this.questionCard(it, id, t);
     const [line] = toolLine(it.tool, it.input, this.cwd);
     const detail = it.tool === "Bash" ? it.input?.command : it.input?.file_path ?? JSON.stringify(it.input ?? {});
-    if (it.answer) return this.done(t, id, it.answer === "allow", `${it.answer === "allow" ? "Allowed" : it.answer === "cancelled" ? "Withdrawn" : "Declined"}: ${line}`);
+    if (it.answer) return this.done(t, id, it.answer === "allow", `${it.answer === "allow" ? "Allowed" : it.answer === "elsewhere" ? "Answered on another device" : it.answer === "cancelled" ? "Withdrawn" : "Declined"}: ${line}`);
     const waiting = it.request === this.waiting;
     const always = !it.suppress && chatRules(it.suggestions).length > 0;
     return v_flex().id(id).p(14).gap(10).rounded(12).bg(t.raised).border_1().border_color(tint(t.blocked, 0.6))

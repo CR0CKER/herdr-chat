@@ -37,7 +37,7 @@ const extra = missing.map((name) => `const ${name} = () => {};`).join("\n");
 const dir = mkdtempSync(join(tmpdir(), "herdr-chat-view-"));
 const modPath = join(dir, "main.mjs");
 writeFileSync(modPath, `${stubs}\n${extra}\n${body}`);
-const { default: Chat, mcpLabel, inputDiffs, foldRows, runSummary, groupLine, liveTitle, namedByPerson, firstTitle, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine, sessionFor, chatRules, ruleText, editLines, mentionAt, fileMatches, blockOutline, plainText, chipMarkdown, fitLabel, fitColumns, keyBindings, tableCell, codeFence, bridgeToStop, panelDrop, bridgeArgs, agentNames, settingKey, switchPlan, agyTerminal, conversationInLog, runsAgy, takeInsert, liveOutput, toolLine, chatCommand, withOwnCommands, resumeItems, terminalArgv } = await import(modPath);
+const { default: Chat, mcpLabel, inputDiffs, foldRows, runSummary, groupLine, liveTitle, namedByPerson, firstTitle, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine, sessionFor, chatRules, ruleText, editLines, mentionAt, fileMatches, blockOutline, plainText, chipMarkdown, fitLabel, fitColumns, keyBindings, tableCell, codeFence, bridgeToStop, panelDrop, bridgeArgs, agentNames, settingKey, switchPlan, agyTerminal, conversationInLog, runsAgy, takeInsert, liveOutput, toolLine, chatCommand, withOwnCommands, resumeItems, terminalArgv, remoteCards, elsewhere } = await import(modPath);
 rmSync(dir, { recursive: true });
 
 const DIR = "/state/s1";
@@ -1599,10 +1599,10 @@ test("/fork and /resume are the chat's own, in a Claude chat only", () => {
 test("the / menu lists them first, once, in a Claude chat only", () => {
   const cc = [{ name: "compact", description: "x" }, { name: "resume", description: "Claude Code's" }];
   const got = withOwnCommands(cc).map((c) => c.name);
-  assert.deepEqual(got, ["fork", "resume", "compact"]);
+  assert.deepEqual(got, ["fork", "resume", "remote-control", "compact"]);
   assert.match(withOwnCommands(cc).find((c) => c.name === "resume").description, /earlier conversation/);
   assert.deepEqual(withOwnCommands(cc, "antigravity").map((c) => c.name), ["compact", "resume"]);
-  assert.deepEqual(withOwnCommands([]).map((c) => c.name), ["fork", "resume"]);
+  assert.deepEqual(withOwnCommands([]).map((c) => c.name), ["fork", "resume", "remote-control"]);
 });
 
 test("/resume's rows: the first message and how long ago", () => {
@@ -1634,4 +1634,99 @@ test("Enter in the / menu is the chat's, on both systems", () => {
     assert.ok(b, platform);
     assert.equal(b.action, "herdr-chat-slash-enter");
   }
+});
+
+// ---- Remote Control (/remote-control, /rc; recorded 2026-12-02, Claude Code 2.1.334) -----------
+
+test("/remote-control and /rc are the chat's own, in a Claude chat only", () => {
+  assert.equal(chatCommand("/remote-control"), "remote");
+  assert.equal(chatCommand(" /rc "), "remote");
+  assert.equal(chatCommand("/rc now"), null);
+  assert.equal(chatCommand("/rc", "antigravity"), null);
+  const names = withOwnCommands([{ name: "rc" }, { name: "remote-control" }, { name: "compact" }]).map((c) => c.name);
+  assert.equal(names.filter((n) => n === "remote-control").length, 1);
+  assert.ok(!names.includes("rc"));
+});
+
+const URL1 = "https://claude.ai/code/session_01A", URL2 = "https://claude.ai/code/session_01B";
+const start = { k: "bridge", event: "start" };
+const cardsOf = (recs) => [...remoteCards(recs).entries()].map(([i, c]) => [i, { ...c }]);
+
+test("turning Remote Control on puts a card with its link where it happened; off turns that card off", () => {
+  const recs = [start, { k: "remote_state", state: "ready" }, { k: "remote", on: true, url: URL1 }, { k: "remote_state", state: "connected" }];
+  assert.deepEqual(cardsOf(recs), [[2, { on: true, url: URL1, connected: true }]]);
+  recs.push({ k: "remote", on: false });
+  assert.deepEqual(cardsOf(recs), [[2, { on: false, url: URL1, connected: false, ended: "off" }]]);
+});
+
+test("on again: a new link is a new card, the same link (asked twice) isn't", () => {
+  const recs = [start, { k: "remote", on: true, url: URL1 }, { k: "remote", on: true, url: URL1 }];
+  assert.equal(cardsOf(recs).length, 1);
+  recs.push({ k: "remote", on: false }, { k: "remote", on: true, url: URL2 });
+  const cards = cardsOf(recs);
+  assert.deepEqual(cards.map(([i, c]) => [i, c.on, c.url]), [[1, false, URL1], [4, true, URL2]]);
+});
+
+test("a restart or a failure turns the card off and says why; a refusal is a card of its own", () => {
+  const restarted = cardsOf([start, { k: "remote", on: true, url: URL1 }, { k: "bridge", event: "exit" }, start]);
+  assert.equal(restarted[0][1].on, false);
+  assert.equal(restarted[0][1].ended, "restart");
+  const failed = cardsOf([start, { k: "remote", on: true, url: URL1 }, { k: "remote_state", state: "failed", detail: "network lost" }]);
+  assert.equal(failed[0][1].on, false);
+  assert.equal(failed[0][1].error, "network lost");
+  const refused = cardsOf([start, { k: "remote", on: false, error: "not inside a remote session" }]);
+  assert.deepEqual(refused, [[1, { on: false, error: "not inside a remote session", ended: "refused" }]]);
+});
+
+test("a request closed while Remote Control is on was answered on another device", () => {
+  const recs = [start, { k: "permission", request: "p1" }, { k: "answer", request: "p1", behavior: "cancelled" },
+    { k: "remote", on: true, url: URL1 }, { k: "permission", request: "p2" }, { k: "answer", request: "p2", behavior: "cancelled" },
+    { k: "permission", request: "p3" }, { k: "answer", request: "p3", behavior: "allow" },
+    { k: "remote", on: false }, { k: "permission", request: "p4" }, { k: "answer", request: "p4", behavior: "cancelled" }];
+  assert.deepEqual([...elsewhere(recs)], ["p2"]);
+  // A restart ends Remote Control: a request closed after it was withdrawn, not answered elsewhere.
+  const restarted = [start, { k: "remote", on: true, url: URL1 }, start, { k: "permission", request: "p5" }, { k: "answer", request: "p5", behavior: "cancelled" }];
+  assert.deepEqual([...elsewhere(restarted)], []);
+});
+
+test("/rc asks Claude Code to turn Remote Control on, named after the chat, and waits for its answer", () => {
+  const c = chat(), sent = [];
+  c.send = (m) => { sent.push(m); return Promise.resolve(); };
+  c.setRemote(true, cx);
+  assert.equal(sent.length, 0); // not running (no bridge started): nothing sent
+  c.recs = [start]; c.version++;
+  c.meta = { tab: "tb1", autoName: "Plan the launch" };
+  c.setRemote(true, cx);
+  assert.equal(sent.length, 1);
+  assert.match(sent[0].request_id, /^herdr-chat-remote-/);
+  assert.deepEqual(sent[0].request, { subtype: "remote_control", enabled: true, name: "Plan the launch" });
+  assert.equal(c.remoteWaiting(), true);
+  c.recs.push({ k: "remote", on: true, url: URL1 }); c.version++;
+  assert.equal(c.remoteWaiting(), false);
+  assert.equal(c.model().remote.on, true);
+  c.setRemote(false, cx);
+  assert.deepEqual(sent[1].request, { subtype: "remote_control", enabled: false });
+});
+
+test("only claude.ai links are opened", async () => {
+  const calls = [];
+  globalThis.__exec = async (cmd, args) => { calls.push([cmd, ...args]); return { code: 0, stdout: "", stderr: "" }; };
+  try {
+    const c = chat();
+    c.openRemote("https://evil.example/claude.ai/");
+    c.openRemote("javascript:alert(1)");
+    c.openRemote(URL1);
+    await new Promise((r) => setTimeout(r, 0));
+    assert.deepEqual(calls.map((x) => x.at(-1)), [URL1]);
+  } finally { globalThis.__exec = undefined; }
+});
+
+test("the chat's rows: the card where it was turned on, a request answered on the phone says so", () => {
+  const c = chat();
+  c.recs = [start, { k: "remote", on: true, url: URL1 }, { k: "permission", request: "p1", tool: "Write", input: {} },
+    { k: "answer", request: "p1", behavior: "cancelled" }];
+  c.version++;
+  const m = c.model();
+  assert.equal(m.items.find((x) => x.kind === "remote").card.url, URL1);
+  assert.equal(m.items.find((x) => x.kind === "permission").answer, "elsewhere");
 });

@@ -133,6 +133,20 @@ turn, a resumed session):
   `/resume` lists `~/.claude/projects/<cwd as a key>/*.jsonl` (`bridge.py --sessions <cwd>
   [<exclude>]`: newest first, named by the first message as the import reads it, empty ones left
   out) in the "/" menu's place, and opens the chosen one in a new tab (`--resume --import`).
+- Remote Control (recorded 2026-12-02 with Claude Code 2.1.334 and the Claude app; the recording is
+  `tests/fixtures/remote-control.jsonl`, ids and links replaced). `control_request remote_control
+  {enabled: true, name}` answers `{session_url, connect_url, environment_id, bridge_epoch,
+  bridge_session_id}`; `system/bridge_state` reports `ready`, then `connected` (also `failed`,
+  `policy_disabled`, with `detail`). Asked again while on: the same link. `{enabled: false}`
+  answers a plain success and no `bridge_state`; on again gives a new link (`bridge_epoch` 2).
+  Refusals come as an error answer ("cannot be enabled from inside a remote session", "isn't
+  available in <mode> yet"). Nothing is reported when the process ends: a restarted Claude Code
+  has it off. A message from the phone arrives as an ordinary `user` record (`isReplay: true`,
+  `origin: {kind: "human"}`) inside the usual running/idle turn. A permission request answered on
+  the phone reaches the chat as `control_cancel_request` (the chat says "Answered on another
+  device" while Remote Control is on); one answered in the chat closes the phone's prompt. The chat's
+  requests use ids `herdr-chat-remote-<n>` (no generic error card); the bridge records `{k:
+  "remote", on, url | error}` and `{k: "remote_state", state, detail}`.
 
 ## Antigravity (Gemini chats), ACP
 

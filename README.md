@@ -44,6 +44,11 @@ Claude Chat View is unofficial. It is not affiliated with Anthropic or Herdr.
 - **Fork and resume.** `/fork` continues a copy of the conversation in a new tab, and this one
   goes on as it was. `/resume` lists the folder's earlier conversations, terminal ones included,
   newest first, and opens the chosen one in a new tab with its history.
+- **Remote Control.** `/remote-control` (or `/rc`) lets you continue the chat on your phone (the
+  Claude app) or in a browser: a card shows the link, with Copy, Open and Turn off, and the composer
+  shows "Remote" while it's on. Messages and answers from either side show on both. It stays on
+  until you turn it off or the chat's Claude Code restarts (Resume, or a switch to the terminal and
+  back); then the card offers to turn it on again.
 - **Shell commands.** Start a message with `!` to run it as a command in the chat's folder, as in
   Claude Code's terminal app: it shows as a row with its output (Stop ends it), and Claude reads
   the command and its output with your next message; no turn starts for it. Each command starts
