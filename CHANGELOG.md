@@ -3,6 +3,17 @@
 All notable changes to herdr-chat. Dated sections (the mod has no version numbers); newest first.
 Items carry the finding ID of the 2026-12-01 audit where they fix one.
 
+## 2026-12-02
+
+### Added
+- Gemini chats: the same chat with Google's Antigravity CLI (`agy acp`) as its agent, opened with
+  Shift+Cmd+G (the new `herdr-chat-gemini` launcher mod). `acp_shim.py` translates between the
+  bridge's stream-json and the Agent Client Protocol: streamed replies and thinking, tool rows,
+  permission cards, Stop, modes, models and thinking levels, slash commands, `/clear`, `@` files and
+  images, and resuming (the ACP session id is kept in the chat's `acp.json`). The Gemini API key
+  comes from `$GEMINI_API_KEY` or the Keychain item `gemini-api-key` and goes to `agy` only.
+- `bridge.py --backend antigravity`; the bridge's messages name the agent that runs.
+
 ## 2026-12-01
 
 ### Fixed

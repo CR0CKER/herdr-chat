@@ -37,7 +37,7 @@ const extra = missing.map((name) => `const ${name} = () => {};`).join("\n");
 const dir = mkdtempSync(join(tmpdir(), "herdr-chat-view-"));
 const modPath = join(dir, "main.mjs");
 writeFileSync(modPath, `${stubs}\n${extra}\n${body}`);
-const { default: Chat, mcpLabel, inputDiffs, foldRows, runSummary, groupLine, liveTitle, namedByPerson, firstTitle, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine, sessionFor, chatRules, ruleText, editLines, mentionAt, fileMatches, blockOutline, plainText, chipMarkdown, fitLabel, fitColumns, keyBindings, tableCell, codeFence, bridgeToStop, panelDrop } = await import(modPath);
+const { default: Chat, mcpLabel, inputDiffs, foldRows, runSummary, groupLine, liveTitle, namedByPerson, firstTitle, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine, sessionFor, chatRules, ruleText, editLines, mentionAt, fileMatches, blockOutline, plainText, chipMarkdown, fitLabel, fitColumns, keyBindings, tableCell, codeFence, bridgeToStop, panelDrop, bridgeArgs, agentNames, settingKey } = await import(modPath);
 rmSync(dir, { recursive: true });
 
 const DIR = "/state/s1";
@@ -1398,4 +1398,44 @@ test("a chat's name is its first message's first line, not a command", () => {
   assert.equal(firstTitle([{ kind: "user", text: "/clear" }, { kind: "user", text: "\n  Plan the   launch\nmore" }]), "Plan the launch");
   assert.equal(firstTitle([{ kind: "user", text: "x".repeat(80) }]).length, 60);
   assert.equal(firstTitle([{ kind: "text", text: "hi" }]), null);
+});
+
+// ---- Gemini chats (Antigravity as the agent) ---------------------------------------------------
+
+test("a Gemini chat's bridge runs Antigravity; a plain one stays Claude Code", () => {
+  const base = { session: "s1", cwd: "/w", resume: false, mode: "plan", model: "gemini-4-neon", effort: "high" };
+  const g = bridgeArgs("/app/bridge.py", { ...base, backend: "antigravity" }, "/st/s1");
+  assert.deepEqual(g.slice(g.indexOf("--backend"), g.indexOf("--backend") + 2), ["--backend", "antigravity"]);
+  assert.deepEqual(g.slice(0, 3), ["python3", "/app/bridge.py", "--state"]);
+  for (const [flag, value] of [["--mode", "plan"], ["--model", "gemini-4-neon"], ["--effort", "high"], ["--session", "s1"]]) {
+    assert.equal(g[g.indexOf(flag) + 1], value);
+  }
+  assert.ok(!bridgeArgs("/app/bridge.py", base, "/st/s1").includes("--backend"));
+  assert.ok(!bridgeArgs("/app/bridge.py", { ...base, backend: "claude" }, "/st/s1").includes("--backend"));
+});
+
+test("a Gemini chat never imports a Claude Code transcript", () => {
+  const g = bridgeArgs("/b.py", { session: "s1", cwd: "/w", resume: true, importing: true, backend: "antigravity" }, "/st");
+  assert.ok(g.includes("--resume"));
+  assert.ok(!g.includes("--import"));
+});
+
+test("names and the terminal app follow the chat's agent", () => {
+  assert.deepEqual(agentNames("antigravity"), { name: "Gemini", agent: "Antigravity", terminal: false });
+  assert.deepEqual(agentNames(undefined), { name: "Claude", agent: "Claude Code", terminal: true });
+  assert.deepEqual(agentNames("something-else"), agentNames("claude"));
+});
+
+test("a Gemini chat remembers its own last model, apart from Claude's", () => {
+  assert.equal(settingKey("model", "claude"), "herdr-chat.model");
+  assert.equal(settingKey("model"), "herdr-chat.model");
+  assert.equal(settingKey("effort", "antigravity"), "herdr-chat.antigravity.effort");
+});
+
+test("a Gemini chat's init record says Antigravity runs it", async () => {
+  reset();
+  const c = chat();
+  files.set(view(1), line({ k: "bridge", event: "start", backend: "antigravity" }) + line({ k: "init", session: "s1", model: "gemini-3.1-pro", backend: "antigravity" }));
+  await c.load(cx);
+  assert.equal(c.model().init.backend, "antigravity");
 });

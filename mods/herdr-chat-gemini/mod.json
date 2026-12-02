@@ -1,0 +1,10 @@
+{
+  "place": "none",
+  "title": "Chat with Gemini",
+  "overlay": {
+    "kind": "popup",
+    "width": 2,
+    "height": 2,
+    "frame": "none"
+  }
+}

@@ -403,6 +403,47 @@ class Launch(unittest.TestCase):
         self.assertEqual(env["PATH"], "/x/bin:/usr/bin")
 
 
+class AntigravityLaunch(unittest.TestCase):
+    """A Gemini chat: the bridge runs acp_shim.py (the Antigravity translator) in Claude Code's place."""
+
+    def args(self, **kw):
+        base = {"resume": False, "session": "s1", "model": None, "effort": None, "mode": None,
+                "state": "/st", "cwd": "/w", "backend": "antigravity"}
+        base.update(kw)
+        return bridge.backend_args(argparse.Namespace(**base), "/bin/claude")
+
+    def test_runs_the_translator_next_to_the_bridge_with_this_python(self):
+        a = self.args()
+        self.assertEqual(a[0], sys.executable)
+        self.assertEqual(os.path.basename(a[1]), "acp_shim.py")
+        self.assertTrue(os.path.isfile(a[1]))
+        for flag, value in (("--state", "/st"), ("--session", "s1"), ("--cwd", "/w")):
+            self.assertEqual(a[a.index(flag) + 1], value)
+        self.assertNotIn("--resume", a)
+
+    def test_resume_model_effort_and_mode_pass_through(self):
+        a = self.args(resume=True, model="gemini-4-neon", effort="high", mode="plan")
+        self.assertIn("--resume", a)
+        for flag, value in (("--model", "gemini-4-neon"), ("--effort", "high"), ("--mode", "plan")):
+            self.assertEqual(a[a.index(flag) + 1], value)
+
+    def test_claude_is_still_the_default(self):
+        a = bridge.backend_args(argparse.Namespace(resume=False, session="s1", model=None, effort=None, mode=None,
+                                                   state="/st", cwd="/w", backend="claude"), "/bin/claude")
+        self.assertEqual(a[0], "/bin/claude")
+
+    def test_names_say_which_agent_runs(self):
+        self.assertEqual(bridge.AGENT_NAMES["antigravity"], "Antigravity")
+        self.assertEqual(bridge.AGENT_NAMES["claude"], "Claude Code")
+
+    def test_the_init_record_says_which_backend_runs(self):
+        with tempfile.TemporaryDirectory() as d:
+            view = bridge.View(d)
+            bridge.compact({"type": "system", "subtype": "init", "session_id": "s1", "backend": "antigravity"}, view)
+            bridge.compact({"type": "system", "subtype": "init", "session_id": "s1"}, view)
+            self.assertEqual([r["backend"] for r in records(d)], ["antigravity", "claude"])
+
+
 class TurnState(unittest.TestCase):
     def test_session_state_changes_become_records(self):
         with tempfile.TemporaryDirectory() as d:

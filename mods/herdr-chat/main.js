@@ -58,17 +58,41 @@ async function until(cx, test, ms = 5000) {
 // herdr.tab labels, so it never gets a pane (adopting it into the tab and parking it after showed
 // the tab split for a moment). Herdr's own agent lists don't see it either way; the bridge writes
 // the chat's status to status.json, which layouts can show (Adwaita for Herdr does).
-async function startBridge(cx, { session, chat, cwd, resume, importing, mode, model, effort }) {
+async function startBridge(cx, opts) {
+  const { session, chat } = opts;
   const args = ["run", "--bg", "--json", "--no-parent", "--label", `herdr-chat=${chat ?? session}`,
-    "--", "python3", bridgePath(), "--state", chatDir({ session, chat }), "--session", session, "--cwd", cwd];
-  if (resume) args.push("--resume");
-  if (importing) args.push("--import");
-  if (mode && mode !== "default") args.push("--mode", mode);
-  if (model) args.push("--model", model);
-  if (effort) args.push("--effort", effort);
+    "--", ...bridgeArgs(bridgePath(), opts, chatDir({ session, chat }))];
   const r = await hc(args);
   if (r.code !== 0) throw new Error(r.stderr || "Couldn't start the bridge");
   return JSON.parse(r.stdout).address;
+}
+
+// The bridge's command line for a chat. A Gemini chat (backend "antigravity") runs Antigravity in
+// Claude Code's place; it has no Claude Code transcript to import.
+export function bridgeArgs(bridge, { session, cwd, resume, importing, mode, model, effort, backend }, state) {
+  const args = ["python3", bridge, "--state", state, "--session", session, "--cwd", cwd];
+  const gemini = backendOf(backend) === "antigravity";
+  if (gemini) args.push("--backend", "antigravity");
+  if (resume) args.push("--resume");
+  if (importing && !gemini) args.push("--import");
+  if (mode && mode !== "default") args.push("--mode", mode);
+  if (model) args.push("--model", model);
+  if (effort) args.push("--effort", effort);
+  return args;
+}
+
+// The chat's agent: Claude Code, or Google's Antigravity CLI for a Gemini chat (opened by the
+// herdr-chat-gemini launcher). Only Claude Code has a terminal app to switch to.
+const BACKENDS = {
+  claude: { name: "Claude", agent: "Claude Code", terminal: true },
+  antigravity: { name: "Gemini", agent: "Antigravity", terminal: false },
+};
+const backendOf = (b) => (Object.prototype.hasOwnProperty.call(BACKENDS, b ?? "") ? b : "claude");
+export function agentNames(backend) { return { ...BACKENDS[backendOf(backend)] }; }
+// Shared choices per agent: a Gemini chat's last model is no Claude model (and back).
+export function settingKey(name, backend) {
+  const b = backendOf(backend);
+  return b === "claude" ? `herdr-chat.${name}` : `herdr-chat.${b}.${name}`;
 }
 
 // The tabs being switched between chat and terminal, shared by every copy of the mod (each switch
@@ -176,9 +200,9 @@ const MODES = [
 ];
 const modeOf = (id) => MODES.find((m) => m.id === id) ?? MODES[0];
 // New chats start in the mode chosen last.
-// The model and effort chosen last (shared state, as the mode); none: Claude Code's own default.
-const lastModel = () => (typeof shared("herdr-chat.model") === "string" ? shared("herdr-chat.model") : null);
-const lastEffort = () => (typeof shared("herdr-chat.effort") === "string" ? shared("herdr-chat.effort") : null);
+// The model and effort chosen last, per agent (shared state, as the mode); none: the agent's own default.
+const lastModel = (b) => (typeof shared(settingKey("model", b)) === "string" ? shared(settingKey("model", b)) : null);
+const lastEffort = (b) => (typeof shared(settingKey("effort", b)) === "string" ? shared(settingKey("effort", b)) : null);
 const defaultMode = () => (MODES.some((m) => m.id === shared("herdr-chat.mode")) ? shared("herdr-chat.mode") : "default");
 
 // Tool calls in a line, as Claude's apps word them.
@@ -740,6 +764,7 @@ export default class Chat extends View {
     if (!p.session) { if (!checking()) this.launch(cx); return; }
     this.session = p.session;
     this.cwd = p.cwd;
+    this.backend = backendOf(p.backend); // the agent: Claude Code, or Antigravity (a Gemini chat)
     this.dir = chatDir(p);
     this.chunks = [];        // view files read so far (the last one may still grow)
     // Each record is parsed once, as it arrives; `version` counts arrivals, so the rows are rebuilt
@@ -757,7 +782,7 @@ export default class Chat extends View {
     // (then a button jumps back). A plain ScrollHandle has no scroll_to_bottom (only virtual
     // lists do): the end is an empty marker after the conversation, revealed with scroll_to_item.
     this.stick = true;
-    this.input = TextareaState.new({ placeholder: "Reply to Claude…" });
+    this.input = TextareaState.new({ placeholder: `Reply to ${agentNames(this.backend).name}…` });
     this.input.set_auto_grow(1, 10);
     this.input.on("submit", (e, cx) => this.onSubmit(e, cx));
     // Ctrl+V with no text on the clipboard (a file copied in Files, or an image): the field finds
@@ -846,7 +871,7 @@ export default class Chat extends View {
       for (;;) {
         const command = await nextCommand();
         if (command === "mode") this.cycleMode(cx);
-        if (command === "terminal" && this.meta?.tab) openOverlay(SWITCHER(this.meta.tab));
+        if (command === "terminal" && this.meta?.tab && agentNames(this.backend).terminal) openOverlay(SWITCHER(this.meta.tab));
       }
     });
     cx.spawn(async (cx) => {
@@ -887,16 +912,17 @@ export default class Chat extends View {
       const focused = panes().find((x) => x.focused && x.cwd);
       const cwd = focused?.cwd || space.folder || home();
       const session = uuid();
+      const backend = backendOf(props()?.backend); // "antigravity": a Gemini chat (herdr-chat-gemini)
       await exec("mkdir", ["-p", `${stateDir(session)}/inbox`]);
       const before = new Set((space.tabs ?? []).map((t) => t.id));
-      run("tab.new", { name: "Chat", mod: "herdr-chat", props: { session, cwd }, focus: true });
+      run("tab.new", { name: "Chat", mod: "herdr-chat", props: { session, cwd, backend }, focus: true });
       let tab = null;
       await until(cx, () => (tab = (spaces().find((s) => s.id === space.id)?.tabs ?? []).find((t) => !before.has(t.id))?.id ?? null), 4000);
       if (!tab) throw new Error("The chat tab didn't appear");
-      const bridge = await startBridge(cx, { session, cwd, space: space.id, tab, resume: false, mode: defaultMode(), model: lastModel(), effort: lastEffort() });
-      await saveMeta({ session, cwd, space: space.id, tab, bridge, mode: "chat" });
+      const bridge = await startBridge(cx, { session, cwd, space: space.id, tab, resume: false, mode: defaultMode(), model: lastModel(backend), effort: lastEffort(backend), backend });
+      await saveMeta({ session, cwd, space: space.id, tab, bridge, mode: "chat", backend });
     } catch (e) {
-      notify({ title: "Couldn't start a chat", body: String(e?.message ?? e), level: "error" });
+      notify({ title: `Couldn't start a ${agentNames(props()?.backend).name} chat`, body: String(e?.message ?? e), level: "error" });
     } finally {
       if (overlay) closeOverlay(overlay);
     }
@@ -995,7 +1021,7 @@ export default class Chat extends View {
       if (!meta) throw new Error("This chat has no record");
       const old = from.tabs.find((t) => t.id === tab);
       const before = new Set(spaces().flatMap((sp) => sp.tabs ?? []).map((t) => t.id));
-      run("tab.new", { mod: "herdr-chat", props: { session: meta.session, chat: meta.chat, cwd: meta.cwd }, space: to, focus: true,
+      run("tab.new", { mod: "herdr-chat", props: { session: meta.session, chat: meta.chat, cwd: meta.cwd, backend: meta.backend }, space: to, focus: true,
         ...(old.named ? { name: old.name } : {}) });
       let fresh = null;
       await until(cx, () => (fresh = (spaces().find((sp) => sp.id === to)?.tabs ?? []).find((t) => !before.has(t.id))?.id ?? null), 4000);
@@ -1111,6 +1137,7 @@ export default class Chat extends View {
     this.mode = this.pendingMode ?? mode ?? "default";
     if (this.pendingMode && this.pendingMode === mode) this.pendingMode = null;
     this.initCommands = this.built.initCommands;
+    if (init?.backend) this.backend = backendOf(init.backend);
     const { modelId, effort } = this.built;
     if (this.pendingModel && this.pendingModel === modelId) this.pendingModel = null;
     if (this.pendingEffort && this.pendingEffort === effort) this.pendingEffort = null;
@@ -1483,7 +1510,7 @@ export default class Chat extends View {
   setModel(m, cx) {
     this.modelMenuOpen = false;
     this.pendingModel = m.resolved;
-    setShared("herdr-chat.model", m.value);
+    setShared(settingKey("model", this.backend), m.value);
     this.send({ type: "control_request", request_id: `model-${Date.now()}`, request: { subtype: "set_model", model: m.value } });
     cx?.notify?.();
   }
@@ -1491,7 +1518,7 @@ export default class Chat extends View {
   setEffort(level, cx) {
     this.modelMenuOpen = false;
     this.pendingEffort = level;
-    setShared("herdr-chat.effort", level);
+    setShared(settingKey("effort", this.backend), level);
     this.send({ type: "control_request", request_id: `effort-${Date.now()}`, request: { subtype: "apply_flag_settings", settings: { effortLevel: level } } });
     cx?.notify?.();
   }
@@ -1686,7 +1713,7 @@ export default class Chat extends View {
             .child(svg(`${ICONS}/chevron-down.svg`).size(16))))))
       .when(Boolean(ended) && !running && Date.now() - (this.openedAt ?? 0) > 4000, (el) => el.child(column(h_flex().mx(24).mb(8).px(14).py(10).gap(10).items_center().rounded(10)
         .bg(t.raised).border_1().border_color(t.border)
-        .child(div().flex_1().text_color(t.muted).child("Claude Code isn't running for this chat."))
+        .child(div().flex_1().text_color(t.muted).child(`${agentNames(this.backend).agent} isn't running for this chat.`))
         .child(this.button(t, "chat-resume", "Resume", false, (_e, cx) => this.resume(cx))))))
       .when(Boolean(this.since), (el) => el.child(column(this.sinceCard(t, items))))
       .child(column(this.composer(t, working)));
@@ -1793,7 +1820,7 @@ export default class Chat extends View {
       // 2026-11-29: a drop handler on the field AND on its immediate wrapper (the wrapper's ran;
       // without the field's, drops stopped again). dropFiles ignores a repeat of the same drop.
       .when(shellMode, (el) => el.child(div().px(4).text_size(12.5).text_color(t.accent)
-        .child(`Shell command in ${(this.cwd ?? "").split("/").filter(Boolean).pop() ?? "the chat's folder"} · Claude sees it with your next message`)))
+        .child(`Shell command in ${(this.cwd ?? "").split("/").filter(Boolean).pop() ?? "the chat's folder"} · ${agentNames(this.backend).name} sees it with your next message`)))
       .child(div().id("chat-field").on_drop((e, cx) => this.dropFiles(e.paths, cx))
         // The field's width, for chips: what Herdr reports as left on a chip's line didn't keep a
         // long one inside the field (2026-11-30).
@@ -1805,12 +1832,12 @@ export default class Chat extends View {
       .child(h_flex().items_center().gap(8)
         .child(modeButton)
         .when(Boolean(this.currentModel), (el) => el.child(modelButton))
-        .child(div().id("chat-to-terminal").flex_none().h(28).px(10).gap(6).flex().items_center().rounded(8).cursor_pointer()
+        .when(agentNames(this.backend).terminal, (el) => el.child(div().id("chat-to-terminal").flex_none().h(28).px(10).gap(6).flex().items_center().rounded(8).cursor_pointer()
           .text_size(12.5).text_color(t.muted).hover((s) => s.bg(tint(t.foreground, 0.08)).text_color(t.foreground))
           .tooltip("Continue this conversation in Claude Code's terminal app")
           .when(!working && Boolean(this.meta?.tab), (el) => el.on_click(() => openOverlay(SWITCHER(this.meta.tab))))
           .when(working, (el) => el.opacity(0.4))
-          .child(svg(`${ICONS}/terminal.svg`).size(14)).child("Terminal"))
+          .child(svg(`${ICONS}/terminal.svg`).size(14)).child("Terminal")))
         .when(Boolean(usage), (el) => el.child(div().id("chat-usage").flex_none().px(6).text_size(12.5)
           .text_color(usage.warn ? t.blocked : t.dim).tooltip(usage.tip).child(usage.text)))
         .child(div().flex_1()) // keeps Send / Stop at the right (the keys are in the README)
@@ -1863,7 +1890,7 @@ export default class Chat extends View {
   sinceCard(t, items) {
     const f = sinceFacts(items, this.since.from);
     const facts = [
-      f.messages ? `${f.messages} message${f.messages === 1 ? "" : "s"} from Claude` : null,
+      f.messages ? `${f.messages} message${f.messages === 1 ? "" : "s"} from ${agentNames(this.backend).name}` : null,
       f.files.length ? `edited ${f.files.length > 3 ? `${f.files.length} files` : f.files.join(", ")}` : null,
       f.commands ? `ran ${f.commands} command${f.commands === 1 ? "" : "s"}` : null,
     ].filter(Boolean);

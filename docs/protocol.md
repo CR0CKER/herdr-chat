@@ -115,6 +115,43 @@ turn, a resumed session):
   "5h 81% · 7d 53%" (warning colour at 90% or when not `allowed`; a window past its reset counts
   as 0%; the tooltip says when each resets).
 
+## Antigravity (Gemini chats), ACP
+
+Checked on 2026-12-02 with Antigravity CLI (`agy`) 1.5.21 on macOS, using a Gemini API key.
+`agy acp` speaks the Agent Client Protocol (JSON-RPC 2.0 over stdio, protocolVersion 1).
+`acp_shim.py` is the client; the bridge runs it in Claude Code's place (`--backend antigravity`),
+and it speaks Claude Code's stream-json back (the subset above that the bridge reads).
+
+Start: `agy acp --disable-telemetry`, with `GEMINI_API_KEY` in its environment, then
+`initialize` (we declare no `fs` or `terminal` capabilities: agy reads and writes files itself),
+`authenticate {methodId: "gemini-api-key"}`, and `session/new {cwd, mcpServers: []}` or, for a
+resumed chat, `session/load {sessionId, cwd, mcpServers: []}`. `initialize` reports
+`loadSession: true`; `session/load` replays the history as `session/update`s before it answers,
+which the shim drops (the chat shows its own history). The session id is saved in `<state>/acp.json`;
+the chat keeps its own session id (the init event carries it), so `/clear` needs no new chat record.
+
+`session/new`'s answer: `modes` (`default`, `accept-edits`, `auto`, `plan`), `models`
+(model × level ids), and `configOptions` with `model` and `thought_level` (low/medium/high/xhigh
+offered per model). The shim uses the config options: `session/set_config_option {configId, value}`
+for the chat's model and effort, `session/set_mode {modeId}` for its mode. With an API key the
+answer's `_meta.antigravity.tier` is absent; with agy's own Google login it was
+`{"name": "Antigravity Starter Quota", "id": "free-tier"}` (2026-12-01).
+
+| ACP | stream-json the shim writes |
+|---|---|
+| `agent_message_chunk` / `agent_thought_chunk` | `stream_event` (message_start, content_block_start, text/thinking deltas), then one `assistant` message when a tool call, permission or the turn's end comes |
+| `tool_call` (`kind` read/edit/execute/search/fetch, `title`, `locations`, `rawInput`) | `assistant` with a `tool_use` named Read/Edit/Bash/Grep/WebFetch (else agy's title) |
+| `tool_call_update` with status completed/failed | `user` with a `tool_result` (its `content` text, a diff's path and new text, else `rawOutput`) |
+| `session/request_permission` (`toolCall`, `options` with kind allow_once/allow_always/reject_once) | `control_request` `can_use_tool`; the answer picks the option of the matching kind |
+| `available_commands_update` | the answer to the bridge's `initialize` (commands.json), sent again on each update |
+| `session/prompt`'s answer (`stopReason`) | `result` (`cancelled` → `terminal_reason: aborted_streaming`), then `session_state_changed: idle` |
+
+Messages sent while a prompt runs wait for its end (ACP has no steering); a waiting one can be taken
+back (`cancel_async_message`). Stop sends `session/cancel` and answers any waiting permission
+request with `cancelled`; agy then ends the prompt with `stopReason: cancelled` (0.3 s in the check).
+agy 1.5.21 sends no `rate_limit_event` equivalent; its `usage_update` (context used/size) and
+`session_info_update` (a title) aren't used.
+
 ## Herdr agent status (OSC 7501)
 
 A program reports its status by printing `ESC ] 7501 ; state=<s> [:kind=<k>] [:app=<a>] [:msg=<m>] BEL`,

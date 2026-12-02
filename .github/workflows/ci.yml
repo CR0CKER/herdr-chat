@@ -47,5 +47,5 @@ jobs:
           python-version: "3.12"
       - run: python -m pip install --require-hashes -r requirements-ci.txt
       - run: ruff check mods tests
-      - run: mypy mods/herdr-chat/bridge.py
+      - run: mypy mods/herdr-chat/bridge.py mods/herdr-chat/acp_shim.py
       - run: shellcheck scripts/install.sh
