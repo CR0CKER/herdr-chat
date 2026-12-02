@@ -288,12 +288,15 @@ const defaultMode = (b) => (MODES.some((m) => m.id === shared(settingKey("mode",
 // contains it, then a description that does; alphabetical within each.
 function slashMatches(commands, query) {
   const q = query.toLowerCase();
+  // An exact name or alias first (/rc is /remote-control, /cost is /usage), then a name or alias
+  // that starts with it, then a namespaced part, a name containing it, a description mentioning it.
   const rank = (c) => {
-    const n = c.name.toLowerCase();
-    if (n.startsWith(q)) return 0;
-    if (n.split(":").some((part) => part.startsWith(q))) return 1;
-    if (n.includes(q)) return 2;
-    return (c.description ?? "").toLowerCase().includes(q) ? 3 : -1;
+    const n = c.name.toLowerCase(), aliases = (c.aliases ?? []).map((a) => String(a).toLowerCase());
+    if (n === q || aliases.includes(q)) return 0;
+    if (n.startsWith(q) || aliases.some((a) => a.startsWith(q))) return 1;
+    if (n.split(":").some((part) => part.startsWith(q))) return 2;
+    if (n.includes(q)) return 3;
+    return (c.description ?? "").toLowerCase().includes(q) ? 4 : -1;
   };
   return commands.map((c) => [rank(c), c]).filter(([r]) => r >= 0)
     .sort((a, b) => a[0] - b[0] || a[1].name.localeCompare(b[1].name)).map(([, c]) => c);
@@ -303,7 +306,7 @@ function slashMatches(commands, query) {
 const OWN_COMMANDS = [
   { name: "fork", description: "Continue a copy of this conversation in a new tab" },
   { name: "resume", description: "Open an earlier conversation from this folder in a new tab" },
-  { name: "remote-control", description: "Continue this chat on your phone or in a browser (also /rc)" },
+  { name: "remote-control", aliases: ["rc"], description: "Continue this chat on your phone or in a browser (also /rc)" },
 ];
 const OWN_NAMES = { fork: "fork", resume: "resume", "remote-control": "remote", rc: "remote" };
 function chatCommand(text, backend) {
@@ -936,7 +939,7 @@ function runSummary(run) {
     run.failed ? `${run.failed} failed` : null].filter(Boolean).join(" · ");
 }
 
-export { remoteCards, elsewhere, chatCommand, withOwnCommands, resumeItems, terminalArgv, toolLine, liveOutput, mcpLabel, inputDiffs, foldRows, runSummary, groupLine, liveTitle, namedByPerson, firstTitle, panelDrop, mentionAt, fileMatches, editLines, chatRules, ruleText, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine, sessionFor, blockOutline, plainText, chipMarkdown, fitLabel, fitColumns, keyBindings, tableCell };
+export { slashMatches, remoteCards, elsewhere, chatCommand, withOwnCommands, resumeItems, terminalArgv, toolLine, liveOutput, mcpLabel, inputDiffs, foldRows, runSummary, groupLine, liveTitle, namedByPerson, firstTitle, panelDrop, mentionAt, fileMatches, editLines, chatRules, ruleText, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine, sessionFor, blockOutline, plainText, chipMarkdown, fitLabel, fitColumns, keyBindings, tableCell };
 export default class Chat extends View {
   init(_props, cx) {
     const p = props() ?? {};

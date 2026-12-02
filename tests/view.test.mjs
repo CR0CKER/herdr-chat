@@ -37,7 +37,7 @@ const extra = missing.map((name) => `const ${name} = () => {};`).join("\n");
 const dir = mkdtempSync(join(tmpdir(), "herdr-chat-view-"));
 const modPath = join(dir, "main.mjs");
 writeFileSync(modPath, `${stubs}\n${extra}\n${body}`);
-const { default: Chat, mcpLabel, inputDiffs, foldRows, runSummary, groupLine, liveTitle, namedByPerson, firstTitle, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine, sessionFor, chatRules, ruleText, editLines, mentionAt, fileMatches, blockOutline, plainText, chipMarkdown, fitLabel, fitColumns, keyBindings, tableCell, codeFence, bridgeToStop, panelDrop, bridgeArgs, agentNames, settingKey, switchPlan, agyTerminal, conversationInLog, runsAgy, takeInsert, liveOutput, toolLine, chatCommand, withOwnCommands, resumeItems, terminalArgv, remoteCards, elsewhere } = await import(modPath);
+const { default: Chat, mcpLabel, inputDiffs, foldRows, runSummary, groupLine, liveTitle, namedByPerson, firstTitle, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine, sessionFor, chatRules, ruleText, editLines, mentionAt, fileMatches, blockOutline, plainText, chipMarkdown, fitLabel, fitColumns, keyBindings, tableCell, codeFence, bridgeToStop, panelDrop, bridgeArgs, agentNames, settingKey, switchPlan, agyTerminal, conversationInLog, runsAgy, takeInsert, liveOutput, toolLine, chatCommand, withOwnCommands, resumeItems, terminalArgv, remoteCards, elsewhere, slashMatches } = await import(modPath);
 rmSync(dir, { recursive: true });
 
 const DIR = "/state/s1";
@@ -1729,4 +1729,23 @@ test("the chat's rows: the card where it was turned on, a request answered on th
   const m = c.model();
   assert.equal(m.items.find((x) => x.kind === "remote").card.url, URL1);
   assert.equal(m.items.find((x) => x.kind === "permission").answer, "elsewhere");
+});
+
+// The "/" menu by name or alias (2026-12-02: /rc listed commands whose descriptions contain "rc",
+// deep-research first, and Enter sent that).
+test("an exact name or alias comes first in the / menu, then prefixes", () => {
+  const cmds = [{ name: "deep-research", description: "many sources" }, { name: "remote-control", aliases: ["rc"] },
+    { name: "__remote-workflow" }, { name: "usage", aliases: ["cost", "stats"] }, { name: "forklift" }, { name: "fork" }];
+  assert.equal(slashMatches(cmds, "rc")[0].name, "remote-control");
+  assert.equal(slashMatches(cmds, "remote")[0].name, "remote-control");
+  assert.equal(slashMatches(cmds, "cost")[0].name, "usage");
+  assert.equal(slashMatches(cmds, "co")[0].name, "usage"); // an alias's prefix
+  assert.deepEqual(slashMatches(cmds, "fork").map((c) => c.name).slice(0, 2), ["fork", "forklift"]);
+  assert.ok(slashMatches(cmds, "rc").some((c) => c.name === "deep-research")); // descriptions still count, after
+  // An exact alias beats another command's name that only starts with it.
+  assert.equal(slashMatches([{ name: "rcx" }, { name: "remote-control", aliases: ["rc"] }], "rc")[0].name, "remote-control");
+});
+
+test("the chat's /remote-control answers to /rc in the menu", () => {
+  assert.deepEqual(withOwnCommands([]).find((c) => c.name === "remote-control").aliases, ["rc"]);
 });

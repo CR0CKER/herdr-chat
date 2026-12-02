@@ -92,6 +92,18 @@ class SaveCommands(unittest.TestCase):
                 {"name": "hello-marker", "description": "Test skill. (project)", "hint": ""},
                 {"name": "compact", "description": "Free up context", "hint": "<instructions>"}])
 
+    def test_keeps_a_commands_aliases(self):
+        # /cost and /stats are /usage (Claude Code 2.1.334): the "/" menu finds it by them too.
+        with tempfile.TemporaryDirectory() as d:
+            ev = {"type": "control_response", "response": {"subtype": "success", "request_id": bridge.COMMANDS_REQUEST,
+                  "response": {"commands": [{"name": "usage", "description": "Usage", "aliases": ["cost", "stats"]},
+                                            {"name": "x", "aliases": "not a list"}]}}}
+            bridge.save_commands(ev, d)
+            with open(os.path.join(d, "commands.json"), encoding="utf-8") as f:
+                saved = json.load(f)
+            self.assertEqual(saved[0]["aliases"], ["cost", "stats"])
+            self.assertNotIn("aliases", saved[1])
+
     def test_ignores_other_answers(self):
         with tempfile.TemporaryDirectory() as d:
             ev = {"type": "control_response", "response": {"subtype": "success", "request_id": "mode-1", "response": {}}}

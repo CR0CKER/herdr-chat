@@ -480,7 +480,9 @@ def save_commands(ev, state):
     r = ev.get("response") or {}
     if ev.get("type") != "control_response" or r.get("request_id") != COMMANDS_REQUEST or r.get("subtype") != "success":
         return False
-    cmds = [{"name": c["name"], "description": c.get("description") or "", "hint": c.get("argumentHint") or ""}
+    cmds = [{"name": c["name"], "description": c.get("description") or "", "hint": c.get("argumentHint") or "",
+             # Other names it answers to (/cost and /stats for /usage): the "/" menu finds it by them.
+             **({"aliases": [a for a in c["aliases"] if isinstance(a, str)]} if isinstance(c.get("aliases"), list) and c["aliases"] else {})}
             for c in (r.get("response") or {}).get("commands") or [] if isinstance(c, dict) and c.get("name")]
     tmp = os.path.join(state, "commands.json.tmp")
     with open(tmp, "w", encoding="utf-8") as f:
