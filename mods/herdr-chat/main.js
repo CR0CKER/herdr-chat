@@ -2241,15 +2241,16 @@ export default class Chat extends View {
           .when(!working && Boolean(this.meta?.tab), (el) => el.on_click(() => openOverlay(SWITCHER(this.meta.tab))))
           .when(working, (el) => el.opacity(0.4))
           .child(svg(`${ICONS}/terminal.svg`).size(14)).child("Terminal")))
-        // Remote Control on: a phone and "Remote"; a click copies the session's link.
+        // Remote Control on: a phone and "Remote"; a click turns it off (Nils, 2026-12-02; the card
+        // has the link).
         .when(Boolean(this.model().remote?.on), (el) => el.child(h_flex().id("chat-remote").flex_none().h(28).px(8).gap(6).items_center()
           .rounded(8).cursor_pointer().text_size(12.5).text_color(t.accent)
           .hover((s) => s.bg(tint(t.foreground, 0.08)))
-          .tooltip("Remote Control is on: click to copy the link for your phone or a browser")
+          .tooltip("Remote Control is on: click to turn it off")
           .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-          .on_click((_e, cx) => this.copy("chat-remote", this.model().remote.url, cx))
-          .child(svg(this.copied === "chat-remote" ? `${ICONS}/check.svg` : `${OWN_ICONS}/smartphone.svg`).size(14))
-          .child(this.copied === "chat-remote" ? "Link copied" : "Remote")))
+          .on_click((_e, cx) => this.setRemote(false, cx))
+          .child(svg(`${OWN_ICONS}/smartphone.svg`).size(14))
+          .child("Remote")))
         .when(Boolean(usage), (el) => el.child(div().id("chat-usage").flex_none().px(6).text_size(12.5)
           .text_color(usage.warn ? t.blocked : t.dim).tooltip(usage.tip).child(usage.text)))
         .child(div().flex_1()) // keeps Send / Stop at the right (the keys are in the README)
