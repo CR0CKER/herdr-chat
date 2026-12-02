@@ -390,6 +390,42 @@ class Launch(unittest.TestCase):
         self.assertEqual(r[r.index("--resume") + 1], "s1")
         self.assertNotIn("--session-id", r)
 
+    # /fork (checked 2026-12-02, Claude Code 2.1.333): --resume <old> --fork-session --session-id
+    # <new> continues a copy under our id; the copy's transcript appears only with its first message.
+    def test_a_fork_starts_as_a_copy_of_its_conversation(self):
+        with tempfile.TemporaryDirectory() as home:
+            os.environ["HOME"], old_home = home, os.environ.get("HOME")
+            try:
+                a = self.args(session="new", fork_from="old", cwd="/w")
+                self.assertEqual(a[a.index("--resume") + 1], "old")
+                self.assertIn("--fork-session", a)
+                self.assertEqual(a[a.index("--session-id") + 1], "new")
+                # Restarted before its first message: still no copy, so a copy again.
+                r = self.args(session="new", fork_from="old", cwd="/w", resume=True)
+                self.assertEqual(r[r.index("--resume") + 1], "old")
+                self.assertIn("--fork-session", r)
+                # Once the copy has a transcript, it is an ordinary resume of the copy.
+                path = bridge.transcript_path("new", "/w")
+                os.makedirs(os.path.dirname(path))
+                open(path, "w").close()
+                r = self.args(session="new", fork_from="old", cwd="/w", resume=True)
+                self.assertEqual(r[r.index("--resume") + 1], "new")
+                self.assertNotIn("--fork-session", r)
+                self.assertEqual(bridge.fork_pending(argparse.Namespace(session="new", fork_from="old", cwd="/w")), None)
+            finally:
+                os.environ["HOME"] = old_home
+
+    def test_a_fork_shows_the_history_it_copies(self):
+        with tempfile.TemporaryDirectory() as home:
+            os.environ["HOME"], old_home = home, os.environ.get("HOME")
+            try:
+                self.assertEqual(bridge.fork_pending(argparse.Namespace(session="new", fork_from="old", cwd="/w")), "old")
+                self.assertEqual(bridge.fork_pending(argparse.Namespace(session="new", fork_from=None, cwd="/w")), None)
+                self.assertEqual(bridge.transcript_path("s1", "/home/a.b/x"),
+                                 os.path.join(home, ".claude", "projects", "-home-a-b-x", "s1.jsonl"))
+            finally:
+                os.environ["HOME"] = old_home
+
     def test_model_effort_and_mode_pass_through(self):
         a = self.args(model="sonnet", effort="low", mode="plan")
         for flag, value in (("--model", "sonnet"), ("--effort", "low"), ("--permission-mode", "plan")):
@@ -871,6 +907,89 @@ class TaskOutput(unittest.TestCase):
         bridge.compact({"type": "control_response", "response": {"subtype": "error", "request_id": bridge.TASK_REQUEST + "1",
                         "error": "No task found"}}, view)
         self.assertEqual(records(self.dir.name), [])
+
+
+class ListSessions(unittest.TestCase):
+    """/resume's list: this folder's conversations, newest first, named by their first message."""
+
+    def setUp(self):
+        self.home = tempfile.TemporaryDirectory()
+        self.old_home = os.environ.get("HOME")
+        os.environ["HOME"] = self.home.name
+
+    def tearDown(self):
+        os.environ["HOME"] = self.old_home
+        self.home.cleanup()
+
+    def write(self, session, records, mtime):
+        path = bridge.transcript_path(session, "/w")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            for r in records:
+                f.write(json.dumps(r) + "\n")
+        os.utime(path, (mtime, mtime))
+
+    def test_named_by_the_first_message_newest_first(self):
+        def user(c, **kw):
+            return {"type": "user", "message": {"role": "user", "content": c}, **kw}
+        self.write("a", [user("x", isMeta=True), user("Caveat: the messages below…"), user(HEADLESS),
+                         user("Plan the   launch\nmore lines")], 1000)
+        self.write("b", [{"type": "summary", "summary": "s"}], 3000)  # nothing said: not listed
+        self.write("c", [user([{"type": "tool_result", "tool_use_id": "t", "content": "x"}]),
+                         user([{"type": "text", "text": "Fix the bug"}])], 2000)
+        got = bridge.list_sessions("/w")
+        self.assertEqual([(x["session"], x["title"]) for x in got], [("c", "Fix the bug"), ("a", "/hello-marker")])
+        self.assertEqual(got[0]["at"], 2000 * 1000)
+
+    def test_leaves_out_the_chats_own_and_cuts_long_names(self):
+        self.write("a", [{"type": "user", "message": {"content": "y" * 300}}], 1000)
+        self.write("b", [{"type": "user", "message": {"content": "mine"}}], 2000)
+        got = bridge.list_sessions("/w", exclude="b")
+        self.assertEqual([x["session"] for x in got], ["a"])
+        self.assertLessEqual(len(got[0]["title"]), 80)
+
+    def test_no_folder_is_no_conversations(self):
+        self.assertEqual(bridge.list_sessions("/nowhere"), [])
+
+
+# Claude Code writes notices about background tasks into the transcript as user messages
+# (<task-notification>…, seen 2026-12-02): bookkeeping, not something the person wrote.
+NOTICE = ("<task-notification>\n<task-id>b1</task-id>\n<status>stopped</status>\n"
+          "<summary>Background shell command didn't finish</summary>\n</task-notification>")
+
+
+class TaskNotices(unittest.TestCase):
+    def setUp(self):
+        self.home = tempfile.TemporaryDirectory()
+        self.old_home = os.environ.get("HOME")
+        os.environ["HOME"] = self.home.name
+
+    def tearDown(self):
+        os.environ["HOME"] = self.old_home
+        self.home.cleanup()
+
+    def write(self, session, contents):
+        path = bridge.transcript_path(session, "/w")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            for c in contents:
+                f.write(json.dumps({"type": "user", "message": {"role": "user", "content": c}}) + "\n")
+
+    def test_an_imported_chat_leaves_them_out(self):
+        self.write("s", ["Hello", NOTICE])
+        with tempfile.TemporaryDirectory() as st:
+            bridge.import_transcript("s", "/w", st, bridge.View(st))
+            self.assertEqual([r.get("text") for r in records(st) if r["k"] == "user"], ["Hello"])
+
+    def test_they_name_no_conversation(self):
+        self.write("s", [NOTICE, "Plan the launch"])
+        self.assertEqual(bridge.list_sessions("/w")[0]["title"], "Plan the launch")
+
+    def test_a_live_one_shows_nothing(self):
+        with tempfile.TemporaryDirectory() as st:
+            bridge.compact({"type": "user", "message": {"role": "user", "content": NOTICE}}, bridge.View(st))
+            bridge.compact({"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": NOTICE}]}}, bridge.View(st))
+            self.assertEqual(records(st), [])
 
 
 if __name__ == "__main__":

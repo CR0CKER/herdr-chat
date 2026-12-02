@@ -37,7 +37,7 @@ const extra = missing.map((name) => `const ${name} = () => {};`).join("\n");
 const dir = mkdtempSync(join(tmpdir(), "herdr-chat-view-"));
 const modPath = join(dir, "main.mjs");
 writeFileSync(modPath, `${stubs}\n${extra}\n${body}`);
-const { default: Chat, mcpLabel, inputDiffs, foldRows, runSummary, groupLine, liveTitle, namedByPerson, firstTitle, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine, sessionFor, chatRules, ruleText, editLines, mentionAt, fileMatches, blockOutline, plainText, chipMarkdown, fitLabel, fitColumns, keyBindings, tableCell, codeFence, bridgeToStop, panelDrop, bridgeArgs, agentNames, settingKey, switchPlan, agyTerminal, conversationInLog, runsAgy, takeInsert, liveOutput, toolLine } = await import(modPath);
+const { default: Chat, mcpLabel, inputDiffs, foldRows, runSummary, groupLine, liveTitle, namedByPerson, firstTitle, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine, sessionFor, chatRules, ruleText, editLines, mentionAt, fileMatches, blockOutline, plainText, chipMarkdown, fitLabel, fitColumns, keyBindings, tableCell, codeFence, bridgeToStop, panelDrop, bridgeArgs, agentNames, settingKey, switchPlan, agyTerminal, conversationInLog, runsAgy, takeInsert, liveOutput, toolLine, chatCommand, withOwnCommands, resumeItems, terminalArgv } = await import(modPath);
 rmSync(dir, { recursive: true });
 
 const DIR = "/state/s1";
@@ -1583,4 +1583,55 @@ test("a tool row without its input yet says what it does, not undefined", () => 
   assert.equal(toolLine("Read", {}, "/w")[0], "Read");
   assert.equal(toolLine("Read", { file_path: "/w/a.js" }, "/w")[0], "Read a.js");
   assert.equal(toolLine("Grep", { pattern: "foo" }, "/w")[0], "Searched for foo");
+});
+
+// ---- /fork and /resume (the chat's own commands) ----------------------------------------------
+
+test("/fork and /resume are the chat's own, in a Claude chat only", () => {
+  assert.equal(chatCommand("/fork"), "fork");
+  assert.equal(chatCommand("  /resume  "), "resume");
+  assert.equal(chatCommand("/fork now please"), null);
+  assert.equal(chatCommand("/forkx"), null);
+  assert.equal(chatCommand("/fork", "antigravity"), null);
+  assert.equal(chatCommand("/resume", "claude"), "resume");
+});
+
+test("the / menu lists them first, once, in a Claude chat only", () => {
+  const cc = [{ name: "compact", description: "x" }, { name: "resume", description: "Claude Code's" }];
+  const got = withOwnCommands(cc).map((c) => c.name);
+  assert.deepEqual(got, ["fork", "resume", "compact"]);
+  assert.match(withOwnCommands(cc).find((c) => c.name === "resume").description, /earlier conversation/);
+  assert.deepEqual(withOwnCommands(cc, "antigravity").map((c) => c.name), ["compact", "resume"]);
+  assert.deepEqual(withOwnCommands([]).map((c) => c.name), ["fork", "resume"]);
+});
+
+test("/resume's rows: the first message and how long ago", () => {
+  const now = Date.parse("2026-12-02T12:00:00Z");
+  const rows = resumeItems([{ session: "a", title: "Plan the launch", at: now - 3 * 3600e3 }, { session: "b", title: "Fix", at: now - 90e3 }], now);
+  assert.deepEqual(rows.map((r) => [r.session, r.name]), [["a", "Plan the launch"], ["b", "Fix"]]);
+  assert.match(rows[0].description, /3h ago/);
+  assert.match(rows[1].description, /1m ago/);
+});
+
+test("a fork switched to the terminal before its first message starts there as a copy too", () => {
+  assert.deepEqual(terminalArgv({ session: "new", forkFrom: "old" }, false), ["claude", "--resume", "old", "--fork-session", "--session-id", "new"]);
+  assert.deepEqual(terminalArgv({ session: "new", forkFrom: "old" }, true), ["claude", "--resume", "new"]);
+  assert.deepEqual(terminalArgv({ session: "s" }, false), ["claude", "--resume", "s"]);
+});
+
+test("a fork's bridge is told what it copies", () => {
+  const a = bridgeArgs("/b.py", { session: "new", cwd: "/w", forkFrom: "old", importing: true }, "/st");
+  assert.equal(a[a.indexOf("--fork-from") + 1], "old");
+  assert.ok(!bridgeArgs("/b.py", { session: "s", cwd: "/w" }, "/st").includes("--fork-from"));
+  assert.ok(!bridgeArgs("/b.py", { session: "s", cwd: "/w", forkFrom: "old", backend: "antigravity" }, "/st").includes("--fork-from"));
+});
+
+// Enter in the "/" menu goes to the chat itself: /resume's picker opens over an empty composer,
+// whose own submit doesn't fire (2026-12-02: picking a conversation did nothing).
+test("Enter in the / menu is the chat's, on both systems", () => {
+  for (const platform of ["linux", "macos"]) {
+    const b = keyBindings(platform).find((x) => x.keystroke === "enter" && x.context.startsWith("HerdrChatSlash > "));
+    assert.ok(b, platform);
+    assert.equal(b.action, "herdr-chat-slash-enter");
+  }
 });

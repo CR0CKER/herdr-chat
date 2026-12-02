@@ -69,7 +69,7 @@ async function startBridge(cx, opts) {
 
 // The bridge's command line for a chat. A Gemini chat (backend "antigravity") runs Antigravity in
 // Claude Code's place; it has no Claude Code transcript to import.
-export function bridgeArgs(bridge, { session, cwd, resume, importing, mode, model, effort, backend, conversation }, state) {
+export function bridgeArgs(bridge, { session, cwd, resume, importing, mode, model, effort, backend, conversation, forkFrom }, state) {
   const args = ["python3", bridge, "--state", state, "--session", session, "--cwd", cwd];
   const gemini = backendOf(backend) === "antigravity";
   if (gemini) args.push("--backend", "antigravity");
@@ -77,6 +77,8 @@ export function bridgeArgs(bridge, { session, cwd, resume, importing, mode, mode
   // A Gemini chat taking over a conversation from Antigravity's terminal app (agyConversation).
   if (gemini && conversation) args.push("--conversation", conversation);
   if (importing) args.push("--import");
+  // /fork: the conversation this chat copies (the bridge copies it until the copy is written).
+  if (forkFrom && !gemini) args.push("--fork-from", forkFrom);
   if (mode && mode !== "default") args.push("--mode", mode);
   if (model) args.push("--model", model);
   if (effort) args.push("--effort", effort);
@@ -296,6 +298,45 @@ function slashMatches(commands, query) {
   return commands.map((c) => [rank(c), c]).filter(([r]) => r >= 0)
     .sort((a, b) => a[0] - b[0] || a[1].name.localeCompare(b[1].name)).map(([, c]) => c);
 }
+// The chat's own commands, answered here rather than sent: /fork (a copy of this conversation in a
+// new tab) and /resume (an earlier conversation of this folder in a new tab). Claude chats only.
+const OWN_COMMANDS = [
+  { name: "fork", description: "Continue a copy of this conversation in a new tab" },
+  { name: "resume", description: "Open an earlier conversation from this folder in a new tab" },
+];
+function chatCommand(text, backend) {
+  if (backendOf(backend) !== "claude") return null;
+  const m = /^\/(fork|resume)$/.exec(String(text ?? "").trim());
+  return m ? m[1] : null;
+}
+function withOwnCommands(commands, backend) {
+  const list = commands ?? [];
+  if (backendOf(backend) !== "claude") return list;
+  const own = new Set(OWN_COMMANDS.map((c) => c.name));
+  return [...OWN_COMMANDS, ...list.filter((c) => !own.has(c.name))];
+}
+// "5m ago", "3h ago", "2d ago".
+function ago(at, now = Date.now()) {
+  const m = Math.max(0, Math.floor((now - at) / 60000));
+  return m < 1 ? "just now" : m < 60 ? `${m}m ago` : m < 48 * 60 ? `${Math.floor(m / 60)}h ago` : `${Math.floor(m / 1440)}d ago`;
+}
+// /resume's picker rows (the bridge's list: {session, title, at}), shown in the "/" menu.
+function resumeItems(list, now = Date.now()) {
+  return (list ?? []).map((x) => ({ name: x.title, description: ago(x.at, now), session: x.session }));
+}
+// Whether Claude Code has a transcript of the session (a fork has none until its first message).
+async function transcriptExists(session, cwd) {
+  const path = `${home()}/.claude/projects/${String(cwd ?? "").replace(/[^A-Za-z0-9]/g, "-")}/${session}.jsonl`;
+  try { return (await exec("test", ["-e", path])).code === 0; } catch { return false; }
+}
+
+// The terminal app's command line for a chat: a fork not yet written starts there as a copy too.
+function terminalArgv(meta, copied) {
+  return meta.forkFrom && !copied
+    ? ["claude", "--resume", meta.forkFrom, "--fork-session", "--session-id", meta.session]
+    : ["claude", "--resume", meta.session];
+}
+
 const SLASH_ROWS = 8; // rows the menu shows at once; the list slides to keep the choice in view
 
 // Files dragged from the files panel (herdr-macos-theme's files-md). Herdr's drag_paths drag is
@@ -594,6 +635,9 @@ function keyBindings(platform) {
     { keystroke: "down", action: "herdr-chat-slash-down", context: `HerdrChatSlash > ${c}` },
     { keystroke: "tab", action: "herdr-chat-slash-fill", context: `HerdrChatSlash > ${c}` },
     { keystroke: "escape", action: "herdr-chat-slash-close", context: `HerdrChatSlash > ${c}` },
+    // Enter picks or sends from the menu: /resume's picker opens over an empty composer, whose own
+    // submit doesn't fire then (2026-12-02).
+    { keystroke: "enter", action: "herdr-chat-slash-enter", context: `HerdrChatSlash > ${c}` },
   ]),
   ];
 }
@@ -854,7 +898,7 @@ function runSummary(run) {
     run.failed ? `${run.failed} failed` : null].filter(Boolean).join(" · ");
 }
 
-export { toolLine, liveOutput, mcpLabel, inputDiffs, foldRows, runSummary, groupLine, liveTitle, namedByPerson, firstTitle, panelDrop, mentionAt, fileMatches, editLines, chatRules, ruleText, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine, sessionFor, blockOutline, plainText, chipMarkdown, fitLabel, fitColumns, keyBindings, tableCell };
+export { chatCommand, withOwnCommands, resumeItems, terminalArgv, toolLine, liveOutput, mcpLabel, inputDiffs, foldRows, runSummary, groupLine, liveTitle, namedByPerson, firstTitle, panelDrop, mentionAt, fileMatches, editLines, chatRules, ruleText, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine, sessionFor, blockOutline, plainText, chipMarkdown, fitLabel, fitColumns, keyBindings, tableCell };
 export default class Chat extends View {
   init(_props, cx) {
     const p = props() ?? {};
@@ -893,7 +937,7 @@ export default class Chat extends View {
     this.slashTop = 0;
     this.input.on("change", (_e, cx) => {
       const v = this.input.value();
-      if (v !== this.slashText) { this.slashText = v; this.slashSel = 0; this.slashTop = 0; cx.notify(); }
+      if (v !== this.slashText) { this.slashText = v; this.slashSel = 0; this.slashTop = 0; if (v) this.picker = null; cx.notify(); }
       // The @ file picker follows the word after an @ at the cursor.
       const mention = mentionAt(v, this.input.selected_range?.()?.end ?? v.length);
       if (JSON.stringify(mention) !== JSON.stringify(this.mention)) { this.mention = mention; this.fileSel = 0; this.fileTop = 0; cx.notify(); }
@@ -1123,7 +1167,7 @@ export default class Chat extends View {
         // tab by one running the terminal app on the same session, in the chat's folder.
         await this.stopChat(cx, meta);
         // No name: the terminal app's own title names the tab again (unless the person named it).
-        const fresh = await this.replaceTab(cx, tab, { folder: meta.cwd, argv: ["claude", "--resume", meta.session] }, null, meta.autoName);
+        const fresh = await this.replaceTab(cx, tab, { folder: meta.cwd, argv: terminalArgv(meta, await transcriptExists(meta.session, meta.cwd)) }, null, meta.autoName);
         await saveMeta({ ...meta, ...fresh, mode: "terminal", bridge: null });
       } else {
         // Terminal → chat: only between turns, on the session the tab runs (see sessionFor).
@@ -1143,8 +1187,9 @@ export default class Chat extends View {
         // A bridge of this chat still running while its tab was a terminal is an orphan (one an
         // earlier switch lost track of): it would hold the session, so it goes first.
         await stopRecordedBridge(cx, { session, chat });
-        const bridge = await startBridge(cx, { session, chat, cwd, ...fresh, resume, importing: resume, mode: defaultMode(), model: lastModel(), effort: lastEffort() });
-        await saveMeta({ session, chat, cwd, ...fresh, bridge, mode: "chat" });
+        const forkFrom = meta?.session === session ? meta.forkFrom : undefined; // a fork's origin stays with it
+        const bridge = await startBridge(cx, { session, chat, cwd, ...fresh, resume, importing: resume, forkFrom, mode: defaultMode(), model: lastModel(), effort: lastEffort() });
+        await saveMeta({ session, chat, cwd, ...fresh, bridge, mode: "chat", ...(forkFrom ? { forkFrom } : {}) });
       }
     } catch (e) {
       notify({ title: "Couldn't switch", body: String(e?.message ?? e), level: "error" });
@@ -1472,10 +1517,12 @@ export default class Chat extends View {
 
   // The "/" menu's commands for the composer's text, or null when it is closed.
   slashList() {
+    // /resume's picker: earlier conversations in place of commands, until one is chosen or Esc.
+    if (this.picker) return this.picker.items.length ? this.picker.items : null;
     const v = this.slashText;
     // Names only from the session's start (system/init) until the bridge has asked for descriptions
     // (a bridge started by an older version of this mod never does).
-    const commands = this.commands?.length ? this.commands : (this.initCommands ?? []);
+    const commands = withOwnCommands(this.commands?.length ? this.commands : (this.initCommands ?? []), this.meta?.backend);
     if (!commands.length || !/^\/\S*$/.test(v) || v === this.slashClosed) return null;
     const list = slashMatches(commands, v.slice(1));
     return list.length ? list : null;
@@ -1490,6 +1537,7 @@ export default class Chat extends View {
 
   // Puts "/name " in the composer, to add arguments before sending.
   slashFill(command, cx) {
+    if (command.session) { this.openSession(command, cx); return; }
     const v = `/${command.name} `;
     this.input.set_value(v);
     this.input.set_selected_range({ start: v.length, end: v.length });
@@ -1601,7 +1649,7 @@ export default class Chat extends View {
     }
   }
 
-  slashClose(cx) { this.slashClosed = this.slashText; cx.notify(); }
+  slashClose(cx) { this.picker = null; this.slashClosed = this.slashText; cx.notify(); }
 
   // mode: while Claude works, "steer" (Enter: into this turn, at its next step) or "queue"
   // (Alt+Enter: a turn of its own after this one). Idle, a message is sent as it is.
@@ -1624,8 +1672,17 @@ export default class Chat extends View {
     if (file) { this.pickFile(file, cx); return; } // Enter in the @ picker picks, it doesn't send
     this.recall = null;
     const chosen = this.slashList()?.[this.slashSel];
+    if (chosen?.session) { this.openSession(chosen, cx); return; }
     const text = chosen ? `/${chosen.name}` : composedText(this.input).trim();
     if (!text) return;
+    const own = chatCommand(text, this.meta?.backend);
+    if (own) {
+      this.input.set_value("");
+      this.slashText = "";
+      cx.spawn(async (cx) => (own === "fork" ? this.forkChat(cx) : this.openResume(cx)));
+      cx.notify();
+      return;
+    }
     if (!chosen && text.startsWith("!")) { this.runShell(text.slice(1).trim(), cx); return; }
     this.input.set_value("");
     this.stick = this.follow = true;
@@ -1820,6 +1877,66 @@ export default class Chat extends View {
     else if (n === (always ? 3 : 2)) this.decline(it);
   }
 
+  // ---- /fork and /resume ---------------------------------------------------------------------
+
+  // /resume: this folder's earlier conversations (the bridge lists them) in the "/" menu's place.
+  async openResume(cx) {
+    try {
+      const r = await exec("python3", [bridgePath(), "--sessions", this.cwd, this.meta?.session ?? ""], { timeout: 15000 });
+      if (r.code !== 0) throw new Error(r.stderr || "Couldn't list the conversations");
+      const items = resumeItems(JSON.parse(r.stdout || "[]"));
+      if (!items.length) { notify({ title: "No earlier conversations", body: "Claude Code has none for this folder.", level: "info" }); return; }
+      this.picker = { items };
+      this.slashSel = 0; this.slashTop = 0;
+      this.input.focus();
+    } catch (e) {
+      notify({ title: "Couldn't list the conversations", body: String(e?.message ?? e), level: "error" });
+    }
+    cx.notify();
+  }
+
+  // A conversation chosen in /resume: a new chat tab on it, its history shown.
+  openSession(item, cx) {
+    this.picker = null;
+    cx.notify();
+    cx.spawn(async (cx) => this.newChatTab(cx, { session: item.session, resume: true, importing: true, name: item.name.slice(0, 40) }));
+  }
+
+  // /fork: a new chat tab continuing a copy of this conversation (Claude Code copies it under the
+  // new chat's id with its first message; this chat goes on as it was).
+  async forkChat(cx) {
+    const m = this.meta;
+    if (!m?.session) return;
+    // A fork not yet written has nothing of its own: it copies what it copies.
+    const source = (await transcriptExists(m.session, m.cwd)) ? m.session : m.forkFrom;
+    if (!source || !(await transcriptExists(source, m.cwd))) {
+      notify({ title: "Nothing to fork yet", body: "Send a message first.", level: "info" });
+      return;
+    }
+    await this.newChatTab(cx, { session: uuid(), forkFrom: source, resume: false, importing: true, name: "Fork" });
+  }
+
+  // A chat tab in this chat's space and folder, with this chat's mode, model and effort.
+  async newChatTab(cx, { session, resume, importing, forkFrom, name }) {
+    try {
+      const m = this.meta ?? {};
+      const space = spaces().find((s) => s.id === m.space) ?? spaces().find((s) => s.active);
+      if (!space) throw new Error("No space for the new chat");
+      const cwd = m.cwd ?? this.cwd;
+      await exec("mkdir", ["-p", `${stateDir(session)}/inbox`]);
+      const before = new Set((space.tabs ?? []).map((t) => t.id));
+      run("tab.new", { name, mod: "herdr-chat", props: { session, cwd }, space: space.id, focus: true });
+      let tab = null;
+      await until(cx, () => (tab = (spaces().find((s) => s.id === space.id)?.tabs ?? []).find((t) => !before.has(t.id))?.id ?? null), 4000);
+      if (!tab) throw new Error("The chat tab didn't appear");
+      const bridge = await startBridge(cx, { session, cwd, space: space.id, tab, resume, importing, forkFrom,
+        mode: this.mode, model: this.currentModel, effort: this.currentEffort });
+      await saveMeta({ session, cwd, space: space.id, tab, bridge, mode: "chat", ...(forkFrom ? { forkFrom } : {}) });
+    } catch (e) {
+      notify({ title: forkFrom ? "Couldn't fork the chat" : "Couldn't open the conversation", body: String(e?.message ?? e), level: "error" });
+    }
+  }
+
   async resume(cx) {
     const m = this.meta;
     if (!m) return;
@@ -1987,6 +2104,7 @@ export default class Chat extends View {
       .on_action("herdr-chat-slash-down", (_e, cx) => this.slashMove(1, cx))
       .on_action("herdr-chat-slash-fill", (_e, cx) => { const c = this.slashList()?.[this.slashSel]; if (c) this.slashFill(c, cx); })
       .on_action("herdr-chat-slash-close", (_e, cx) => this.slashClose(cx))
+      .on_action("herdr-chat-slash-enter", (_e, cx) => this.submit(cx))
       .on_action("herdr-chat-queue", (_e, cx) => this.submit(cx, "queue"))
       .on_action("herdr-chat-newline", (_e, cx) => this.newline(cx))
       .on_mouse_down("left", (_e, cx) => { this.pressedAt = Date.now(); cx.stop_propagation(); })
@@ -2321,12 +2439,14 @@ export default class Chat extends View {
           .when(at === this.slashSel, (el) => el.bg(tint(t.accent, 0.14)))
           .hover((s) => s.bg(tint(t.foreground, 0.08)))
           .on_click((_e, cx) => this.slashFill(c, cx))
-          .child(div().flex_none().font_bold().child(`/${c.name}`))
+          .child(c.session ? div().flex_1().min_w(0).truncate().child(c.name) : div().flex_none().font_bold().child(`/${c.name}`))
           .when(Boolean(c.hint), (el) => el.child(div().flex_none().text_color(t.dim).child(c.hint)))
-          .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(t.dim).child(c.description ?? ""));
+          .child((c.session ? div().flex_none() : div().flex_1().min_w(0).truncate()).text_size(12.5).text_color(t.dim).child(c.description ?? ""));
       }))
       .child(div().px(10).pt(4).pb(2).text_size(12).text_color(t.dim)
-        .child(`${list.length} command${list.length === 1 ? "" : "s"} · ↑↓ choose · Tab fills in · Enter sends · Esc closes`));
+        .child(this.picker
+          ? `${list.length} earlier conversation${list.length === 1 ? "" : "s"} in this folder · ↑↓ choose · Enter opens in a new tab · Esc closes`
+          : `${list.length} command${list.length === 1 ? "" : "s"} · ↑↓ choose · Tab fills in · Enter sends · Esc closes`));
   }
 
   // `i` is the row's place, or (`nested`) the id of a row inside a folded run.

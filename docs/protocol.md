@@ -125,6 +125,14 @@ turn, a resumed session):
   `{tool_use_id: {text, lines}}`, replaced whole and emptied when the task ends or a bridge starts.
   The tool row shows them under its title while it runs, with "… N earlier lines". Commands under
   ~3 s show only the spinner.
+- `/fork` and `/resume` (checked 2026-12-02, 2.1.333) are the chat's own, not sent. A fork is
+  `--resume <old> --fork-session --session-id <new>`: Claude Code accepts our id, keeps the
+  context and leaves the original alone, but writes the copy's transcript only with its first
+  message. So the chat's record keeps `forkFrom`, and the bridge (`--fork-from`) starts it as a copy,
+  showing the original's history, until `<new>.jsonl` exists; the terminal switch does the same.
+  `/resume` lists `~/.claude/projects/<cwd as a key>/*.jsonl` (`bridge.py --sessions <cwd>
+  [<exclude>]`: newest first, named by the first message as the import reads it, empty ones left
+  out) in the "/" menu's place, and opens the chosen one in a new tab (`--resume --import`).
 
 ## Antigravity (Gemini chats), ACP
 
