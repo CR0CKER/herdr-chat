@@ -1625,3 +1625,13 @@ test("a fork's bridge is told what it copies", () => {
   assert.ok(!bridgeArgs("/b.py", { session: "s", cwd: "/w" }, "/st").includes("--fork-from"));
   assert.ok(!bridgeArgs("/b.py", { session: "s", cwd: "/w", forkFrom: "old", backend: "antigravity" }, "/st").includes("--fork-from"));
 });
+
+// Enter in the "/" menu goes to the chat itself: /resume's picker opens over an empty composer,
+// whose own submit doesn't fire (2026-12-02: picking a conversation did nothing).
+test("Enter in the / menu is the chat's, on both systems", () => {
+  for (const platform of ["linux", "macos"]) {
+    const b = keyBindings(platform).find((x) => x.keystroke === "enter" && x.context.startsWith("HerdrChatSlash > "));
+    assert.ok(b, platform);
+    assert.equal(b.action, "herdr-chat-slash-enter");
+  }
+});

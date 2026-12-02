@@ -635,6 +635,9 @@ function keyBindings(platform) {
     { keystroke: "down", action: "herdr-chat-slash-down", context: `HerdrChatSlash > ${c}` },
     { keystroke: "tab", action: "herdr-chat-slash-fill", context: `HerdrChatSlash > ${c}` },
     { keystroke: "escape", action: "herdr-chat-slash-close", context: `HerdrChatSlash > ${c}` },
+    // Enter picks or sends from the menu: /resume's picker opens over an empty composer, whose own
+    // submit doesn't fire then (2026-12-02).
+    { keystroke: "enter", action: "herdr-chat-slash-enter", context: `HerdrChatSlash > ${c}` },
   ]),
   ];
 }
@@ -2101,6 +2104,7 @@ export default class Chat extends View {
       .on_action("herdr-chat-slash-down", (_e, cx) => this.slashMove(1, cx))
       .on_action("herdr-chat-slash-fill", (_e, cx) => { const c = this.slashList()?.[this.slashSel]; if (c) this.slashFill(c, cx); })
       .on_action("herdr-chat-slash-close", (_e, cx) => this.slashClose(cx))
+      .on_action("herdr-chat-slash-enter", (_e, cx) => this.submit(cx))
       .on_action("herdr-chat-queue", (_e, cx) => this.submit(cx, "queue"))
       .on_action("herdr-chat-newline", (_e, cx) => this.newline(cx))
       .on_mouse_down("left", (_e, cx) => { this.pressedAt = Date.now(); cx.stop_propagation(); })
