@@ -1,6 +1,6 @@
 # Claude Chat View
 
-Last updated: 2026-12-02 03:04 PM CET
+Last updated: 2026-12-02 05:22 PM CET
 
 [![CI](https://github.com/CR0CKER/herdr-chat/actions/workflows/ci.yml/badge.svg)](https://github.com/CR0CKER/herdr-chat/actions/workflows/ci.yml)
 [![License: Apache-2.0](https://img.shields.io/github/license/CR0CKER/herdr-chat)](LICENSE)
@@ -54,7 +54,9 @@ Claude Chat View is unofficial. It is not affiliated with Anthropic or Herdr.
   composer and where you wrote it in the sent message. Click a sent chip to see the block with its
   children and its page. Claude gets the reference as you pasted it. Needs Logseq running with its
   API server on, and its token in `$LOGSEQ_API_TOKEN` or, on macOS, the Keychain (service
-  `logseq-api-token`); without them the reference shows as pasted, with the reason.
+  `logseq-api-token`); without them the reference shows as pasted, with the reason. The
+  [inbox panel](https://github.com/CR0CKER/herdr-inbox)'s link icon on a TODO puts its reference
+  straight into the composer of the chat shown beside it, as a chip.
 - **Modes, model and effort.** The mode button (or Shift+Tab) switches between Ask first, Accept
   edits, Auto and Plan. The model button shows the model and effort in use ("Opus 5.5 · High") and
   changes either for this chat. New chats start with your last choices.

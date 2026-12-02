@@ -312,6 +312,19 @@ function panelDrop(drag, pressedAt, now) {
   return paths.length ? paths : null;
 }
 
+// A Logseq block reference sent to the chat by another panel: herdr-inbox's link icon on a TODO
+// (2026-12-02) shares {text, tab, at} under INSERT, naming the chat tab shown beside it. That chat
+// takes it into its composer, as a chip: once, while fresh (a chat opened later doesn't), and only
+// a single ((uuid)) (shared state is open to every mod; nothing else may type into the composer).
+const INSERT = "herdr-chat.insert";
+const INSERT_MS = 15000;
+const ONE_BLOCK_REF = /^\(\([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\)\)$/i;
+export function takeInsert(req, tab, takenAt, now) {
+  if (!req || typeof req.text !== "string" || typeof req.at !== "number" || !tab || req.tab !== tab) return null;
+  if (req.at <= (takenAt ?? 0) || now - req.at > INSERT_MS) return null;
+  return ONE_BLOCK_REF.test(req.text) ? req.text : null;
+}
+
 // A user message's @ file references (as the composer writes them for dropped and pasted files:
 // @path, or @"path" with \" inside), split from its text: the bubble shows them as cards. Only
 // a reference at the start or after a space, and naming something with a "/" or "." in it, counts
@@ -963,6 +976,19 @@ export default class Chat extends View {
         for (const uuid of this.blockQueue.splice(0)) await this.logseqBlock(uuid, cx).done;
       }
     });
+    // A block reference another panel sent (see takeInsert): render wakes this when INSERT changes.
+    this.insertSeen = 0;
+    cx.spawn(async (cx) => {
+      for (;;) {
+        await new Promise((wake) => { this.wakeInsert = wake; });
+        const req = shared(INSERT);
+        const text = takeInsert(req, this.meta?.tab, this.insertTaken, Date.now());
+        if (!text) continue;
+        this.insertTaken = req.at;
+        setShared(INSERT, null);
+        await this.insertRef(text, cx);
+      }
+    });
     // Since you left: whether this chat's tab is the one shown (unknown tab: counted as shown).
     cx.spawn(async (cx) => {
       for (;;) {
@@ -1496,6 +1522,17 @@ export default class Chat extends View {
     this.dropFiles(paths, cx);
   }
 
+  // A block reference at the cursor, with a space either side, then as a chip (blockRefsToChips).
+  async insertRef(text, cx) {
+    const v = this.input.value();
+    const { start, end } = this.input.selected_range();
+    const before = v.slice(0, start), after = v.slice(end);
+    this.input.replace(`${before && !/\s$/.test(before) ? " " : ""}${text}${/^\s/.test(after) ? "" : " "}`);
+    this.input.focus();
+    cx.notify();
+    await this.blockRefsToChips(cx);
+  }
+
   // Files as @ reference chips at the cursor (see dropFiles).
   insertFiles(files, cx) {
     const root = (this.cwd ?? "").replace(/\/+$/, "");
@@ -1783,6 +1820,9 @@ export default class Chat extends View {
   render() {
     const t = theme();
     if (!this.session) return div();
+    // Another panel sent a block reference (setShared re-renders every mod): the loop in init takes it.
+    const req = shared(INSERT);
+    if (req?.at && req.at !== this.insertSeen) { this.insertSeen = req.at; this.wakeInsert?.(); }
     // Nothing until the history is read: an empty "What can I help with?" would flash first.
     if (!this.loaded) return div().size_full().bg(t.background);
     const { items, working, running, ended } = this.model();

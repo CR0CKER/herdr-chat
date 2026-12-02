@@ -37,7 +37,7 @@ const extra = missing.map((name) => `const ${name} = () => {};`).join("\n");
 const dir = mkdtempSync(join(tmpdir(), "herdr-chat-view-"));
 const modPath = join(dir, "main.mjs");
 writeFileSync(modPath, `${stubs}\n${extra}\n${body}`);
-const { default: Chat, mcpLabel, inputDiffs, foldRows, runSummary, groupLine, liveTitle, namedByPerson, firstTitle, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine, sessionFor, chatRules, ruleText, editLines, mentionAt, fileMatches, blockOutline, plainText, chipMarkdown, fitLabel, fitColumns, keyBindings, tableCell, codeFence, bridgeToStop, panelDrop, bridgeArgs, agentNames, settingKey, switchPlan, agyTerminal, conversationInLog, runsAgy } = await import(modPath);
+const { default: Chat, mcpLabel, inputDiffs, foldRows, runSummary, groupLine, liveTitle, namedByPerson, firstTitle, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine, sessionFor, chatRules, ruleText, editLines, mentionAt, fileMatches, blockOutline, plainText, chipMarkdown, fitLabel, fitColumns, keyBindings, tableCell, codeFence, bridgeToStop, panelDrop, bridgeArgs, agentNames, settingKey, switchPlan, agyTerminal, conversationInLog, runsAgy, takeInsert } = await import(modPath);
 rmSync(dir, { recursive: true });
 
 const DIR = "/state/s1";
@@ -1535,3 +1535,24 @@ test("the conversation an agy runs is the last its log names", () => {
   assert.equal(conversationInLog("I1202 nothing here"), null);
   assert.equal(conversationInLog(null), null);
 });
+
+// A block reference the inbox panel's link icon sends to the chat shown beside it (herdr-inbox,
+// 2026-12-02), under the shared key herdr-chat.insert: {text, tab, at}.
+test("the chat whose tab the inbox named takes its block reference, once and while fresh", () => {
+  const ref = "((6650f2a1-1b2c-4d5e-8f90-a1b2c3d4e5f6))";
+  const req = { text: ref, tab: "tb1", at: 10_000 };
+  assert.equal(takeInsert(req, "tb1", 0, 10_500), ref);
+  assert.equal(takeInsert(req, "tb2", 0, 10_500), null);       // another chat
+  assert.equal(takeInsert(req, "tb1", 10_000, 10_500), null);  // taken already
+  assert.equal(takeInsert(req, "tb1", 0, 10_000 + 60_000), null); // stale (the chat opened later)
+  assert.equal(takeInsert(null, "tb1", 0, 10_500), null);
+});
+
+test("only Logseq block references are taken from the inbox, never other text", () => {
+  const at = { tab: "tb1", at: 10_000 };
+  assert.equal(takeInsert({ ...at, text: "rm -rf ~" }, "tb1", 0, 10_500), null);
+  assert.equal(takeInsert({ ...at, text: "((not-a-uuid))" }, "tb1", 0, 10_500), null);
+  const two = "((6650f2a1-1b2c-4d5e-8f90-a1b2c3d4e5f6)) ((7750f2a1-1b2c-4d5e-8f90-a1b2c3d4e5f6))";
+  assert.equal(takeInsert({ ...at, text: two }, "tb1", 0, 10_500), null); // one reference per click
+});
+
