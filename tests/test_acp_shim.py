@@ -355,6 +355,116 @@ class StartSettings(unittest.TestCase):
         self.assertEqual(h.out[-1]["response"]["subtype"], "error")
 
 
+# What agy 1.5.21 streams when Google refuses the model for the key (2026-12-02, every Gemini 4
+# model with the org key), then ends the prompt with end_turn.
+REFUSAL = ("\n\u26a0 agent executor error: generating and executing: Error 403, Message: Request rejected in "
+           "accordance with our terms of use and policies., Status: PERMISSION_DENIED, Details: []")
+
+
+class RefusedModels(unittest.TestCase):
+    """A model agy lists but Google refuses for the key: the chat moves to one that answers."""
+
+    def chat(self, d, model="gemini-4-neon"):
+        state = os.path.join(d, "chat-1")
+        os.makedirs(state, exist_ok=True)
+        h = Harness(state=state)
+        h.t.opened(OPENED, announce=False)
+        h.t.start_settings(None, model, None, done=h.t.announce)
+        for s in [s for s in h.sent if s["method"] == "session/set_config_option"]:
+            s["reply"]({}, None)
+        h.out.clear()
+        return h
+
+    def refuse_turn(self, h):
+        h.t.from_agent_update({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": REFUSAL}})
+        h.answer("session/prompt", {"stopReason": "end_turn"})
+
+    def test_a_refused_model_is_left_for_the_default_and_the_message_sent_again(self):
+        with tempfile.TemporaryDirectory() as d:
+            h = self.chat(d)
+            self.assertEqual(h.t.model, "gemini-4-neon")
+            h.say("which model is this?")
+            self.refuse_turn(h)
+            switch = h.sent[-1]
+            self.assertEqual((switch["method"], switch["params"]["configId"], switch["params"]["value"]),
+                             ("session/set_config_option", "model", "gemini-3.1-pro"))
+            switch["reply"]({}, None)
+            self.assertEqual(h.sent[-1]["method"], "session/prompt")
+            self.assertEqual(h.sent[-1]["params"]["prompt"], [{"type": "text", "text": "which model is this?"}])
+            # The chat is told why and shows the new model; the turn goes on (no result, no idle yet).
+            notes = [e["response"]["error"] for e in h.out if e["type"] == "control_response"]
+            self.assertEqual(len(notes), 1)
+            self.assertIn("Gemini 4 Neon", notes[0])
+            self.assertIn("Gemini 3.1 Pro", notes[0])
+            self.assertIn({"type": "system", "subtype": "status", "model": "gemini-3.1-pro"}, h.out)
+            self.assertNotIn("result", [e["type"] for e in h.out])
+            h.t.from_agent_update({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "3.1 Pro"}})
+            h.answer("session/prompt", {"stopReason": "end_turn"})
+            self.assertEqual([e["type"] for e in h.out].count("result"), 1)
+            self.assertEqual(h.t.model, "gemini-3.1-pro")
+
+    def test_the_next_chat_starts_on_a_model_that_answers_and_marks_the_refused_one(self):
+        with tempfile.TemporaryDirectory() as d:
+            h = self.chat(d)
+            h.say("hi")
+            self.refuse_turn(h)
+            h2 = self.chat(d)  # the chat's last model is still Neon (the person picked it)
+            self.assertEqual(h2.t.model, "gemini-3.1-pro")
+            self.assertFalse([s for s in h2.sent if s["method"] == "session/set_config_option"
+                              and s["params"]["value"] == "gemini-4-neon"])
+            h2.t.init_request = "init-1"
+            h2.t.answer_init()
+            names = {m["value"]: m["displayName"] for m in h2.out[-1]["response"]["response"]["models"]}
+            self.assertIn("refused", names["gemini-4-neon"])
+            self.assertEqual(names["gemini-3.1-pro"], "Gemini 3.1 Pro")
+
+    def test_when_every_model_is_refused_it_says_so_and_ends_the_turn(self):
+        with tempfile.TemporaryDirectory() as d:
+            h = self.chat(d)
+            h.say("hi")
+            self.refuse_turn(h)
+            h.sent[-1]["reply"]({}, None)  # switched to 3.1 Pro, sent again
+            self.refuse_turn(h)            # refused too: no third try
+            self.assertEqual(h.sent[-1]["method"], "session/prompt")
+            self.assertEqual([e["type"] for e in h.out].count("result"), 1)
+            self.assertIn("refused", [e for e in h.out if e["type"] == "control_response"][-1]["response"]["error"])
+
+    def test_a_model_that_answers_again_is_no_longer_marked(self):
+        with tempfile.TemporaryDirectory() as d:
+            h = self.chat(d)
+            h.say("hi")
+            self.refuse_turn(h)
+            h.sent[-1]["reply"]({}, None)
+            h.answer("session/prompt", {"stopReason": "end_turn"})
+            # The person picks Neon again (access granted, say) and it answers.
+            h.t.from_chat({"type": "control_request", "request_id": "r9", "request": {"subtype": "set_model", "model": "gemini-4-neon"}})
+            h.sent[-1]["reply"]({}, None)
+            h.say("hi again")
+            h.t.from_agent_update({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Hello"}})
+            h.answer("session/prompt", {"stopReason": "end_turn"})
+            self.assertEqual(self.chat(d).t.model, "gemini-4-neon")
+
+    def test_the_terminal_app_gets_the_model_and_mode_in_use(self):
+        """acp.json holds them for the switch to agy (which otherwise starts on its own model:
+        Gemini 4 Neon, refused, 2026-12-02)."""
+        with tempfile.TemporaryDirectory() as d:
+            h = self.chat(d)
+            h.say("hi")
+            self.refuse_turn(h)
+            h.sent[-1]["reply"]({}, None)
+            h.t.from_agent_update({"sessionUpdate": "current_mode_update", "currentModeId": "accept-edits"})
+            with open(os.path.join(h.t.state, "acp.json")) as f:
+                saved = json.load(f)
+            self.assertEqual(saved, {"sessionId": "acp-1", "model": "gemini-3.1-pro", "mode": "accept-edits"})
+
+    def test_the_view_shows_the_model_the_translator_moved_to(self):
+        with tempfile.TemporaryDirectory() as d:
+            view = bridge.View(d)
+            bridge.compact({"type": "system", "subtype": "status", "model": "gemini-3.1-pro"}, view)
+            self.assertIn({"k": "model", "model": "gemini-3.1-pro"},
+                          [{k: r[k] for k in ("k", "model") if k in r} for r in bridge.view_records(d)])
+
+
 class Importing(unittest.TestCase):
     """A conversation from Antigravity's terminal app opened as a chat: its history is shown."""
 
@@ -376,6 +486,15 @@ class Importing(unittest.TestCase):
                     for r in bridge.view_records(d) if r["k"] in ("user", "assistant", "tool_result")]
         self.assertEqual(recs, [("user", "Reply OK."), ("assistant", ["OK."]), ("user", "Read note.txt"),
                                 ("assistant", ["Read"]), ("tool_result", "1: hello"), ("assistant", ["It says hello"])])
+
+    def test_the_chat_starts_its_view_over_once_the_replay_begins(self):
+        """Not before: a conversation agy can't load leaves the chat's view as it was."""
+        h = Harness()
+        h.t.loading, h.t.importing = True, True
+        for text in ("a", "b"):
+            h.t.from_agent_update({"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": text}})
+        self.assertEqual(h.out[0], {"type": "system", "subtype": "history_replay"})
+        self.assertEqual(sum(e.get("subtype") == "history_replay" for e in h.out), 1)
 
     def test_without_importing_the_replay_stays_hidden(self):
         h = Harness()
@@ -432,6 +551,12 @@ FAKE_AGY = textwrap.dedent('''\
         if meth == "initialize": send({"jsonrpc": "2.0", "id": m["id"], "result": {"protocolVersion": 1}})
         elif meth == "authenticate": send({"jsonrpc": "2.0", "id": m["id"], "result": {"key": os.environ.get("GEMINI_API_KEY") == "test-key"}})
         elif meth == "session/new": send({"jsonrpc": "2.0", "id": m["id"], "result": {"sessionId": "fake-1"}})
+        elif meth == "session/load":  # replays the conversation, as agy does, then answers
+            for kind, text in (("user_message_chunk", "old question"), ("agent_message_chunk", "old answer"),
+                               ("user_message_chunk", "typed in agy"), ("agent_message_chunk", "BANANA")):
+                send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": m["params"]["sessionId"],
+                      "update": {"sessionUpdate": kind, "content": {"type": "text", "text": text}}}})
+            send({"jsonrpc": "2.0", "id": m["id"], "result": {}})
         elif meth == "session/prompt":
             prompt_id = m["id"]
             send({"jsonrpc": "2.0", "id": "p1", "method": "session/request_permission", "params": {
@@ -494,6 +619,47 @@ class EndToEnd(unittest.TestCase):
             self.assertEqual(shim.saved_session(d), "fake-1")
             # The key went to the agent's environment, never into what the bridge logs.
             self.assertNotIn("test-key", json.dumps(events))
+
+
+class BridgeEndToEnd(unittest.TestCase):
+    """bridge.py with the real shim and a fake agy: an agy conversation switched to the chat it
+    came from. Its view is rebuilt from the replay, the stale copy gone (2026-12-02: the history
+    showed twice, then a name clash in bridge.py's main left the chat empty)."""
+
+    def test_switching_back_rebuilds_the_chat_from_the_conversation(self):
+        with tempfile.TemporaryDirectory() as d:
+            state = os.path.join(d, "chat-1")
+            os.makedirs(os.path.join(state, "inbox"))
+            with open(os.path.join(state, "view-0001.jsonl"), "w") as f:
+                f.write(json.dumps({"k": "user", "text": "old question", "at": 1}) + "\n")
+            agy = os.path.join(d, "agy")
+            with open(agy, "w") as f:
+                f.write(f"#!{sys.executable}\n" + FAKE_AGY)
+            os.chmod(agy, 0o755)
+            env = {**os.environ, "GEMINI_API_KEY": "test-key", "FAKE_LOG": os.path.join(d, "agy.log"),
+                   "HERDR_CHAT_AGY": agy}
+            p = subprocess.Popen([sys.executable, os.path.join(MOD, "bridge.py"), "--state", state, "--session", "chat-1",
+                                  "--cwd", d, "--backend", "antigravity", "--resume", "--conversation", "conv-9", "--import"],
+                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, env=env)
+            try:
+                texts = []
+                for _ in range(100):
+                    recs = bridge.view_records(state)
+                    texts = [r.get("text") or "".join(b.get("text", "") for b in r.get("blocks", []))
+                             for r in recs if r["k"] in ("user", "assistant")]
+                    if "BANANA" in texts and any(r["k"] == "init" for r in recs):
+                        break
+                    time.sleep(0.1)
+                self.assertEqual(texts, ["old question", "old answer", "typed in agy", "BANANA"])
+                self.assertEqual(recs[0]["k"], "bridge")  # the chat sees its bridge running
+                self.assertEqual(recs[0]["event"], "start")
+                self.assertIsNotNone(bridge.view_generation(state))
+                with open(os.path.join(state, "acp.json")) as f:
+                    self.assertEqual(json.load(f)["sessionId"], "conv-9")
+            finally:
+                p.terminate()
+                _, err = p.communicate(timeout=10)
+            self.assertNotIn("Traceback", err)
 
 
 if __name__ == "__main__":

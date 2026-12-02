@@ -1,6 +1,6 @@
 # Claude Chat View
 
-Last updated: 2026-12-02 02:37 PM CET
+Last updated: 2026-12-02 03:04 PM CET
 
 [![CI](https://github.com/CR0CKER/herdr-chat/actions/workflows/ci.yml/badge.svg)](https://github.com/CR0CKER/herdr-chat/actions/workflows/ci.yml)
 [![License: Apache-2.0](https://img.shields.io/github/license/CR0CKER/herdr-chat)](LICENSE)
@@ -122,11 +122,20 @@ Setup, once:
 
 A Gemini chat switches to Antigravity's terminal app and back, as a Claude chat does with Claude
 Code's (a layout's chat/terminal button, or the chat's Terminal button): the terminal app opens the
-chat's conversation (`agy --conversation <id>`) signed in with the same Keychain key, for that run
-only (`--settings '{"modelProvider":"gemini"}'`; agy's saved settings stay as they are). An `agy`
+chat's conversation (`agy --conversation <id>`) on the chat's model and mode, signed in with the
+same Keychain key, for that run only (`--settings '{"modelProvider":"gemini"}'`; agy's saved
+settings stay as they are). Back in the chat, it shows what was said in the terminal app too. An `agy`
 started in a tab by hand switches to a chat on the conversation it runs, its history shown. That
 one may be signed in with your own Google account instead: the chat goes on with the key, so a
 model only your account has (Gemini 4, for one) isn't there.
+
+Antigravity lists every Gemini model, but Google may refuse some for your key (on 2026-12-02 an org
+key was refused every Gemini 4 model). When it refuses the chat's model, the chat says so, moves to
+one that answers (Antigravity's own default for the key, else the next one) and sends your message
+again; Gemini then sees that message twice, since the refused try stays in the conversation. The
+refusal is remembered for a week (`~/.local/state/herdr-chat/antigravity-refused.json`): later
+chats don't start on that model, and the model menu marks it "refused for your key". Picking it
+anyway tries again, and a model that answers is no longer marked.
 
 A Gemini chat remembers its own last mode, model and thinking level, apart from Claude chats'. A new chat starts with them where Antigravity allows it
 and quietly keeps Antigravity's own otherwise (Auto, for one, needs Antigravity's terminal sandbox,
@@ -188,8 +197,8 @@ deleted 14 days after the chat ended; the chat's own history stays.
 - **"Error 403 … Request rejected in accordance with our terms of use and policies"** in a Gemini
   chat's reply: Google refused the model for your key. On 2026-12-02 an org key got this for every
   Gemini 4 model (Neon, Carbon, Hydrogen, Argon) even for a one-word prompt, while Gemini 3.x
-  answered; Antigravity lists the models either way. Pick another model, or ask whoever manages the
-  key to enable the model.
+  answered; Antigravity lists the models either way. The chat moves to a model that answers and
+  sends the message again (see "Gemini chats"); ask whoever manages the key to enable the model.
 - **An `agy` tab switched to a chat starts a new conversation**: the chat found no conversation in
   the tab's `agy` (none yet before the first message, or its log in
   `~/.gemini/antigravity-cli/log` is gone). A Gemini chat an older version turned into a terminal

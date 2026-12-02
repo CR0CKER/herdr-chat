@@ -91,6 +91,22 @@ test("a rewritten view (shorter than before) is read again from the start", asyn
   assert.deepEqual(c.recs.map((r) => r.text), ["new"]);
 });
 
+test("a view rebuilt longer than before is read again too: its generation changed", async () => {
+  // A Gemini chat switched back from agy rebuilds its view from the conversation (2026-12-02):
+  // the new file can be longer than the old one, so length alone missed it and showed it twice.
+  reset();
+  const c = chat();
+  files.set(`${DIR}/view.json`, JSON.stringify({ generation: 1 }));
+  files.set(view(1), line({ k: "bridge", event: "start" }) + line({ k: "user", text: "one" }));
+  await c.load(cx);
+  files.set(`${DIR}/view.json`, JSON.stringify({ generation: 2 }));
+  files.set(view(1), line({ k: "user", text: "one" }) + line({ k: "user", text: "two, typed in agy" }));
+  await c.load(cx);
+  assert.deepEqual(c.recs.map((r) => r.text), ["one", "two, typed in agy"]);
+  await c.load(cx);
+  assert.equal(c.recs.length, 2);
+});
+
 test("the rows are rebuilt only when new records arrived", async () => {
   reset();
   const c = chat();
@@ -1478,6 +1494,14 @@ test("Antigravity's terminal app opens the chat's conversation with the org key,
   assert.match(argv[2], /exec agy/);
   assert.deepEqual(argv.slice(3), ["sh", "--conversation", "21df59a7-c801-46ad-9ec2-004a40acc6a0"]);
   assert.deepEqual(agyTerminal(null).slice(3), ["sh"]); // no conversation yet: a fresh one
+});
+
+test("Antigravity's terminal app keeps the chat's model and mode", () => {
+  // Without --model agy's terminal app took its own (Gemini 4 Neon), which the key is refused (2026-12-02).
+  const argv = agyTerminal("c1", { model: "gemini-3.1-pro", mode: "accept-edits" });
+  assert.deepEqual(argv.slice(3), ["sh", "--conversation", "c1", "--model", "gemini-3.1-pro", "--mode", "accept-edits"]);
+  assert.deepEqual(agyTerminal("c1", { model: "gemini-3.1-pro", mode: "default" }).slice(3), ["sh", "--conversation", "c1", "--model", "gemini-3.1-pro"]);
+  assert.deepEqual(agyTerminal("c1", { model: "--evil" }).slice(3), ["sh", "--conversation", "c1"]); // never a flag
 });
 
 test("the conversation an agy runs is the last its log names", () => {

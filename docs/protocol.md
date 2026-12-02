@@ -152,10 +152,20 @@ request with `cancelled`; agy then ends the prompt with `stopReason: cancelled` 
 agy 1.5.21 sends no `rate_limit_event` equivalent; its `usage_update` (context used/size) and
 `session_info_update` (a title) aren't used.
 
+**Models refused for the key.** agy lists every model whatever the key may use. A refused one
+answers a prompt with the text "⚠ agent executor error: … Error 403, … PERMISSION_DENIED" and
+`stopReason: end_turn`. The shim marks it (`antigravity-refused.json` beside the chats' folders,
+for 7 days), sets the model to agy's default for the key (the `currentValue` of `session/new`)
+or the next not refused, says so (a `control_response` error, request id `acp-model`), tells the
+bridge the model (`system`/`status` with `model`, which the bridge maps to a `model` record) and
+sends the prompt again, once.
+
 **The terminal app and back.** ACP session ids are agy's conversation ids
 (`~/.gemini/antigravity-cli/conversations/<id>.db`), so the two share conversations both ways:
 
-- Chat → terminal: `agy --conversation <acp.json's id>`. The terminal app signs in with agy's own
+- Chat → terminal: `agy --conversation <acp.json's id> --model <its model> [--mode <its mode>]`
+  (without `--model` the terminal app takes its own model, which the key may be refused).
+  `--model` takes a bare model id or one with a level (`gemini-3.1-pro`, `gemini-3.1-pro-low`). The terminal app signs in with agy's own
   login (keyring OAuth) unless told otherwise; `--settings '{"modelProvider":"gemini"}'` with
   `GEMINI_API_KEY` in its environment makes it use the key (its log: `authMethod=gemini_api_key`),
   and `--settings` applies to that run only (`~/.gemini/settings.json` stays as it was). Checked
@@ -165,8 +175,10 @@ agy 1.5.21 sends no `rate_limit_event` equivalent; its `usage_update` (context u
   server process with pid <pid>" (the agy process itself) and which names the conversation as it
   goes ("Created conversation <id>", "Sending user message to conversation <id>"); the last one
   named is the one it runs. None before its first message. Fallback: `--conversation` in its argv.
-  The chat then sends `session/load` with that id; with `--import` the shim turns the replay into
-  the chat's records: `user_message_chunk`s (gathered) → `user`, the rest as in the table above,
+  The chat then sends `session/load` with that id; with `--import` the shim first emits
+  `{"type": "system", "subtype": "history_replay"}` (once the replay begins: a failed load leaves
+  the view alone), on which the bridge starts the view over (new generation in `view.json`, its own
+  start record first), then turns the replay into the chat's records: `user_message_chunk`s (gathered) → `user`, the rest as in the table above,
   without stream events. A conversation agy's terminal app holds open can be loaded over ACP (it
   answered and replayed, 2026-12-02); the switch closes the tab first anyway.
 

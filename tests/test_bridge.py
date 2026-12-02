@@ -773,3 +773,19 @@ class OwnClaude(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class StartingOver(unittest.TestCase):
+    """The view rebuilt (a transcript or agy conversation imported): the chat reads it anew."""
+
+    def test_the_view_starts_over_with_a_new_generation_and_the_given_records(self):
+        with tempfile.TemporaryDirectory() as d:
+            view = bridge.View(d)
+            view.add({"k": "user", "text": "old"})
+            gen = bridge.view_generation(d)
+            bridge.start_over(view, [{"k": "bridge", "event": "start", "backend": "antigravity"}])
+            self.assertNotEqual(bridge.view_generation(d), gen)
+            self.assertEqual([r["k"] for r in bridge.view_records(d)], ["bridge"])
+            view.add({"k": "user", "text": "new"})
+            self.assertEqual([r.get("text") for r in bridge.view_records(d)], [None, "new"])
+

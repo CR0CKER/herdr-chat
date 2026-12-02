@@ -164,6 +164,19 @@ class View:
             with open(path, "a", encoding="utf-8") as f:
                 f.write(json.dumps(record, ensure_ascii=False) + "\n")
 
+    def reset(self):
+        """Starts the view over: no chunks, and a new generation in view.json, which tells the chat
+        to read it anew (a rebuilt view can end up longer than the old one, 2026-12-02)."""
+        with self.lock:
+            for name in os.listdir(self.state):
+                if name.startswith("view-") and name.endswith(".jsonl"):
+                    os.unlink(os.path.join(self.state, name))
+            self.n = 1
+            tmp = os.path.join(self.state, "view.json.tmp")
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump({"generation": time.time_ns()}, f)
+            os.replace(tmp, os.path.join(self.state, "view.json"))
+
     def write_live(self, force=False):
         now = time.time()
         if not force and now - self.live_at < LIVE_EVERY:
@@ -557,6 +570,22 @@ def usage_info(ev):
     return out or None
 
 
+def view_generation(state):
+    """The view's generation (view.json), or None before its first rebuild."""
+    try:
+        with open(os.path.join(state, "view.json"), encoding="utf-8") as f:
+            return json.load(f).get("generation")
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
+def start_over(view, records):
+    """Rebuilds the view from nothing but `records` (the bridge's start, say); the history follows."""
+    view.reset()
+    for rec in records:
+        view.add(dict(rec))
+
+
 def compact(ev, view):
     """Adds what the chat shows from one claude event to the view."""
     t = ev.get("type")
@@ -569,6 +598,8 @@ def compact(ev, view):
         os.replace(tmp, os.path.join(view.state, "usage.json"))
     if t == "system" and ev.get("subtype") == "session_state_changed" and ev.get("state"):
         view.add({"k": "state", "state": ev["state"]})  # running / idle: the turn's real start and end
+    if t == "system" and ev.get("subtype") == "status" and ev.get("model"):
+        view.add({"k": "model", "model": ev["model"]})  # a model the agent moved to (acp_shim)
     if t == "system" and ev.get("subtype") == "init":
         view.add({"k": "init", "session": ev.get("session_id"), "model": ev.get("model"), "cwd": ev.get("cwd"),
                   "mode": ev.get("permissionMode"), "commands": ev.get("slash_commands") or [],
@@ -692,10 +723,7 @@ def import_transcript(session, cwd, state, view):
         lines = open(path, encoding="utf-8")
     except OSError:
         return 0  # no transcript: the chat's own history stays (audit L1)
-    for name in os.listdir(state):
-        if name.startswith("view-") and name.endswith(".jsonl"):
-            os.unlink(os.path.join(state, name))
-    view.n = 1
+    view.reset()
     with lines:
         for line in lines:
             try:
@@ -903,10 +931,13 @@ def main():
         json.dump({"pid": os.getpid(), "claude_pid": claude.pid, "session": a.session, "cwd": a.cwd,
                    "started_ms": int(time.time() * 1000)}, f)
     # "shell": this bridge runs ! commands (an older one would hand them to Claude Code).
-    note({"event": "start", "session": a.session, "resume": a.resume, "cwd": a.cwd, "imported": imported, "shell": True,
-          "backend": a.backend})
+    started = {"event": "start", "session": a.session, "resume": a.resume, "cwd": a.cwd, "imported": imported,
+               "shell": True, "backend": a.backend}
+    note(started)
     if a.effort:  # Claude Code doesn't report the effort; the chat shows what it was started with
         view.add({"k": "effort", "effort": a.effort})
+    # What a rebuilt view starts with (an Antigravity conversation imported: history_replay).
+    opening = [{"k": "bridge", **started}] + ([{"k": "effort", "effort": a.effort}] if a.effort else [])
     shells = Shells(view, a.cwd, env)  # the person's ! commands
     changes = {}  # the chat's model / effort requests waiting for Claude Code's answer
     # The turn: whether Claude Code reports session states (then idle, not result, ends a turn),
@@ -938,6 +969,12 @@ def main():
                 events.write(line)
                 continue
             events.write(line, ev)
+            if ev.get("type") == "system" and ev.get("subtype") == "history_replay":
+                try:
+                    start_over(view, opening)  # the conversation's history follows
+                except Exception as e:  # the view must never stop the relay
+                    note({"event": "error", "message": f"view: {e}"})
+                continue
             try:
                 compact(ev, view)
             except Exception as e:  # the view must never stop the relay

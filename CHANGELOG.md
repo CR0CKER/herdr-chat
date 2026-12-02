@@ -17,6 +17,9 @@ Items carry the finding ID of the 2026-12-01 audit where they fix one.
   the Keychain key (for that run only), and an `agy` tab → a Gemini chat on the conversation it runs
   (found in its log by pid), with the conversation's history imported from what ACP `session/load`
   replays (`--conversation`, `--import`). The chat's Terminal button shows on Gemini chats too.
+- A Gemini chat whose model Google refuses for the key (403, though Antigravity lists it) moves to
+  one that answers and sends the message again; the refusal is remembered for a week
+  (`antigravity-refused.json`), so later chats don't start on that model, and the model menu marks it.
 
 ### Fixed
 - A new Gemini chat no longer shows "Auto mode is not available" when the last Claude chat was in
@@ -26,6 +29,13 @@ Items carry the finding ID of the 2026-12-01 audit where they fix one.
 - A layout's chat/terminal switch no longer turns a Gemini chat into a terminal running
   `claude --resume` on its id ("No conversation found"): it opens `agy` on it, and the same switch
   on a tab an older version left that way reopens it as its chat.
+- A new Gemini chat no longer starts on a model the key is refused: the last model picked (Gemini 4
+  Neon) made every new chat's first message fail with a 403.
+- Antigravity's terminal app opened from a chat uses the chat's model and mode (`--model`, `--mode`,
+  kept in `acp.json`); it took its own, Gemini 4 Neon, which the key is refused.
+- A chat switched back from `agy` showed its history twice, then (after a first fix) nothing: the
+  view is now rebuilt from the conversation once Antigravity replays it, and a rebuilt view has a new
+  generation (`view.json`), so the chat reads it anew even when it came out longer than before.
 
 ## 2026-12-01
 

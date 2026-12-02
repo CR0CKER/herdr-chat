@@ -117,13 +117,17 @@ export function runsAgy(x) {
 }
 const runsClaude = (x) => Boolean(x?.terminal) && (x.app === "claude-code" || x.program?.key === "claude");
 
-// Antigravity's terminal app on a chat's conversation (none: a new one). It signs in with the org
-// key from the Keychain, as the chat does (gemini-api-key; without it, agy's own Google sign-in):
-// the key goes into agy's environment only, never into argv. --settings applies to this run only.
-export function agyTerminal(conversation) {
+// Antigravity's terminal app on a chat's conversation (none: a new one), with the chat's model and
+// mode (acp.json; without --model agy takes its own, which the key may be refused: Gemini 4 Neon,
+// 2026-12-02). It signs in with the org key from the Keychain, as the chat does (gemini-api-key;
+// without it, agy's own Google sign-in): the key goes into agy's environment only, never into
+// argv. --settings applies to this run only.
+export function agyTerminal(conversation, { model, mode } = {}) {
+  const word = (v) => typeof v === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(v);
+  const extra = [...(word(model) ? ["--model", model] : []), ...(word(mode) && mode !== "default" ? ["--mode", mode] : [])];
   const script = 'k="${GEMINI_API_KEY:-$(/usr/bin/security find-generic-password -s gemini-api-key -w 2>/dev/null)}"; ' +
     'if [ -n "$k" ]; then export GEMINI_API_KEY="$k"; exec agy --settings \'{"modelProvider":"gemini"}\' "$@"; fi; exec agy "$@"';
-  return ["/bin/sh", "-c", script, "sh", ...(conversation ? ["--conversation", conversation] : [])];
+  return ["/bin/sh", "-c", script, "sh", ...(conversation ? ["--conversation", conversation] : []), ...extra];
 }
 
 // The conversation an agy runs: the last its log names (agy 1.5.21: "Created conversation <id>",
@@ -1047,9 +1051,9 @@ export default class Chat extends View {
         // Gemini chat → Antigravity's terminal app on the same conversation (the chat's ACP
         // session id is agy's conversation id, saved in acp.json), in the chat's folder.
         await this.stopChat(cx, meta);
-        let conversation = null;
-        try { conversation = JSON.parse(await readTextFile(`${chatDir(meta)}/acp.json`) ?? "")?.sessionId ?? null; } catch { /* a fresh one */ }
-        const fresh = await this.replaceTab(cx, tab, { folder: meta.cwd, argv: agyTerminal(conversation) }, null, meta.autoName);
+        let acp = {};
+        try { acp = JSON.parse(await readTextFile(`${chatDir(meta)}/acp.json`) ?? "") ?? {}; } catch { /* a fresh one */ }
+        const fresh = await this.replaceTab(cx, tab, { folder: meta.cwd, argv: agyTerminal(acp.sessionId ?? null, acp) }, null, meta.autoName);
         await saveMeta({ ...meta, ...fresh, mode: "terminal", bridge: null });
       } else if (plan === "agy-to-chat") {
         // agy → a Gemini chat on the conversation it runs, its history shown (the shim imports
@@ -1148,6 +1152,14 @@ export default class Chat extends View {
   // ---- following the bridge -----------------------------------------------------------------
 
   async load(cx) {
+    // A rebuilt view (an import) has a new generation: read it all again. The length check below
+    // misses one rebuilt longer than before (2026-12-02).
+    let gen = null;
+    try { gen = JSON.parse((await readTextFile(`${this.dir}/view.json`)) || "null")?.generation ?? null; } catch { /* none yet */ }
+    if (this.generation !== undefined && gen !== this.generation) {
+      this.chunks = []; this.parsed = []; this.recs = []; this.bridges = 0; this.version++;
+    }
+    this.generation = gen;
     // Finished chunks never change: read only the last one again, and any new ones.
     for (let n = Math.max(1, this.chunks.length); ; n++) {
       const text = await readTextFile(`${this.dir}/view-${String(n).padStart(4, "0")}.jsonl`);

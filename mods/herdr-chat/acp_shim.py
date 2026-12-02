@@ -44,7 +44,12 @@ CLEAR = re.compile(r"^/(clear|reset|new)(\s|$)")
 # Files the chat puts in a message: @path, or @"path" when it has spaces or quotes.
 FILE_REF = re.compile(r'(?:^|(?<=\s))@(?:"((?:[^"\\]|\\.)+)"|(\S+))')
 RESULT_TEXT = 20000  # characters of a tool's output passed on (the bridge cuts it further for the view)
-COMMANDS_REQUEST = "herdr-chat-commands"  # the bridge's initialize request (bridge.py)
+COMMANDS_REQUEST = "herdr-chat-commands"
+# agy lists every model, but Google may refuse one for the key: agy 1.5.21 then streams this as the
+# reply and ends the prompt with end_turn (every Gemini 4 model with an org key, 2026-12-02).
+REFUSED = re.compile(r"Error 403\b.*PERMISSION_DENIED", re.S)
+REFUSED_FILE = "antigravity-refused.json"  # beside the chats' folders: {model: unix time refused}
+REFUSED_FOR = 7 * 24 * 3600                # then tried again (access can be granted)  # the bridge's initialize request (bridge.py)
 
 
 def chat_mode(acp_mode):
@@ -135,6 +140,7 @@ class Translator:
         self.loading = False      # session/load replays the history: not shown again,
         self.importing = False    # unless it is new to the chat (a conversation of agy's terminal app)
         self.said = ""            # a replayed user message, in chunks
+        self.replaying = False    # the import began (the chat's view was told to start over)
         self.waiting = []         # chat messages that came before the session was ready
         self.queue = []           # user messages waiting for the turn to end
         self.turn = None          # {"started": time} while a prompt runs
@@ -149,6 +155,8 @@ class Translator:
         self.efforts = []         # agy's thinking levels
         self.commands = []        # [{name, description, hint}]
         self.init_request = None  # the bridge's initialize request id, answered once ready
+        self.default_model = None # agy's own model for the key (session/new's), the fallback
+        self.refused = self.load_refused()  # models Google refused for the key: {model: time}
 
     # ---- the session ---------------------------------------------------------------------------
 
@@ -169,6 +177,7 @@ class Translator:
                 values = [o for o in opt.get("options") or [] if isinstance(o, dict) and o.get("value")]
                 if opt.get("id") == "model":
                     self.model = opt.get("currentValue") or self.model
+                    self.default_model = self.default_model or opt.get("currentValue")
                     self.models = [{"value": o["value"], "label": o.get("name") or o["value"],
                                     "description": o.get("description") or ""} for o in values]
                 elif opt.get("id") == "thought_level":
@@ -183,6 +192,7 @@ class Translator:
         models, and the messages that waited."""
         with self.lock:
             self.ready = True
+            self.save()  # with the start settings in
             self.emit({"type": "system", "subtype": "init", "session_id": self.session, "model": self.model,
                        "cwd": self.cwd, "permissionMode": chat_mode(self.mode), "backend": "antigravity",
                        "slash_commands": [c["name"] for c in self.commands]})
@@ -193,19 +203,61 @@ class Translator:
             for msg in waiting:
                 self.from_chat(msg)
 
+    # ---- models Google refuses for the key ----------------------------------------------------------
+
+    def refused_path(self):
+        return os.path.join(os.path.dirname(os.path.abspath(self.state)), REFUSED_FILE) if self.state else None
+
+    def load_refused(self):
+        try:
+            with open(self.refused_path() or "", encoding="utf-8") as f:
+                data = json.load(f)
+        except (OSError, ValueError):
+            return {}
+        now = time.time()
+        return {m: t for m, t in data.items() if isinstance(t, (int, float)) and now - t < REFUSED_FOR} \
+            if isinstance(data, dict) else {}
+
+    def save_refused(self):
+        path = self.refused_path()
+        if not path:
+            return
+        try:
+            tmp = path + f".{os.getpid()}.tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(self.refused, f)
+            os.replace(tmp, path)
+        except OSError as e:
+            sys.stderr.write(f"acp_shim: couldn't save {path}: {e}\n")
+
+    def usable(self, model):
+        """`model` unless Google refused it for the key; then agy's own, else the first not refused."""
+        offered = [m["value"] for m in self.models]
+        if model and model not in self.refused:
+            return model
+        for cand in [self.default_model] + offered:
+            if cand and cand not in self.refused:
+                return cand
+        return None
+
+    def label(self, model):
+        return next((m["label"] for m in self.models if m["value"] == model), model)
+
     def save(self):
         if not self.state or not self.acp:
             return
         tmp = os.path.join(self.state, "acp.json.tmp")
         with open(tmp, "w", encoding="utf-8") as f:
-            json.dump({"sessionId": self.acp}, f)
+            # The model and mode too: the switch to agy's terminal app starts it on them.
+            json.dump({"sessionId": self.acp, "model": self.model, "mode": self.mode}, f)
         os.replace(tmp, os.path.join(self.state, "acp.json"))
 
     def answer_init(self):
         """The bridge's initialize: the commands and models (with thinking levels), as Claude Code
         answers it (bridge.py's save_commands and save_models read this)."""
         efforts = [e for e in ("low", "medium", "high", "xhigh") if e in self.efforts]
-        models = [{"value": m["value"], "resolvedModel": m["value"], "displayName": m["label"],
+        models = [{"value": m["value"], "resolvedModel": m["value"],
+                   "displayName": m["label"] + (" (refused for your key)" if m["value"] in self.refused else ""),
                    "description": m["description"], "supportedEffortLevels": efforts} for m in self.models]
         self.emit({"type": "control_response", "response": {"subtype": "success", "request_id": self.init_request,
                                                              "response": {"commands": self.commands, "models": models}}})
@@ -248,6 +300,7 @@ class Translator:
                 if error:
                     return self.refuse(rid, error)
                 self.mode = mode
+                self.save()
                 self.emit({"type": "system", "subtype": "status", "permissionMode": chat_mode(mode)})
                 self.ok(rid)
             self.request("session/set_mode", {"sessionId": self.acp, "modeId": mode}, done)
@@ -277,6 +330,7 @@ class Translator:
         if acp_mode != self.mode:
             steps.append(("session/set_mode", {"sessionId": self.acp, "modeId": acp_mode}, "mode", acp_mode))
         level = EFFORTS.get(effort or "")
+        model = self.usable(model or self.model)  # never one Google refused for the key
         for config, value, offered, current in (("model", model, [m["value"] for m in self.models], self.model),
                                                 ("thought_level", level, self.efforts, self.effort)):
             if value and value != current and value in offered:
@@ -306,6 +360,7 @@ class Translator:
                 return self.refuse(rid, error)
             if config == "model":
                 self.model = value
+                self.save()
             else:
                 self.effort = value
             self.ok(rid, response)
@@ -327,14 +382,25 @@ class Translator:
         if isinstance(content, str) and CLEAR.match(content.strip()):
             return self.clear()
         self.emit({"type": "user", "message": {"role": "user", "content": content}, "uuid": msg.get("uuid")})
-        self.turn = {"started": time.time()}
+        self.turn = {"started": time.time(), "content": content, "retried": False}
         self.live = None
         self.emit({"type": "system", "subtype": "session_state_changed", "state": "running"})
-        self.request("session/prompt", {"sessionId": self.acp, "prompt": prompt_blocks(content, self.cwd)}, self.prompt_done)
+        self.send_prompt()
+
+    def send_prompt(self):
+        self.request("session/prompt", {"sessionId": self.acp, "prompt": prompt_blocks(self.turn["content"], self.cwd)},
+                     self.prompt_done)
 
     def prompt_done(self, result, error):
         with self.lock:
+            said = "".join(b["text"] for b in (self.live or {}).get("blocks", []) if b["type"] == "text")
             self.flush()
+            if not error and self.turn and self.model and (result or {}).get("stopReason") == "end_turn":
+                if REFUSED.search(said):
+                    if self.model_refused():
+                        return  # sent again on another model: the turn goes on
+                elif self.refused.pop(self.model, None):
+                    self.save_refused()  # it answers now: no longer marked
             started = (self.turn or {}).get("started", time.time())
             self.turn = None
             for chat_id in list(self.permissions):
@@ -350,6 +416,35 @@ class Translator:
                        "duration_ms": int((time.time() - started) * 1000), "total_cost_usd": None})
             self.emit({"type": "system", "subtype": "session_state_changed", "state": "idle"})
             self.next_prompt()
+
+    def model_refused(self):
+        """Google refused the turn's model for the key: marked (for this and later chats), and the
+        message sent again once on a model not refused. Returns whether it was."""
+        refused = self.model
+        self.refused[refused] = time.time()
+        self.save_refused()
+        alt = self.usable(None)
+        if self.turn.get("retried") or not alt:
+            self.emit({"type": "control_response", "response": {"subtype": "error", "request_id": "acp-model", "error":
+                       f"Google refused {self.label(refused)} for your Gemini API key (403), and no other model "
+                       "is left to try: check which models the key may use."}})
+            return False
+        self.turn["retried"] = True
+        self.emit({"type": "control_response", "response": {"subtype": "error", "request_id": "acp-model", "error":
+                   f"Google refused {self.label(refused)} for your Gemini API key (403), though Antigravity lists "
+                   f"it. Switched to {self.label(alt)} and sent your message again."}})
+
+        def switched(_result, error):
+            with self.lock:
+                if error:
+                    self.refuse("acp-model", error)
+                    return self.prompt_done({"stopReason": "end_turn"}, None)
+                self.model = alt
+                self.save()
+                self.emit({"type": "system", "subtype": "status", "model": alt})
+                self.send_prompt()
+        self.request("session/set_config_option", {"sessionId": self.acp, "configId": "model", "value": alt}, switched)
+        return True
 
     def clear(self):
         """/clear: a new agy session in the same folder; the chat starts its view over."""
@@ -420,6 +515,9 @@ class Translator:
                 return  # the history of a loaded session: the chat already shows it
             kind = update.get("sessionUpdate")
             if self.loading:  # importing: the history becomes the chat's messages
+                if not self.replaying:  # the chat's view starts over (bridge.py start_over)
+                    self.replaying = True
+                    self.emit({"type": "system", "subtype": "history_replay"})
                 if kind == "user_message_chunk":
                     c = update.get("content") or {}
                     if c.get("type") == "text" and c.get("text"):
@@ -449,6 +547,7 @@ class Translator:
                     self.answer_init()
             elif kind == "current_mode_update" and update.get("currentModeId"):
                 self.mode = update["currentModeId"]
+                self.save()
                 self.emit({"type": "system", "subtype": "status", "permissionMode": chat_mode(self.mode)})
 
     def tool_update(self, update):
@@ -622,7 +721,8 @@ def main():
         return 1
 
     env = dict(os.environ)
-    agy = a.agy or find_agy(env.get("PATH"), os.path.expanduser("~"))
+    # HERDR_CHAT_AGY: an agy of the tests' own (bridge.py runs the shim without --agy).
+    agy = a.agy or env.get("HERDR_CHAT_AGY") or find_agy(env.get("PATH"), os.path.expanduser("~"))
     if not agy:
         return fail("Antigravity's CLI (agy) isn't installed: see the README, \"Gemini chats\".")
     key = api_key(env)
