@@ -530,6 +530,12 @@ def claude_env(base, login):
     return env
 
 
+def is_notice(text):
+    """A notice Claude Code writes into the conversation as a user message (a background task's end,
+    <task-notification>…, seen 2026-12-02): bookkeeping, never shown as something the person wrote."""
+    return isinstance(text, str) and text.lstrip().startswith("<task-notification>")
+
+
 def transcript_path(session, cwd):
     """Claude Code's transcript of a session: ~/.claude/projects/<cwd as a key>/<session>.jsonl."""
     key = re.sub(r"[^A-Za-z0-9]", "-", cwd)
@@ -556,7 +562,7 @@ def session_title(path, scan=400):
                 if not isinstance(content, str) or not content.strip():
                     continue
                 text = command_text(content)
-                if not text and content.lstrip().startswith(("<command-", "<local-command", "Caveat:", "<bash-")):
+                if not text and (is_notice(content) or content.lstrip().startswith(("<command-", "<local-command", "Caveat:", "<bash-"))):
                     continue
                 text = without_shell_context(text or content).strip().split("\n")[0]
                 return re.sub(r"\s+", " ", text)[:80] or None
@@ -799,6 +805,8 @@ def compact(ev, view):
             view.clear_live()
     elif t == "user":
         content = ev.get("message", {}).get("content")
+        if is_notice(content):
+            return
         if isinstance(content, str):
             # A ! command the terminal app ran (an imported transcript): its input, then its output.
             m = SHELL_INPUT.match(content)
@@ -818,7 +826,7 @@ def compact(ev, view):
             if c.get("type") == "tool_result":
                 view.add({"k": "tool_result", "id": c.get("tool_use_id"), "text": tool_text(c.get("content")),
                           "error": bool(c.get("is_error")), "parent": ev.get("parent_tool_use_id")})
-            elif c.get("type") == "text" and not ev.get("isSynthetic"):
+            elif c.get("type") == "text" and not ev.get("isSynthetic") and not is_notice(c.get("text")):
                 text = without_shell_context(c.get("text", ""))
                 view.add({"k": "user", "text": command_text(text) or text})
     elif t == "control_request" and ev.get("request", {}).get("subtype") == "can_use_tool":

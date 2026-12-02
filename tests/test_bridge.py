@@ -951,6 +951,46 @@ class ListSessions(unittest.TestCase):
         self.assertEqual(bridge.list_sessions("/nowhere"), [])
 
 
+# Claude Code writes notices about background tasks into the transcript as user messages
+# (<task-notification>…, seen 2026-12-02): bookkeeping, not something the person wrote.
+NOTICE = ("<task-notification>\n<task-id>b1</task-id>\n<status>stopped</status>\n"
+          "<summary>Background shell command didn't finish</summary>\n</task-notification>")
+
+
+class TaskNotices(unittest.TestCase):
+    def setUp(self):
+        self.home = tempfile.TemporaryDirectory()
+        self.old_home = os.environ.get("HOME")
+        os.environ["HOME"] = self.home.name
+
+    def tearDown(self):
+        os.environ["HOME"] = self.old_home
+        self.home.cleanup()
+
+    def write(self, session, contents):
+        path = bridge.transcript_path(session, "/w")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            for c in contents:
+                f.write(json.dumps({"type": "user", "message": {"role": "user", "content": c}}) + "\n")
+
+    def test_an_imported_chat_leaves_them_out(self):
+        self.write("s", ["Hello", NOTICE])
+        with tempfile.TemporaryDirectory() as st:
+            bridge.import_transcript("s", "/w", st, bridge.View(st))
+            self.assertEqual([r.get("text") for r in records(st) if r["k"] == "user"], ["Hello"])
+
+    def test_they_name_no_conversation(self):
+        self.write("s", [NOTICE, "Plan the launch"])
+        self.assertEqual(bridge.list_sessions("/w")[0]["title"], "Plan the launch")
+
+    def test_a_live_one_shows_nothing(self):
+        with tempfile.TemporaryDirectory() as st:
+            bridge.compact({"type": "user", "message": {"role": "user", "content": NOTICE}}, bridge.View(st))
+            bridge.compact({"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": NOTICE}]}}, bridge.View(st))
+            self.assertEqual(records(st), [])
+
+
 if __name__ == "__main__":
     unittest.main()
 
