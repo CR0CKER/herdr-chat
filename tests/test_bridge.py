@@ -930,7 +930,8 @@ class ListSessions(unittest.TestCase):
         os.utime(path, (mtime, mtime))
 
     def test_named_by_the_first_message_newest_first(self):
-        user = lambda c, **kw: {"type": "user", "message": {"role": "user", "content": c}, **kw}
+        def user(c, **kw):
+            return {"type": "user", "message": {"role": "user", "content": c}, **kw}
         self.write("a", [user("x", isMeta=True), user("Caveat: the messages below…"), user(HEADLESS),
                          user("Plan the   launch\nmore lines")], 1000)
         self.write("b", [{"type": "summary", "summary": "s"}], 3000)  # nothing said: not listed
