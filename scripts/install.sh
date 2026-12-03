@@ -7,9 +7,54 @@ set -euo pipefail
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 HOME_DIR="${HERDR_APP_HOME:-$HOME/.config/herdr-app}"
 [ -d "$HOME_DIR" ] || { echo "no Herdr config at $HOME_DIR (start Herdr once)" >&2; exit 1; }
+# keys.json holds the person's whole keymap, so it is replaced in one step: written to a temp file
+# beside it (same mode), then renamed over it. A failure part-way leaves the old file whole.
+# Usage: python3 -I -c "$KEYS_PY" add <ours.json> <keys.json> | remove <keys.json>
+KEYS_PY='
+import json, os, sys, tempfile
+def save(path, keys):
+    text = json.dumps(keys, indent=2, ensure_ascii=False) + "\n"
+    # Written only when it changes: Herdr rebuilds its keymap on every write of keys.json, which
+    # drops the chat'"'"'s own keys (the "/" menu'"'"'s arrows, Tab, Esc) until a chat binds them again.
+    if os.path.exists(path):
+        with open(path, encoding="utf-8") as f:
+            if f.read() == text:
+                return
+    mode = os.stat(path).st_mode & 0o777 if os.path.exists(path) else 0o644
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix="keys.json.")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(tmp, mode)
+        os.replace(tmp, path)
+    except BaseException:
+        os.unlink(tmp)
+        raise
+if sys.argv[1] == "add":
+    with open(sys.argv[2], encoding="utf-8") as f:
+        ours = json.load(f)
+    path = sys.argv[3]
+    keys = {}
+    if os.path.exists(path):
+        with open(path, encoding="utf-8") as f:
+            keys = json.load(f)
+    for section, bindings in ours.items():
+        keys.setdefault(section, {}).update(bindings)
+else:
+    path = sys.argv[2]
+    with open(path, encoding="utf-8") as f:
+        keys = json.load(f)
+    keys.pop("mod:herdr-chat", None)
+    g = keys.get("global", {})
+    for k in [k for k, v in g.items() if v in ("mod.open:herdr-chat", "mod.open:herdr-chat-gemini")]:
+        g.pop(k)
+save(path, keys)
+'
 if [ "${1:-}" = "--remove" ]; then
   rm -rf -- "$HOME_DIR/mods/herdr-chat" "$HOME_DIR/mods/herdr-chat-gemini"
-  [ -f "$HOME_DIR/keys.json" ] && python3 -I -c 'import json,sys; p=sys.argv[1]; k=json.load(open(p)); k.pop("mod:herdr-chat", None); g=k.get("global", {}); [g.pop(x) for x in [x for x, v in g.items() if v in ("mod.open:herdr-chat", "mod.open:herdr-chat-gemini")]]; json.dump(k, open(p, "w"), indent=2); open(p, "a").write("\n")' "$HOME_DIR/keys.json"
+  if [ -f "$HOME_DIR/keys.json" ]; then python3 -I -c "$KEYS_PY" remove "$HOME_DIR/keys.json"; fi
   echo "herdr-chat removed."; exit 0
 fi
 command -v python3 >/dev/null || { echo "herdr-chat needs python3" >&2; exit 1; }
@@ -23,18 +68,7 @@ cp "$REPO"/mods/herdr-chat-gemini/{main.js,mod.json} "$HOME_DIR/mods/herdr-chat-
 mkdir -p "$HOME_DIR/mods/herdr-chat/icons"
 cp "$REPO"/mods/herdr-chat/icons/*.svg "$HOME_DIR/mods/herdr-chat/icons/"
 # keys.json: add our section (Shift+Tab switches the chat's permission mode); other keys stay.
-python3 -I - "$REPO/keys.json" "$HOME_DIR/keys.json" <<'PY'
-import json, os, sys
-ours, path = json.load(open(sys.argv[1])), sys.argv[2]
-keys = json.load(open(path)) if os.path.exists(path) else {}
-for section, bindings in ours.items():
-    keys.setdefault(section, {}).update(bindings)
-text = json.dumps(keys, indent=2, ensure_ascii=False) + "\n"
-# Written only when it changes: Herdr rebuilds its keymap on every write of keys.json, which drops
-# the chat's own keys (the "/" menu's arrows, Tab, Esc) until a chat binds them again.
-if not os.path.exists(path) or open(path).read() != text:
-    open(path, "w").write(text)
-PY
+python3 -I -c "$KEYS_PY" add "$REPO/keys.json" "$HOME_DIR/keys.json"
 if command -v herdr-app >/dev/null; then
   for m in herdr-chat herdr-chat-gemini; do herdr-app check "$HOME_DIR/mods/$m" 2>&1 | grep -v '^ *WARN' | tail -1 || true; done
 fi

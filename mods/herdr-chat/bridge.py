@@ -157,6 +157,25 @@ def inbox_ready(text, age):
     return text.endswith("\n") or age >= INBOX_WAIT
 
 
+def inbox_messages(text: str) -> Tuple[List[Dict[str, Any]], int]:
+    """An inbox file's messages (one JSON object per line, blank lines skipped) and how many lines
+    weren't JSON objects: those are left out, since a list or a string would end the bridge."""
+    msgs: List[Dict[str, Any]] = []
+    bad = 0
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        try:
+            msg = json.loads(line)
+        except ValueError:
+            msg = None
+        if isinstance(msg, dict):
+            msgs.append(msg)
+        else:
+            bad += 1
+    return msgs, bad
+
+
 class View:
     """The compact record the mod reads: view-NNNN.jsonl chunks plus live.json."""
 
@@ -2007,14 +2026,10 @@ def main():
                 os.unlink(path)
             except OSError:
                 continue
-            for line in text.splitlines():
-                if not line.strip():
-                    continue
-                try:
-                    msg = json.loads(line)
-                except ValueError:
-                    note({"event": "error", "message": "The chat sent a line that isn't JSON"})
-                    continue
+            msgs, bad = inbox_messages(text)
+            if bad:
+                note({"event": "error", "message": "The chat sent a line that isn't a JSON object"})
+            for msg in msgs:
                 if msg.get("type") == "herdr_shell" and isinstance(msg.get("command"), str) and msg.get("id"):
                     shells.start(str(msg["id"]), msg["command"])  # the chat's own: not for Claude Code
                     continue

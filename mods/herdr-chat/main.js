@@ -483,14 +483,15 @@ export function takeInsert(req, tab, takenAt, now) {
 }
 
 // A user message's @ file references (as the composer writes them for dropped and pasted files:
-// @path, or @"path" with \" inside), split from its text: the bubble shows them as cards. Only
+// @path, or @"path" up to the next quote, with no escapes: as Claude Code reads them, see
+// mentionText), split from its text: the bubble shows them as cards. Only
 // a reference at the start or after a space, and naming something with a "/" or "." in it, counts
 // (an e-mail address or "@claude" stays text).
-const FILE_REF = /(^|\s)@(?:"((?:[^"\\]|\\.)*)"|([^\s"]+))/g;
+const FILE_REF = /(^|\s)@(?:"([^"]+)"|([^\s"]\S*))/g;
 function splitFileRefs(text) {
   const files = [];
   const rest = String(text ?? "").replace(FILE_REF, (all, space, quoted, bare) => {
-    const path = quoted !== undefined ? quoted.replace(/\\(.)/g, "$1") : bare;
+    const path = quoted ?? bare;
     if (!/[/.]/.test(path)) return all;
     files.push({ path, name: path.replace(/\/+$/, "").split("/").pop() || path });
     return space;
@@ -592,6 +593,15 @@ function liveOutput(tasks, it) {
   if (it.result || !live?.text) return null;
   const lines = live.text.split("\n");
   return { lines, earlier: Math.max(0, (live.lines ?? lines.length) - lines.length) };
+}
+
+// A file reference as Claude Code reads it: @path, or @"path" when it has whitespace. The quoted
+// form runs to the next quote, with no escapes (Claude Code's pattern is @"([^"]*)", checked in
+// 2.1.335), so a path with both whitespace and a quote has no @ form: it goes in as plain text,
+// which Claude can still open.
+function mentionText(path) {
+  if (!/\s/.test(path)) return `@${path}`;
+  return path.includes('"') ? path : `@"${path}"`;
 }
 
 export function codeFence(text) {
@@ -1026,7 +1036,7 @@ function runSummary(run) {
     run.failed ? `${run.failed} failed` : null].filter(Boolean).join(" · ");
 }
 
-export { composerBorder, dictationOn, isDictationKey, insertDictation, voiceItems, slashMatches, remoteCards, elsewhere, chatCommand, withOwnCommands, resumeItems, terminalArgv, toolLine, liveOutput, mcpLabel, inputDiffs, foldRows, runSummary, groupLine, liveTitle, namedByPerson, firstTitle, panelDrop, mentionAt, fileMatches, editLines, chatRules, ruleText, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine, sessionFor, blockOutline, plainText, chipMarkdown, fitLabel, fitColumns, keyBindings, tableCell, tableText };
+export { mentionText, composerBorder, dictationOn, isDictationKey, insertDictation, voiceItems, slashMatches, remoteCards, elsewhere, chatCommand, withOwnCommands, resumeItems, terminalArgv, toolLine, liveOutput, mcpLabel, inputDiffs, foldRows, runSummary, groupLine, liveTitle, namedByPerson, firstTitle, panelDrop, mentionAt, fileMatches, editLines, chatRules, ruleText, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine, sessionFor, blockOutline, plainText, chipMarkdown, fitLabel, fitColumns, keyBindings, tableCell, tableText };
 export default class Chat extends View {
   init(_props, cx) {
     const p = props() ?? {};
@@ -1599,7 +1609,7 @@ export default class Chat extends View {
     const end = at + 1 + query.length;
     const after = this.input.value().slice(end);
     this.input.set_selected_range({ start: at, end });
-    const text = /[\s"'\\]/.test(path) ? `@"${path.replace(/"/g, '\\"')}"` : `@${path}`;
+    const text = mentionText(path);
     this.input.replace_with_token({ id: `file-${Date.now()}`, text, label: path.split("/").pop() || path });
     if (!/^\s/.test(after)) this.input.replace(" ");
     this.mention = null;
@@ -1755,7 +1765,7 @@ export default class Chat extends View {
     if (before && !/\s$/.test(before)) this.input.replace(" ");
     files.forEach((p, n) => {
       const rel = root && p.startsWith(root + "/") ? p.slice(root.length + 1) : p;
-      const text = /[\s"'\\]/.test(rel) ? `@"${rel.replace(/"/g, '\\"')}"` : `@${rel}`;
+      const text = mentionText(rel);
       const label = p.replace(/\/+$/, "").split("/").pop() || p;
       this.input.replace_with_token({ id: `file-${Date.now()}-${n}`, text, label });
       if (n < files.length - 1 || !/^\s/.test(after)) this.input.replace(" ");

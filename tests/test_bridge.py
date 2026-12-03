@@ -699,6 +699,20 @@ class InboxReady(unittest.TestCase):
         self.assertTrue(bridge.inbox_ready('{"type":"us', bridge.INBOX_WAIT))
 
 
+class InboxMessages(unittest.TestCase):
+    """Audit 2026-12-03 L2: a line that is JSON but not an object ended the bridge (AttributeError)."""
+
+    def test_objects_are_taken_and_blank_lines_skipped(self):
+        msgs, bad = bridge.inbox_messages('{"type":"user"}\n\n{"type":"herdr_shell_stop","id":"1"}\n')
+        self.assertEqual(msgs, [{"type": "user"}, {"type": "herdr_shell_stop", "id": "1"}])
+        self.assertEqual(bad, 0)
+
+    def test_lines_that_are_not_json_objects_are_counted_not_taken(self):
+        msgs, bad = bridge.inbox_messages('[1]\n"x"\n3\nnull\nnot json\n{"type":"user"}\n')
+        self.assertEqual(msgs, [{"type": "user"}])
+        self.assertEqual(bad, 5)
+
+
 class ClaudeAlive(unittest.TestCase):
     """Audit L3: the registry's procStart tells a reused pid apart, whatever the program's name."""
 
