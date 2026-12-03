@@ -281,6 +281,8 @@ const lastModel = (b) => (typeof shared(settingKey("model", b)) === "string" ? s
 const lastEffort = (b) => (typeof shared(settingKey("effort", b)) === "string" ? shared(settingKey("effort", b)) : null);
 // The mode is kept per agent too: Claude Code's Auto isn't Antigravity's (agy refused it, 2026-12-02).
 const defaultMode = (b) => (MODES.some((m) => m.id === shared(settingKey("mode", b))) ? shared(settingKey("mode", b)) : "default");
+// The mode an approved plan switches to: Auto, but Ask first for Antigravity (agy refused Auto).
+const planApproveMode = (b) => (backendOf(b) === "antigravity" ? "default" : "auto");
 
 // Tool calls in a line, as Claude's apps word them.
 // The "/" menu: the commands whose name matches what follows the "/", best first: a name that
@@ -2248,8 +2250,16 @@ export default class Chat extends View {
 
   decline(it) { this.answer(it, "deny", false, this.takeReason() || undefined); }
 
-  // A plan: approved into a mode for the session, or sent back with the typed feedback.
-  approvePlan(it, mode) { this.takeReason(); this.answer(it, "allow", false, undefined, [{ type: "setMode", mode, destination: "session" }]); }
+  // A plan: approved into a mode for the session, or sent back with the typed feedback. Approve
+  // alone goes to Auto, so Claude carries the plan out without asking at each step; Antigravity
+  // refused Auto (2026-12-02), so its plans go to Ask first. The mode button shows the new mode at
+  // once (as setMode does); Claude Code's status event then confirms it. The mode new chats start
+  // in stays the one last picked from the menu.
+  approvePlan(it, mode = planApproveMode(this.backend)) {
+    this.takeReason();
+    this.pendingMode = mode;
+    this.answer(it, "allow", false, undefined, [{ type: "setMode", mode, destination: "session" }]);
+  }
 
   keepPlanning(it) {
     const feedback = this.takeReason();
@@ -2325,7 +2335,8 @@ export default class Chat extends View {
   }
 
   // Keys on the waiting card: digits pick (questions) or answer (1 allow, 2 allow for this chat,
-  // last number decline; plan: 1 approve, 2 keep planning), Enter moves on or sends.
+  // last number decline; plan: 1 approve into Auto, 2 approve accepting edits, 3 keep planning),
+  // Enter moves on or sends.
   cardKey(it, e, cx) {
     const key = String(e?.key ?? "");
     const n = /^[1-9]$/.test(key) ? Number(key) : 0;
@@ -2335,7 +2346,7 @@ export default class Chat extends View {
       return;
     }
     if (it.tool === "ExitPlanMode") {
-      if (n === 1) this.approvePlan(it, "default");
+      if (n === 1) this.approvePlan(it);
       if (n === 2) this.approvePlan(it, "acceptEdits");
       if (n === 3) this.keepPlanning(it);
       return;
@@ -3081,7 +3092,7 @@ export default class Chat extends View {
     return div().id(id).text_size(13).text_color(t.dim).child(it.text);
   }
 
-  // Plan mode's end: Claude's plan, to approve (it then works in the mode it asks to switch to) or
+  // Plan mode's end: Claude's plan, to approve (into Auto, or accepting edits) or
   // to send back.
   // The reason / feedback field of the waiting card (one at a time, so one field serves).
   reasonField(t, id, placeholder) {
@@ -3103,7 +3114,7 @@ export default class Chat extends View {
       .child(TextView.markdown(`${id}-plan`, String(it.input?.plan ?? "")).selectable(true))
       .when(waiting, (el) => el.child(this.reasonField(t, id)))
       .child(h_flex().gap(8).flex_wrap()
-        .child(this.button(t, `${id}-approve`, "Approve", true, () => this.approvePlan(it, "default")))
+        .child(this.button(t, `${id}-approve`, "Approve", true, () => this.approvePlan(it)))
         .child(this.button(t, `${id}-approve-edits`, "Approve, accept edits", false, () => this.approvePlan(it, "acceptEdits")))
         .child(this.button(t, `${id}-keep`, "Keep planning", false, () => this.keepPlanning(it)))
         .when(waiting, (el) => el.child(div().flex_1()).child(div().text_size(12).text_color(t.dim).child("1 · 2 · 3, or type feedback and Enter"))));

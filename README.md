@@ -1,6 +1,6 @@
 # Claude Chat View
 
-Last updated: 2026-12-04 05:09 PM CET
+Last updated: 2026-12-04 05:36 PM CET
 
 [![CI](https://github.com/CR0CKER/herdr-chat/actions/workflows/ci.yml/badge.svg)](https://github.com/CR0CKER/herdr-chat/actions/workflows/ci.yml)
 [![License: Apache-2.0](https://img.shields.io/github/license/CR0CKER/herdr-chat)](LICENSE)
@@ -46,7 +46,9 @@ Claude Chat View is unofficial. It is not affiliated with Anthropic or Herdr.
 - **Cards for what needs you.** A permission request shows what Claude wants to do, with Allow,
   Allow for this chat and Decline. A question with options (AskUserQuestion) shows one question at
   a time, with its options, several where Claude allows, and room for your own answer. In Plan
-  mode the plan arrives as a card to approve or send back. The newest card takes the keyboard
+  mode the plan arrives as a card to approve or send back: Approve switches the chat to Auto so
+  Claude carries the plan out (Ask first in a Gemini chat, where Antigravity refuses Auto), and
+  Approve, accept edits switches it to Accept edits. The newest card takes the keyboard
   while the composer is empty and the chat has the keyboard (never from another chat, or while
   you dictate): digits pick or answer, Enter goes on or sends.
 - **The composer.** Enter sends, Shift+Enter starts a new line (on macOS, Option+Enter too), the

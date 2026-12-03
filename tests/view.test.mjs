@@ -1006,7 +1006,7 @@ test("a decline sends the typed reason, or a plain one", () => {
   assert.equal(got()[1].message, "The user declined this.");
 });
 
-test("a plan: 1 approves, 2 approves and accepts edits, 3 keeps planning with the feedback", () => {
+test("a plan: 1 approves into Auto, 2 approves and accepts edits, 3 keeps planning with the feedback", () => {
   const plan = { kind: "permission", tool: "ExitPlanMode", request: "x", input: { plan: "do it" } };
   const c = chat();
   const got = answered(c);
@@ -1016,10 +1016,40 @@ test("a plan: 1 approves, 2 approves and accepts edits, 3 keeps planning with th
   c.reasonInput = composer("also add tests");      // typed before 3 (approving clears the field)
   c.cardKey(plan, { key: "3" }, cx);
   const [a, b, k] = got();
-  assert.deepEqual(a.updatedPermissions, [{ type: "setMode", mode: "default", destination: "session" }]);
+  assert.deepEqual(a.updatedPermissions, [{ type: "setMode", mode: "auto", destination: "session" }]);
   assert.deepEqual(b.updatedPermissions, [{ type: "setMode", mode: "acceptEdits", destination: "session" }]);
   assert.equal(k.behavior, "deny");
   assert.match(k.message, /also add tests/);
+});
+
+test("an approved plan's mode shows at once, until Claude Code's status confirms it", async () => {
+  reset();
+  const c = chat();
+  answered(c);
+  c.reasonInput = composer("");
+  files.set(view(1), line({ k: "bridge", event: "start" }) + line({ k: "init", session: "s1", mode: "plan" }));
+  await c.load(cx);
+  c.model();
+  assert.equal(c.mode, "plan");
+  c.approvePlan({ kind: "permission", tool: "ExitPlanMode", request: "x", input: {} }, "auto");
+  c.model();
+  assert.equal(c.mode, "auto");                    // the mode button reads Auto before the status event
+  files.set(view(1), files.get(view(1)) + line({ k: "mode", mode: "auto" }));
+  await c.load(cx);
+  c.model();
+  assert.equal(c.mode, "auto");
+  assert.equal(c.pendingMode ?? null, null);       // confirmed: Claude Code's own status rules again
+});
+
+test("an Antigravity plan approves into Ask first: agy refuses Auto", () => {
+  const plan = { kind: "permission", tool: "ExitPlanMode", request: "x", input: { plan: "do it" } };
+  const c = chat();
+  c.backend = "antigravity";
+  const got = answered(c);
+  c.reasonInput = composer("");
+  c.cardKey(plan, { key: "1" }, cx);
+  assert.deepEqual(got()[0].updatedPermissions, [{ type: "setMode", mode: "default", destination: "session" }]);
+  assert.equal(c.pendingMode, "default");
 });
 
 test("a withdrawn request's card says so", async () => {
