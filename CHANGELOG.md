@@ -5,6 +5,13 @@ Items carry the finding ID of the audit they fix (2026-12-01's, or 2026-12-03's 
 
 ## 2026-12-03
 
+### Fixed
+- A hold-Space dictation was thrown away when the composer lost the keyboard: a question card
+  arriving in another chat took it 58 s into a recording, which stopped, and the words were lost.
+  Losing the keyboard now ends the recording as releasing Space would, and its words land in the
+  composer, unsent; only Esc and closing the chat throw a recording away. A new card also takes
+  the keyboard only when its own chat has it, and not while that chat dictates.
+
 ### Changed
 - CI checks more (audit 2026-12-03, M2, M4, L5): mypy also reads the body of functions without
   annotations (it skipped them: most of the bridge and all of the Antigravity translator) and the

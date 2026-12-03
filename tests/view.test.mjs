@@ -1955,19 +1955,57 @@ test("Esc while listening cancels and restores the text; Esc otherwise still clo
   } finally { end(); }
 });
 
-test("leaving the field while listening cancels; closing the chat too", async () => {
-  const { c, calls, dcx, done, end } = dictChat("");
+// Leaving the field used to cancel, which threw the recording away: a question card in another
+// chat took the keyboard 58 s into a hold-Space dictation and the words were lost (2026-12-03). It
+// now finishes instead, as releasing Space would: the words land in this composer, unsent. Only
+// Esc and closing the chat throw a recording away.
+test("leaving the field while listening finishes the words, as a release would; closing the chat cancels", async () => {
+  const { c, calls, dcx, done, end } = dictChat("note");
   try {
-    c.composerKeyDown(SPACE, dcx); c.composerKeyDown(held, dcx);
+    c.composerKeyDown(SPACE, dcx); c.input.replace(" "); c.composerKeyDown(held, dcx);
     await done();
     c.dictationBlur(dcx);
     await done();
-    assert.deepEqual(dictateCalls(calls).map((x) => x[0]), ["start", "cancel"]);
+    assert.deepEqual(dictateCalls(calls).map((x) => x[0]), ["start", "stop"]);
+    assert.equal(c.input.value(), "note Hello there.");
+    assert.equal(c.dictation, null);
+    c.composerKeyUp(SPACE, dcx);          // the release, wherever it lands, changes nothing more
+    await done();
+    assert.equal(c.input.value(), "note Hello there.");
     c.composerKeyDown(SPACE, dcx); c.composerKeyDown(held, dcx);
     await done();
     await c.close(dcx);
-    assert.deepEqual(dictateCalls(calls).map((x) => x[0]), ["start", "cancel", "start", "cancel"]);
+    assert.deepEqual(dictateCalls(calls).map((x) => x[0]), ["start", "stop", "start", "cancel"]);
   } finally { end(); }
+});
+
+// A new card took the keyboard whenever its chat's composer was empty, even from another chat (and
+// from a dictation there, which then stopped; 2026-12-03). It now takes it only from its own chat,
+// and never while that chat dictates.
+test("a new card takes the keyboard only from its own chat, and not while it dictates", async () => {
+  const focusCalls = [];
+  const setup = (focused) => {
+    reset();
+    const c = chat();
+    c.input = composer("");
+    c.composerFocused = focused.composer ?? false;
+    c.focus = { is_focused: () => focused.chat ?? false };
+    c.cardFocus = { focus: () => focusCalls.push("card"), is_focused: () => false };
+    c.dictation = focused.dictation ?? null;
+    return c;
+  };
+  const arrive = async (c, id) => {
+    files.set(view(1), line({ k: "permission", request: id, tool: "Bash", input: { command: "ls" } }));
+    await c.load(cx);
+  };
+  await arrive(setup({}), "q1");
+  assert.deepEqual(focusCalls, [], "the keyboard is in another chat: it stays there");
+  await arrive(setup({ composer: true }), "q2");
+  assert.deepEqual(focusCalls, ["card"], "this chat's empty composer: the card takes it");
+  await arrive(setup({ chat: true }), "q3");
+  assert.deepEqual(focusCalls, ["card", "card"], "this chat itself has it: the card takes it");
+  await arrive(setup({ composer: true, dictation: { phase: "listening" } }), "q4");
+  assert.deepEqual(focusCalls, ["card", "card"], "dictating here: the composer keeps it");
 });
 
 test("a dictation that can't start says why and leaves the text alone", async () => {

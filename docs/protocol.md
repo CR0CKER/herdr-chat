@@ -328,7 +328,8 @@ herdr-core notes a blocked terminal to the terminal that started it (`<hc>t1g is
   `text/uri-list` (files copied in Files) gives paths, an image type alone is saved to
   `<state>/pasted/<ms>.<ext>` first. Linux (Wayland) only.
 - **Waiting cards and keys**: the newest unanswered card (permission, question, plan) takes the
-  keyboard when it appears and the composer is empty (a `FocusHandle` on the card, `track_focus`
+  keyboard when it appears, the composer is empty, the chat already has the keyboard (its
+  composer, the chat root or a card) and no dictation runs in it (a `FocusHandle` on the card, `track_focus`
   plus `on_key_down`): digits answer or pick, Enter goes on or sends. The handler acts only while
   the card itself has the keyboard (`is_focused()`), not its own-answer field. A question's
   status for layouts is `blocked` with kind `question` (OSC 7501 and `status.json`).

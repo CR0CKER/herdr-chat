@@ -1449,7 +1449,7 @@ export default class Chat extends View {
       // The card fades in: drawn clear first, shown a frame later (its opacity has a transition).
       if (cx.timer?.after) cx.timer.after(16, (cx) => { (this.appeared ??= new Set()).add(waiting); cx.notify(); });
       else (this.appeared ??= new Set()).add(waiting);
-      if (!this.input?.value?.().trim()) { try { this.cardFocus?.focus(); } catch { /* not drawn yet */ } }
+      if (!this.input?.value?.().trim() && this.cardMayTakeKeyboard()) { try { this.cardFocus?.focus(); } catch { /* not drawn yet */ } }
     }
     await this.keepSession();
     cx.notify();
@@ -1934,12 +1934,26 @@ export default class Chat extends View {
     if (d.phase !== "starting") cx.spawn(async () => this.dictateRun("cancel", d.id));
   }
 
-  // The composer loses the keyboard: a hold-Space recording stops (its key-up would go elsewhere,
-  // leaving the microphone on); a transcription in progress finishes. The mic button's recording
-  // goes on: it ends with the mic, Esc, closing the chat, or its 5-minute limit.
+  // The composer loses the keyboard: a hold-Space recording ends as if Space were released (its
+  // key-up would go elsewhere, leaving the microphone on), so its words still land here, unsent.
+  // Cancelling threw the recording away when something else took the keyboard (2026-12-03); only
+  // Esc and closing the chat do that now. A transcription in progress finishes. The mic button's
+  // recording goes on: it ends with the mic, Esc, closing the chat, or its 5-minute limit.
   dictationBlur(cx) {
     this.spaceSnap = null;
-    if (this.dictation && this.dictation.phase !== "transcribing" && !this.dictation.byClick) this.cancelDictation(cx);
+    const d = this.dictation;
+    if (!d || d.phase === "transcribing" || d.byClick) return;
+    this.restoreSnap(d.snap);
+    this.releaseDictation(d, cx);
+  }
+
+  // Whether a new card may take the keyboard: only from this chat itself (its composer, the chat,
+  // or another card), and not while it dictates. Taking it from another chat stopped a dictation
+  // there and lost its words (2026-12-03).
+  cardMayTakeKeyboard() {
+    if (this.dictation) return false;
+    if (this.composerFocused) return true;
+    try { return Boolean(this.focus?.is_focused?.() || this.cardFocus?.is_focused?.()); } catch { return false; } // not drawn yet
   }
 
   restoreSnap(snap) {

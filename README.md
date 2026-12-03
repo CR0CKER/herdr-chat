@@ -1,6 +1,6 @@
 # Claude Chat View
 
-Last updated: 2026-12-03 02:34 PM CET
+Last updated: 2026-12-03 03:19 PM CET
 
 [![CI](https://github.com/CR0CKER/herdr-chat/actions/workflows/ci.yml/badge.svg)](https://github.com/CR0CKER/herdr-chat/actions/workflows/ci.yml)
 [![License: Apache-2.0](https://img.shields.io/github/license/CR0CKER/herdr-chat)](LICENSE)
@@ -47,7 +47,8 @@ Claude Chat View is unofficial. It is not affiliated with Anthropic or Herdr.
   Allow for this chat and Decline. A question with options (AskUserQuestion) shows one question at
   a time, with its options, several where Claude allows, and room for your own answer. In Plan
   mode the plan arrives as a card to approve or send back. The newest card takes the keyboard
-  while the composer is empty: digits pick or answer, Enter goes on or sends.
+  while the composer is empty and the chat has the keyboard (never from another chat, or while
+  you dictate): digits pick or answer, Enter goes on or sends.
 - **The composer.** Enter sends, Shift+Enter starts a new line (on macOS, Option+Enter too), the
   square button stops Claude. While Claude works, Enter adds your message to the running turn
   (at Claude's next step) and Alt+Enter (Cmd+Enter on macOS) queues it for after the turn;
@@ -185,8 +186,9 @@ then uses it; on a downloaded model, Enter switches to it. Then hold Space in th
 for the red dot and "Listening…" (the microphone takes a moment to open), speak, and release.
 Or click the mic beside Send, speak, and click it again. "Transcribing…" shows while the model
 works; then the words appear where the cursor was, with spaces around them as needed. You can
-keep typing meanwhile: your text stays, and the words go in at the cursor. Esc cancels; so does
-clicking out of the composer while holding Space. The mic appears once a model works.
+keep typing meanwhile: your text stays, and the words go in at the cursor. Esc cancels. If the
+composer loses the keyboard while you hold Space (a click elsewhere, another tab), the recording
+ends there as if you had released Space, and its words still land in this composer. The mic appears once a model works.
 
 | Model in `/voice` | Size | Languages | Notes |
 |---|---|---|---|
