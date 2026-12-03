@@ -39,7 +39,7 @@ const extra = missing.map((name) => `const ${name} = () => {};`).join("\n");
 const dir = mkdtempSync(join(tmpdir(), "herdr-chat-view-"));
 const modPath = join(dir, "main.mjs");
 writeFileSync(modPath, `${stubs}\n${extra}\n${body}`);
-const { default: Chat, mcpLabel, inputDiffs, foldRows, runSummary, groupLine, liveTitle, namedByPerson, firstTitle, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine, sessionFor, chatRules, ruleText, editLines, mentionAt, fileMatches, blockOutline, plainText, chipMarkdown, fitLabel, fitColumns, keyBindings, tableCell, codeFence, bridgeToStop, panelDrop, bridgeArgs, agentNames, settingKey, switchPlan, agyTerminal, conversationInLog, runsAgy, takeInsert, liveOutput, toolLine, chatCommand, withOwnCommands, resumeItems, terminalArgv, remoteCards, elsewhere, slashMatches, composerBorder, isDictationKey, insertDictation, dictationOn } = await import(modPath);
+const { default: Chat, mcpLabel, inputDiffs, foldRows, runSummary, groupLine, liveTitle, namedByPerson, firstTitle, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine, sessionFor, chatRules, ruleText, editLines, mentionAt, fileMatches, blockOutline, plainText, chipMarkdown, fitLabel, fitColumns, keyBindings, tableCell, tableText, codeFence, bridgeToStop, panelDrop, bridgeArgs, agentNames, settingKey, switchPlan, agyTerminal, conversationInLog, runsAgy, takeInsert, liveOutput, toolLine, chatCommand, withOwnCommands, resumeItems, terminalArgv, remoteCards, elsewhere, slashMatches, composerBorder, isDictationKey, insertDictation, dictationOn } = await import(modPath);
 rmSync(dir, { recursive: true });
 
 const DIR = "/state/s1";
@@ -1234,6 +1234,16 @@ test("a table cell's Markdown becomes plain text, bold when the whole cell is", 
   assert.deepEqual(tableCell("23 impressions, 2 clicks (8.7% CTR), $6.73"), { text: "23 impressions, 2 clicks (8.7% CTR), $6.73", bold: false });
   assert.deepEqual(tableCell("`main.js` and [docs](https://x.y)"), { text: "main.js and docs", bold: false });
   assert.deepEqual(tableCell(""), { text: "", bold: false });
+});
+
+// Plain-text cells can't be selected (2026-12-03), so a click copies a cell and "Copy table" copies
+// the whole table: tab-separated plain text, which pastes into a spreadsheet as a grid and reads
+// as a table anywhere else. A tab or line break inside a cell would split it, so it becomes a space.
+test("a table copies as tab-separated plain text, one line a row", () => {
+  const rows = [["", "Subject", "Preheader"], ["**A ★**", "The judges picked a `fugitive` oligarch.", "OCCRP's 2026 [Person](https://x.y)"], ["B", "Fugitive.\tOligarch."]];
+  assert.equal(tableText(rows),
+    "\tSubject\tPreheader\nA ★\tThe judges picked a fugitive oligarch.\tOCCRP's 2026 Person\nB\tFugitive. Oligarch.\t");
+  assert.equal(tableText([]), "");
 });
 
 // Code boxes, tool input and output, and a permission's detail are drawn as a Markdown code fence in
