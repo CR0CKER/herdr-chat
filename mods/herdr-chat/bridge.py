@@ -24,17 +24,23 @@ ran in the terminal app is opened as a chat).
   them to <state>/commands.json for the mod's "/" menu.
 - Prints a short status line on its own screen (what the tab's terminal shows).
 
+Also one-shot subcommands, called by the mod: --sessions <cwd> (/resume's list) and
+--dictate start|stop|cancel <dir> <id> (hold-Space dictation, with ffmpeg and whisper.cpp).
+
 Standard library only. Ends when claude ends, or on SIGTERM/SIGHUP (it ends claude first).
 """
 import argparse
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess  # nosec B404: argument lists only, never a shell
 import sys
 import threading
 import time
+import wave
+from typing import Dict, List, Optional, Set, TypedDict
 
 APP = "herdr-chat"
 STATUS = {"path": None, "state": "idle", "kind": None, "title": "Chat", "msg": None}
@@ -1058,7 +1064,305 @@ def stop_background(claude_bin, session, cwd, env):
     return {"event": "stopped-background", "session": session, "id": short, "code": code, "text": text}
 
 
+# --- Dictation: bridge.py --dictate start|stop|cancel <dir> <id> ------------------------------------
+# Hold Space in the composer: main.js runs `start` (ffmpeg records the microphone as raw 16 kHz mono
+# PCM in the chat's folder), then `stop` on release (whisper.cpp transcribes it; the words go to
+# stdout) or `cancel`. One-shot, like --sessions.
+# ffmpeg is killed, not asked to finish: ffmpeg 8.0 (seen 2026-12-03 with a static build) ignored
+# SIGINT/SIGTERM while recording and wrote nothing to disk until it ended. So it writes raw PCM,
+# flushed per packet (on disk as it records, nothing to finalize), with a time limit in case stop
+# never comes, and the bridge wraps the PCM in a WAV header itself for whisper.cpp. Each recording has its own id and files, so a late stop or
+# cancel can't touch the next one. Every exit path deletes that recording's files: no voice audio
+# stays on disk. See README "Dictation" and docs/protocol.md.
+
+DICTATE_ACTIONS = ("start", "stop", "cancel")
+DICTATE_ID = re.compile(r"[0-9]{1,16}")
+DICTATE_MIN_SECONDS = 0.3   # shorter clips (a tap that just crossed the repeat delay) aren't transcribed
+DICTATE_MAX_SECONDS = 300   # ffmpeg stops by itself after this: the microphone is never left on
+DICTATE_RATE = 16000        # Hz, mono, 16-bit: what whisper.cpp wants
+DICTATE_WHISPER_TIMEOUT = 60
+WHISPER_MODEL_HINT = ("download a Whisper model into ~/.local/share/herdr-chat/whisper/ "
+                      "(see the README, \"Dictation\"), or set HERDR_CHAT_WHISPER_MODEL")
+# Non-speech in Whisper's output: [BLANK_AUDIO], (music), [Applause], ...
+WHISPER_TAG = re.compile(r"\[[^\]\n]*\]|\([^)\n]*\)")
+# What Whisper says over silence or noise, when that is all it says (its training subtitles' sign-offs).
+WHISPER_SILENCE = {"thank you.", "thank you", "thanks for watching!", "thanks for watching.", "you", "bye.",
+                   "thank you for watching.", "thank you for watching!", "subtitles by the amara.org community"}
+MIC_FORMAT = re.compile(r"[a-z0-9_]+")
+MIC_DEVICE = re.compile(r"[A-Za-z0-9_.:,@=/+-]{1,200}")
+
+
+class DictationError(Exception):
+    """A dictation step that can't go on; its message goes to stderr for the chat to show."""
+
+
+class DictationFiles(TypedDict):
+    pcm: str  # what ffmpeg records
+    wav: str  # the same with a header, made for whisper.cpp at stop
+    pid: str
+    log: str
+
+
+def dictation_files(folder: str, rid: str) -> DictationFiles:
+    """The files of recording `rid` in a chat's folder."""
+    base = os.path.join(folder, f"dictation-{rid}")
+    return {"pcm": base + ".pcm", "wav": base + ".wav", "pid": base + ".pid", "log": base + ".log"}
+
+
+def valid_dictate_dir(folder: str, root: str) -> Optional[str]:
+    """`folder` resolved, if it is an existing chat folder directly inside `root` (the chats' state
+    folder); else None. Dictation deletes and kills things in it, so nothing else is accepted."""
+    real = os.path.realpath(folder)
+    return real if os.path.isdir(real) and os.path.dirname(real) == os.path.realpath(root) else None
+
+
+def ffmpeg_input_devices(listing: str) -> Set[str]:
+    """The input formats in `ffmpeg -devices` output (lines like " D  pulse   Pulse audio output")."""
+    found: Set[str] = set()
+    for line in listing.splitlines():
+        m = re.match(r"^ (D[E ]|DE) (\S+)", line)
+        if m:
+            found.update(n for n in m.group(2).split(",") if n)
+    return found
+
+
+def mic_input(platform: str, devices: Set[str], override: Optional[str]) -> List[str]:
+    """ffmpeg's `-f <format> -i <device>` for the microphone. HERDR_CHAT_MIC (`format:device`) picks
+    another one; else avfoundation's default on macOS, PulseAudio's (PipeWire too) or ALSA's on Linux."""
+    if override is not None:
+        fmt, _, device = override.partition(":")
+        if not (MIC_FORMAT.fullmatch(fmt) and fmt in devices and MIC_DEVICE.fullmatch(device) and not device.startswith("-")):
+            raise DictationError(f"HERDR_CHAT_MIC should be <format>:<device> with a format ffmpeg lists as input "
+                                 f"({', '.join(sorted(devices)) or 'none'}), e.g. pulse:default")
+        return ["-f", fmt, "-i", device]
+    if platform == "darwin":
+        return ["-f", "avfoundation", "-i", ":default"]
+    if platform.startswith("linux"):
+        for fmt in ("pulse", "alsa"):
+            if fmt in devices:
+                return ["-f", fmt, "-i", "default"]
+        raise DictationError("this ffmpeg can't record from PulseAudio or ALSA (see `ffmpeg -hide_banner -devices`)")
+    raise DictationError("dictation works on macOS and Linux only")
+
+
+def clean_transcript(text: str) -> str:
+    """Whisper's words on one line, without its non-speech tags; "" when it heard only silence."""
+    words = " ".join(WHISPER_TAG.sub(" ", text).split())
+    return "" if words.lower() in WHISPER_SILENCE else words
+
+
+def is_our_ffmpeg(command: str, out: str) -> bool:
+    """Whether a process's command line is ffmpeg recording to `out` (a pid file can outlive its
+    process, and the pid can be reused by anything)."""
+    parts = command.split()
+    # ffmpeg itself, or an interpreter running an ffmpeg script (a wrapper; the tests' stand-in).
+    return bool(parts) and any(os.path.basename(p) == "ffmpeg" for p in parts[:2]) and parts[-1] == out
+
+
+_LOGIN_PATH: Dict[str, str] = {}
+
+
+def find_tool(name: str) -> Optional[str]:
+    """A tool on PATH, else on the login shell's PATH (Herdr started from the Dock has a minimal one).
+    The login shell is asked only when needed: it is slow, and start is on the key's critical path."""
+    found = shutil.which(name)
+    if found:
+        return found
+    if "login" not in _LOGIN_PATH:  # asked once per run: ffmpeg and whisper-cli are often both missing from it
+        _LOGIN_PATH["login"] = merged_path(os.environ.get("PATH"), login_path())
+    return shutil.which(name, path=_LOGIN_PATH["login"] or None)
+
+
+def find_model(home: str) -> Optional[str]:
+    """HERDR_CHAT_WHISPER_MODEL, else the first ggml-*.bin in ~/.local/share/herdr-chat/whisper/."""
+    named = os.environ.get("HERDR_CHAT_WHISPER_MODEL")
+    if named:
+        return named if os.path.isfile(named) else None
+    folder = os.path.join(home, ".local", "share", APP, "whisper")
+    try:
+        models = sorted(n for n in os.listdir(folder) if n.startswith("ggml-") and n.endswith(".bin"))
+    except OSError:
+        return None
+    return os.path.join(folder, models[0]) if models else None
+
+
+def process_command(pid: int) -> str:
+    try:
+        # -ww: without a terminal, BSD ps cuts the line at 80 columns, and the WAV path is last.
+        r = subprocess.run(["ps", "-ww", "-o", "command=", "-p", str(pid)], capture_output=True, text=True, timeout=5,
+                           stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    return r.stdout.strip() if r.returncode == 0 else ""
+
+
+def read_pid(path: str) -> Optional[int]:
+    try:
+        with open(path, encoding="utf-8") as f:
+            text = f.read().strip()
+    except OSError:
+        return None
+    return int(text) if text.isdigit() else None
+
+
+def alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def stop_recorder(files: DictationFiles) -> bool:
+    """End the recording's ffmpeg: SIGTERM, then SIGKILL (what it recorded is on disk already).
+    True once it is gone or wasn't running. Only a pid that is ffmpeg writing this recording is
+    signalled."""
+    pid = read_pid(files["pid"])
+    if pid is None or not is_our_ffmpeg(process_command(pid), files["pcm"]):
+        return True
+    for sig, wait in ((signal.SIGTERM, 0.3), (signal.SIGKILL, 1.0)):
+        try:
+            os.kill(pid, sig)
+        except ProcessLookupError:
+            return True
+        end = time.monotonic() + wait
+        while time.monotonic() < end:
+            if not alive(pid):
+                return True
+            time.sleep(0.02)
+    return False
+
+
+def remove_recording(files: DictationFiles) -> None:
+    for path in (files["pcm"], files["wav"], files["pid"], files["log"]):
+        try:
+            os.unlink(path)
+        except FileNotFoundError:
+            pass
+
+
+def pcm_to_wav(pcm: str, wav: str) -> float:
+    """Wrap raw 16 kHz mono 16-bit PCM in a WAV header; the recording's length in seconds."""
+    with open(pcm, "rb") as f:
+        data = f.read()
+    data = data[:len(data) - len(data) % 2]  # a sample cut in half by the kill
+    with wave.open(wav, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(DICTATE_RATE)
+        w.writeframes(data)
+    return len(data) / (2.0 * DICTATE_RATE)
+
+
+def dictate_start(folder: str, rid: str) -> int:
+    ffmpeg, whisper = find_tool("ffmpeg"), find_tool("whisper-cli")
+    if not ffmpeg:
+        raise DictationError("ffmpeg not found: install it (macOS: brew install ffmpeg)")
+    if not whisper:
+        raise DictationError("whisper-cli not found: install whisper.cpp (macOS: brew install whisper-cpp)")
+    if not find_model(os.path.expanduser("~")):
+        raise DictationError(f"no Whisper model: {WHISPER_MODEL_HINT}")
+    try:
+        listing = subprocess.run([ffmpeg, "-hide_banner", "-devices"], capture_output=True, text=True, timeout=10,
+                                 stdin=subprocess.DEVNULL).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        listing = ""
+    args = mic_input(sys.platform, ffmpeg_input_devices(listing), os.environ.get("HERDR_CHAT_MIC"))
+    # Leftovers of a crash: stop what is still recording, then delete the files.
+    for name in os.listdir(folder):
+        m = re.fullmatch(r"dictation-([0-9]{1,16})\.pid", name)
+        if m:
+            old = dictation_files(folder, m.group(1))
+            stop_recorder(old)
+            remove_recording(old)
+    files = dictation_files(folder, rid)
+    try:
+        with open(files["log"], "w", encoding="utf-8") as log:
+            p = subprocess.Popen([ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", *args,
+                                  "-ac", "1", "-ar", str(DICTATE_RATE), "-t", str(DICTATE_MAX_SECONDS),
+                                  "-flush_packets", "1", "-f", "s16le", "-y", files["pcm"]],
+                                 stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
+        with open(files["pid"], "w", encoding="utf-8") as f:
+            f.write(str(p.pid))
+        try:  # a microphone that can't be opened fails at once: say so now, not on release
+            code = p.wait(timeout=0.15)
+        except subprocess.TimeoutExpired:
+            return 0
+        with open(files["log"], encoding="utf-8", errors="replace") as f:
+            tail = f.read().strip()[-500:]
+        raise DictationError(f"ffmpeg couldn't record (exit {code}): {tail or 'no message'}")
+    except BaseException:
+        remove_recording(files)
+        raise
+
+
+def dictate_stop(folder: str, rid: str) -> int:
+    files = dictation_files(folder, rid)
+    try:
+        if not os.path.exists(files["pid"]):
+            raise DictationError("no recording to stop")
+        if not stop_recorder(files):
+            raise DictationError("ffmpeg didn't stop recording, even when killed")
+        try:
+            seconds = pcm_to_wav(files["pcm"], files["wav"])
+        except OSError:
+            seconds = 0.0
+        if seconds < DICTATE_MIN_SECONDS:
+            return 0
+        whisper, model = find_tool("whisper-cli"), find_model(os.path.expanduser("~"))
+        if not whisper or not model:
+            raise DictationError(f"whisper-cli or the model went missing: {WHISPER_MODEL_HINT}")
+        try:
+            r = subprocess.run([whisper, "-m", model, "-f", files["wav"], "-l", "auto", "-nt", "-np", "-sns"],
+                               capture_output=True, text=True, errors="replace", timeout=DICTATE_WHISPER_TIMEOUT,
+                               stdin=subprocess.DEVNULL)
+        except subprocess.TimeoutExpired as e:
+            raise DictationError(f"Whisper took longer than {DICTATE_WHISPER_TIMEOUT} s") from e
+        if r.returncode != 0:
+            raise DictationError(f"Whisper failed (exit {r.returncode}): {r.stderr.strip()[-500:]}")
+        text = clean_transcript(r.stdout)
+        if text:
+            print(text)
+        return 0
+    finally:
+        remove_recording(files)
+
+
+def dictate_cancel(folder: str, rid: str) -> int:
+    files = dictation_files(folder, rid)
+    try:
+        stop_recorder(files)
+    finally:
+        remove_recording(files)
+    return 0
+
+
+def dictate(argv: List[str], root: str) -> int:
+    """`--dictate <action> <dir> <id>`: 0 done (stop prints the words, if any), 1 failed (stderr
+    says why), 2 bad arguments."""
+    if len(argv) != 3 or argv[0] not in DICTATE_ACTIONS or not DICTATE_ID.fullmatch(argv[2]):
+        print("usage: bridge.py --dictate start|stop|cancel <chat folder> <number>", file=sys.stderr)
+        return 2
+    folder = valid_dictate_dir(argv[1], root)
+    if folder is None:
+        print(f"not a chat folder in {root}: {argv[1]}", file=sys.stderr)
+        return 2
+    step = {"start": dictate_start, "stop": dictate_stop, "cancel": dictate_cancel}[argv[0]]
+    try:
+        return step(folder, argv[2])
+    except DictationError as e:
+        print(f"Dictation: {e}", file=sys.stderr)
+        return 1
+
+
 def main():
+    # First, before any subcommand: the chat's files (recordings too) are its owner's alone (audit M2).
+    os.umask(0o077)
+    # bridge.py --dictate start|stop|cancel <dir> <id>: hold-Space dictation (see above).
+    if len(sys.argv) >= 2 and sys.argv[1] == "--dictate":
+        return dictate(sys.argv[2:], os.path.join(os.path.expanduser("~"), ".local", "state", APP))
     # bridge.py --sessions <cwd> [<exclude>]: /resume's list as JSON, then nothing else.
     if len(sys.argv) >= 3 and sys.argv[1] == "--sessions":
         print(json.dumps(list_sessions(sys.argv[2], sys.argv[3] if len(sys.argv) > 3 else None), ensure_ascii=False))
@@ -1080,7 +1384,6 @@ def main():
     agent = AGENT_NAMES[a.backend]  # for messages: "Claude Code" or "Antigravity"
     claude_only = a.backend == "claude"  # background copies, the session registry and transcripts
 
-    os.umask(0o077)  # the chat's files are its owner's alone (audit M2)
     inbox = os.path.join(a.state, "inbox")
     os.makedirs(inbox, exist_ok=True)
     secure_dirs(a.state)

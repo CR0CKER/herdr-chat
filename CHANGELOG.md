@@ -5,7 +5,19 @@ Items carry the finding ID of the 2026-12-01 audit where they fix one.
 
 ## 2026-12-03
 
+### Added
+- Dictation: hold Space in the composer, speak, release; the words appear at the cursor, unsent.
+  Local speech-to-text with whisper.cpp; ffmpeg records the microphone (`bridge.py --dictate
+  start|stop|cancel`). A tap still types a space; Esc or leaving the composer cancels; text typed
+  while Whisper works is kept. Recordings are owner-only and deleted after every step, a recording
+  stops by itself after 5 minutes, and Whisper's stock lines over silence are dropped. macOS and
+  Linux (PulseAudio/PipeWire or ALSA; Linux not yet tried on a desktop). `HERDR_CHAT_WHISPER_MODEL`
+  and `HERDR_CHAT_MIC` choose the model and the microphone.
+
 ### Fixed
+- The bridge sets its owner-only umask before any one-shot subcommand runs (it was set only after
+  `--sessions` had returned), so files a subcommand makes, dictation's recordings included, are
+  private from the start.
 - The "/" menu closes once a command is sent (Enter) or filled in (Tab, click). The composer
   emptied from code fires no "change", so the menu kept matching the text typed before (`/cl`)
   and stayed open over an empty composer after `/clear`. The menu now follows the field's own text.

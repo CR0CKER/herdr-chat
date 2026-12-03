@@ -15,6 +15,9 @@ fi
 command -v python3 >/dev/null || { echo "herdr-chat needs python3" >&2; exit 1; }
 command -v claude >/dev/null || echo "warning: claude (Claude Code) is not on PATH; chats can't start without it" >&2
 command -v agy >/dev/null || [ -x "$HOME/.local/bin/agy" ] || echo "note: agy (Antigravity CLI) is not installed; Gemini chats need it (README, \"Gemini chats\")" >&2
+if ! command -v ffmpeg >/dev/null || ! command -v whisper-cli >/dev/null || ! ls "$HOME"/.local/share/herdr-chat/whisper/ggml-*.bin >/dev/null 2>&1; then
+  echo "note: dictation (hold Space) needs ffmpeg, whisper-cli and a Whisper model (README, \"Dictation\")" >&2
+fi
 mkdir -p "$HOME_DIR/mods/herdr-chat"
 cp "$REPO"/mods/herdr-chat/{main.js,mod.json,bridge.py,acp_shim.py} "$HOME_DIR/mods/herdr-chat/"
 mkdir -p "$HOME_DIR/mods/herdr-chat-gemini"

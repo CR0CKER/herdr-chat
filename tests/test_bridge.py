@@ -4,6 +4,7 @@ import importlib.util
 import io
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import time
@@ -11,6 +12,7 @@ import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 spec = importlib.util.spec_from_file_location("bridge", os.path.join(HERE, "..", "mods", "herdr-chat", "bridge.py"))
+BRIDGE = os.path.join(HERE, "..", "mods", "herdr-chat", "bridge.py")
 bridge = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(bridge)
 
@@ -1086,3 +1088,296 @@ class StartingOver(unittest.TestCase):
             view.add({"k": "user", "text": "new"})
             self.assertEqual([r.get("text") for r in bridge.view_records(d)], [None, "new"])
 
+
+
+FAKE_FFMPEG = r'''#!{python}
+# A stand-in for ffmpeg: lists the input devices FAKE_DEVICES names, or "records" raw 16 kHz mono
+# PCM to the file it's given until it is killed, flushing as it goes (as -flush_packets 1 does):
+# FAKE_SECONDS of it at once, then more every 50 ms. FAKE_FFMPEG=fail exits at once; =stuck
+# ignores SIGTERM (only SIGKILL ends it).
+import os, signal, sys, time
+if "-devices" in sys.argv:
+    print("Devices:\n D. = Demuxing supported\n --")
+    for d in os.environ.get("FAKE_DEVICES", "").split(","):
+        if d:
+            print(f" D  {{d:<15}} {{d}} input")
+    sys.exit(0)
+mode = os.environ.get("FAKE_FFMPEG", "ok")
+with open(os.environ["FAKE_ARGS"], "w") as f:
+    f.write("\n".join(sys.argv[1:]))
+if mode == "fail":
+    print("[avfoundation] Failed to open the microphone", file=sys.stderr)
+    sys.exit(1)
+if mode == "stuck":
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+with open(sys.argv[-1], "wb", buffering=0) as out:
+    out.write(b"\0\0" * int(16000 * float(os.environ.get("FAKE_SECONDS", "0"))))
+    while True:
+        out.write(b"\0\0" * 800)
+        time.sleep(0.05)
+'''
+
+FAKE_WHISPER = r'''#!{python}
+# A stand-in for whisper-cli: records its arguments and prints FAKE_TEXT.
+import os, sys
+with open(os.environ["FAKE_ARGS"] + ".whisper", "w") as f:
+    f.write("\n".join(sys.argv[1:]))
+print(os.environ.get("FAKE_TEXT", ""))
+'''
+
+
+class DictationHelpers(unittest.TestCase):
+    """The pure parts of `bridge.py --dictate`: where it may work, which microphone, what Whisper said."""
+
+    def test_only_a_folder_inside_the_chats_state_folder_is_accepted(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = os.path.join(d, "herdr-chat")
+            chat = os.path.join(root, "s1")
+            os.makedirs(chat)
+            self.assertEqual(bridge.valid_dictate_dir(chat, root), os.path.realpath(chat))
+            self.assertIsNone(bridge.valid_dictate_dir(root, root))
+            self.assertIsNone(bridge.valid_dictate_dir(os.path.join(chat, "..", ".."), root))
+            self.assertIsNone(bridge.valid_dictate_dir(d, root))
+            self.assertIsNone(bridge.valid_dictate_dir(os.path.join(root, "missing"), root))
+            os.symlink(d, os.path.join(root, "link"))
+            self.assertIsNone(bridge.valid_dictate_dir(os.path.join(root, "link"), root))
+
+    def test_input_devices_are_read_from_ffmpegs_list(self):
+        listing = ("Devices:\n D. = Demuxing supported\n .E = Muxing supported\n ---\n"
+                   " D  alsa            ALSA audio output\n DE pulse           Pulse audio output\n"
+                   "  E sdl,sdl2        SDL2 output device\n D  avfoundation    AVFoundation input device\n")
+        self.assertEqual(bridge.ffmpeg_input_devices(listing), {"alsa", "pulse", "avfoundation"})
+
+    def test_macos_uses_avfoundations_default_microphone(self):
+        self.assertEqual(bridge.mic_input("darwin", {"avfoundation"}, None), ["-f", "avfoundation", "-i", ":default"])
+
+    def test_linux_prefers_pulse_then_alsa(self):
+        self.assertEqual(bridge.mic_input("linux", {"alsa", "pulse"}, None), ["-f", "pulse", "-i", "default"])
+        self.assertEqual(bridge.mic_input("linux", {"alsa"}, None), ["-f", "alsa", "-i", "default"])
+
+    def test_linux_without_pulse_or_alsa_is_refused(self):
+        with self.assertRaisesRegex(bridge.DictationError, "PulseAudio or ALSA"):
+            bridge.mic_input("linux", {"v4l2"}, None)
+
+    def test_other_platforms_are_refused(self):
+        with self.assertRaisesRegex(bridge.DictationError, "macOS and Linux"):
+            bridge.mic_input("win32", {"dshow"}, None)
+
+    def test_herdr_chat_mic_picks_another_microphone(self):
+        self.assertEqual(bridge.mic_input("linux", {"pulse"}, "pulse:alsa_input.usb-Mic-00.mono"),
+                         ["-f", "pulse", "-i", "alsa_input.usb-Mic-00.mono"])
+        self.assertEqual(bridge.mic_input("darwin", {"avfoundation"}, "avfoundation::1"), ["-f", "avfoundation", "-i", ":1"])
+
+    def test_a_bad_herdr_chat_mic_is_refused(self):
+        for bad in ["pulse", "lavfi:sine", "pulse:", "pulse:-y", "pulse:a\nb"]:
+            with self.subTest(bad=bad), self.assertRaisesRegex(bridge.DictationError, "HERDR_CHAT_MIC"):
+                bridge.mic_input("linux", {"pulse"}, bad)
+
+    def test_whispers_words_are_kept_and_its_silence_markers_dropped(self):
+        self.assertEqual(bridge.clean_transcript(" Hello from Herdr.\n And more.\n"), "Hello from Herdr. And more.")
+        self.assertEqual(bridge.clean_transcript("[BLANK_AUDIO]\n"), "")
+        self.assertEqual(bridge.clean_transcript(" (music) Hi there [Applause]"), "Hi there")
+        self.assertEqual(bridge.clean_transcript(" Thank you.\n"), "")
+        self.assertEqual(bridge.clean_transcript("Thank you for the review."), "Thank you for the review.")
+
+    def test_a_pid_counts_as_ours_only_when_it_is_ffmpeg_writing_that_recording(self):
+        wav = "/s/herdr-chat/s1/dictation-3.pcm"
+        self.assertTrue(bridge.is_our_ffmpeg(f"/opt/homebrew/bin/ffmpeg -nostdin -f avfoundation -i :default -y {wav}", wav))
+        self.assertFalse(bridge.is_our_ffmpeg("/usr/bin/vim notes.txt", wav))
+        self.assertFalse(bridge.is_our_ffmpeg("ffmpeg -y /s/herdr-chat/s1/dictation-4.pcm", wav))
+        self.assertFalse(bridge.is_our_ffmpeg("", wav))
+        self.assertTrue(bridge.is_our_ffmpeg(f"/usr/bin/python3 /home/x/bin/ffmpeg -y {wav}", wav))  # a script ffmpeg
+
+
+class Dictation(unittest.TestCase):
+    """`bridge.py --dictate start|stop|cancel <dir> <id>`, run as Herdr runs it, with fake ffmpeg and
+    whisper-cli on PATH and a temporary HOME."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.home = self.tmp.name
+        self.chat = os.path.join(self.home, ".local", "state", "herdr-chat", "s1")
+        os.makedirs(self.chat)
+        self.bin = os.path.join(self.home, "bin")
+        os.makedirs(self.bin)
+        self.fake("ffmpeg", FAKE_FFMPEG)
+        self.fake("whisper-cli", FAKE_WHISPER)
+        self.model = os.path.join(self.home, ".local", "share", "herdr-chat", "whisper", "ggml-test.bin")
+        os.makedirs(os.path.dirname(self.model))
+        with open(self.model, "w") as f:
+            f.write("model")
+        self.args = os.path.join(self.home, "args")
+        self.env = {"HOME": self.home, "PATH": f"{self.bin}:/usr/bin:/bin", "SHELL": "/nonexistent",
+                    "FAKE_ARGS": self.args, "FAKE_DEVICES": "avfoundation,alsa,pulse"}
+
+    def tearDown(self):
+        subprocess.run(["pkill", "-KILL", "-f", self.chat], check=False)
+        self.tmp.cleanup()
+
+    def fake(self, name, text):
+        path = os.path.join(self.bin, name)
+        with open(path, "w") as f:
+            f.write(text.format(python=sys.executable))
+        os.chmod(path, 0o755)
+
+    def dictate(self, *args, **env):
+        return subprocess.run([sys.executable, BRIDGE, "--dictate", *args], capture_output=True, text=True,
+                              env={**self.env, **env}, timeout=30)
+
+    def leftovers(self):
+        return sorted(n for n in os.listdir(self.chat) if n.startswith("dictation"))
+
+    def wait_for_audio(self, rid):
+        pcm = os.path.join(self.chat, f"dictation-{rid}.pcm")
+        for _ in range(100):
+            if os.path.exists(pcm) and os.path.getsize(pcm) > 0:
+                return pcm
+            time.sleep(0.02)
+        self.fail("no audio")
+
+    def test_start_records_and_stop_prints_the_words(self):
+        r = self.dictate("start", self.chat, "1", FAKE_SECONDS="1")
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+        self.wait_for_audio("1")
+        r = self.dictate("stop", self.chat, "1", FAKE_TEXT=" Hello from Herdr.")
+        self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "Hello from Herdr.\n", ""))
+        with open(self.args + ".whisper") as f:
+            argv = f.read().split("\n")
+        self.assertEqual(argv[argv.index("-m") + 1], self.model)
+        self.assertIn("-nt", argv)
+        self.assertEqual(self.leftovers(), [])
+
+    def test_the_recording_is_its_owners_alone(self):
+        self.dictate("start", self.chat, "1")
+        pcm = self.wait_for_audio("1")
+        for name in self.leftovers():
+            self.assertEqual(os.stat(os.path.join(self.chat, name)).st_mode & 0o777, 0o600, name)
+        self.assertTrue(os.path.exists(pcm))
+        self.dictate("cancel", self.chat, "1")
+
+    def test_the_microphone_follows_the_platform_and_herdr_chat_mic(self):
+        self.dictate("start", self.chat, "1", HERDR_CHAT_MIC="pulse:usb-mic")
+        self.wait_for_audio("1")
+        with open(self.args) as f:
+            argv = f.read().split("\n")
+        self.assertEqual(argv[argv.index("-f") + 1:argv.index("-i") + 2], ["pulse", "-i", "usb-mic"])
+        self.dictate("cancel", self.chat, "1")
+
+    def test_a_short_tap_transcribes_nothing(self):
+        self.dictate("start", self.chat, "1")
+        self.wait_for_audio("1")
+        r = self.dictate("stop", self.chat, "1", FAKE_TEXT="should not appear")
+        self.assertEqual((r.returncode, r.stdout), (0, ""))
+        self.assertFalse(os.path.exists(self.args + ".whisper"))
+        self.assertEqual(self.leftovers(), [])
+
+    def test_silence_inserts_nothing(self):
+        self.dictate("start", self.chat, "1", FAKE_SECONDS="1")
+        self.wait_for_audio("1")
+        r = self.dictate("stop", self.chat, "1", FAKE_TEXT="[BLANK_AUDIO]")
+        self.assertEqual((r.returncode, r.stdout), (0, ""))
+
+    def test_cancel_stops_the_recording_and_leaves_nothing(self):
+        self.dictate("start", self.chat, "1")
+        self.wait_for_audio("1")
+        r = self.dictate("cancel", self.chat, "1")
+        self.assertEqual((r.returncode, r.stdout), (0, ""))
+        self.assertEqual(self.leftovers(), [])
+        self.assertNotEqual(subprocess.run(["pgrep", "-f", self.chat]).returncode, 0)
+
+    def test_two_recordings_keep_their_own_files(self):
+        self.dictate("start", self.chat, "1", FAKE_SECONDS="1")
+        self.wait_for_audio("1")
+        self.dictate("stop", self.chat, "1", FAKE_TEXT="one")
+        self.dictate("start", self.chat, "2", FAKE_SECONDS="1")
+        self.wait_for_audio("2")
+        self.dictate("cancel", self.chat, "1")  # a late cancel for the first one leaves the second alone
+        self.assertIn("dictation-2.pcm", self.leftovers())
+        r = self.dictate("stop", self.chat, "2", FAKE_TEXT="two")
+        self.assertEqual(r.stdout, "two\n")
+
+    def test_ffmpeg_that_ignores_sigterm_is_killed_and_its_audio_still_transcribed(self):
+        self.dictate("start", self.chat, "1", FAKE_FFMPEG="stuck", FAKE_SECONDS="1")
+        self.wait_for_audio("1")
+        r = self.dictate("stop", self.chat, "1", FAKE_TEXT="still heard")
+        self.assertEqual((r.returncode, r.stdout), (0, "still heard\n"))
+        self.assertEqual(self.leftovers(), [])
+        self.assertNotEqual(subprocess.run(["pgrep", "-f", self.chat]).returncode, 0)
+
+    def test_whisper_gets_a_proper_wav_of_the_recording(self):
+        self.fake("whisper-cli", FAKE_WHISPER.replace("print(os.environ", "import wave\nw = wave.open(sys.argv[sys.argv.index('-f') + 1])\nprint(w.getnchannels(), w.getsampwidth(), w.getframerate(), round(w.getnframes() / 16000, 1))\n#"))
+        self.dictate("start", self.chat, "1", FAKE_SECONDS="2")
+        self.wait_for_audio("1")
+        r = self.dictate("stop", self.chat, "1")
+        channels, width, rate, seconds = r.stdout.split()
+        self.assertEqual((channels, width, rate), ("1", "2", "16000"))
+        self.assertGreaterEqual(float(seconds), 2.0)
+
+    def test_the_recording_has_a_time_limit(self):
+        self.dictate("start", self.chat, "1")
+        self.wait_for_audio("1")
+        with open(self.args) as f:
+            argv = f.read().split("\n")
+        self.assertEqual(argv[argv.index("-t") + 1], str(bridge.DICTATE_MAX_SECONDS))
+        self.assertIn("-flush_packets", argv)
+        self.dictate("cancel", self.chat, "1")
+
+    def test_a_microphone_that_fails_at_once_is_reported(self):
+        r = self.dictate("start", self.chat, "1", FAKE_FFMPEG="fail")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("Failed to open the microphone", r.stderr)
+        self.assertEqual(self.leftovers(), [])
+
+    def test_a_missing_model_is_reported_before_recording(self):
+        os.unlink(self.model)
+        r = self.dictate("start", self.chat, "1")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("Whisper model", r.stderr)
+        self.assertFalse(os.path.exists(self.args))
+        self.assertEqual(self.leftovers(), [])
+
+    def test_herdr_chat_whisper_model_names_the_model(self):
+        other = os.path.join(self.home, "other.bin")
+        with open(other, "w") as f:
+            f.write("m")
+        self.dictate("start", self.chat, "1", HERDR_CHAT_WHISPER_MODEL=other, FAKE_SECONDS="1")
+        self.wait_for_audio("1")
+        self.dictate("stop", self.chat, "1", HERDR_CHAT_WHISPER_MODEL=other, FAKE_TEXT="x")
+        with open(self.args + ".whisper") as f:
+            argv = f.read().split("\n")
+        self.assertEqual(argv[argv.index("-m") + 1], other)
+
+    def test_a_missing_whisper_cli_is_reported_before_recording(self):
+        os.unlink(os.path.join(self.bin, "whisper-cli"))
+        r = self.dictate("start", self.chat, "1")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("whisper-cli", r.stderr)
+        self.assertFalse(os.path.exists(self.args))
+
+    def test_a_stale_recording_is_cleaned_up_but_another_process_is_left_alone(self):
+        self.dictate("start", self.chat, "1")
+        self.wait_for_audio("1")
+        sleeper = subprocess.Popen(["sleep", "30"])
+        try:
+            with open(os.path.join(self.chat, "dictation-7.pid"), "w") as f:
+                f.write(str(sleeper.pid))  # a recycled pid: not ffmpeg, must survive
+            r = self.dictate("start", self.chat, "2")
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.wait_for_audio("2")
+            self.assertIsNone(sleeper.poll())
+            self.assertEqual(self.leftovers(), ["dictation-2.log", "dictation-2.pcm", "dictation-2.pid"])
+        finally:
+            sleeper.kill()
+            sleeper.wait()
+        self.dictate("cancel", self.chat, "2")
+
+    def test_bad_arguments_are_refused(self):
+        outside = os.path.join(self.home, "elsewhere")
+        os.makedirs(outside)
+        for args in [("start", outside, "1"), ("start", self.chat, "../1"), ("start", self.chat, "x"),
+                     ("record", self.chat, "1"), ("start", self.chat)]:
+            with self.subTest(args=args):
+                r = self.dictate(*args)
+                self.assertEqual(r.returncode, 2)
+        self.assertFalse(os.path.exists(self.args))

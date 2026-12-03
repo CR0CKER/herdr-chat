@@ -1,6 +1,6 @@
 # Claude Chat View
 
-Last updated: 2026-12-02 05:22 PM CET
+Last updated: 2026-12-03 12:05 PM CET
 
 [![CI](https://github.com/CR0CKER/herdr-chat/actions/workflows/ci.yml/badge.svg)](https://github.com/CR0CKER/herdr-chat/actions/workflows/ci.yml)
 [![License: Apache-2.0](https://img.shields.io/github/license/CR0CKER/herdr-chat)](LICENSE)
@@ -41,6 +41,9 @@ Claude Chat View is unofficial. It is not affiliated with Anthropic or Herdr.
   the folder's files.
   Type `/` for the session's slash commands and skills, with their descriptions (↑↓ choose, Tab
   fills one in, Enter sends it).
+- **Dictation.** Hold Space in the composer, speak, release: your words appear at the cursor, not
+  sent, so you can edit them first. A short tap still types a space; Esc cancels. Speech is
+  transcribed on this computer with whisper.cpp; nothing goes to a server (see "Dictation").
 - **Fork and resume.** `/fork` continues a copy of the conversation in a new tab, and this one
   goes on as it was. `/resume` lists the folder's earlier conversations, terminal ones included,
   newest first, and opens the chosen one in a new tab with its history.
@@ -88,6 +91,7 @@ Claude Chat View is unofficial. It is not affiliated with Anthropic or Herdr.
 - On Linux, `wl-paste` (wl-clipboard) for pasting files and images. On macOS, pasting uses
   `osascript`, which comes with the system.
 - Local spaces only for now (not spaces on other machines).
+- For dictation only: `ffmpeg`, whisper.cpp's `whisper-cli` and a Whisper model (see "Dictation").
 
 ## Install
 
@@ -152,6 +156,50 @@ A Gemini chat remembers its own last mode, model and thinking level, apart from 
 and quietly keeps Antigravity's own otherwise (Auto, for one, needs Antigravity's terminal sandbox,
 which Google hasn't rolled out to every account). Usage windows aren't shown (Antigravity reports none).
 
+### Dictation
+
+Hold Space in a chat's composer to dictate. Wait for the red dot and "Listening…" (the microphone
+takes a moment to open), speak, release Space. "Transcribing…" shows while Whisper works (about two
+seconds with the model below on an Apple M4); then the words appear where the cursor was, with
+spaces around them as needed. You can keep typing meanwhile: your text stays, and the words go
+in at the cursor. Esc, or clicking out of the composer, cancels.
+
+Everything stays on this computer: ffmpeg records the microphone into the chat's folder
+(`~/.local/state/herdr-chat/<chat>/dictation-<n>.pcm`, readable by you only), whisper.cpp
+transcribes it, and the recording is deleted as soon as it's done, cancelled, or fails.
+
+macOS:
+
+```sh
+brew install ffmpeg whisper-cpp
+mkdir -p ~/.local/share/herdr-chat/whisper && cd ~/.local/share/herdr-chat/whisper
+curl -fLO https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin
+shasum -a 256 ggml-large-v3-turbo-q5_0.bin
+# 394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2 (checked 2026-12-03)
+```
+
+`ggml-large-v3-turbo-q5_0.bin` (574 MB) understands many languages and finds the language by
+itself. The first dictation asks macOS for microphone access for Herdr: allow it.
+
+Linux (implemented and unit-tested, not yet tried on a Linux desktop):
+
+- whisper.cpp from your distribution if its package has `whisper-cli`, else built from source:
+  `git clone https://github.com/ggml-org/whisper.cpp && cd whisper.cpp && cmake -B build && cmake --build build -j --config Release`,
+  then put `build/bin/whisper-cli` on your PATH.
+- ffmpeg with PulseAudio or ALSA input (`ffmpeg -hide_banner -devices` lists `pulse` or `alsa`).
+  PulseAudio is used when there (PipeWire provides it too), else ALSA, each with its default
+  microphone.
+- On the CPU, the large model is slow: `ggml-base.bin` or `ggml-small.bin` (same place, same
+  download URL) is quicker.
+- A Flatpak or Snap Herdr needs microphone access granted to it.
+
+Settings (environment variables, read when dictation starts):
+
+| Variable | What it does |
+|---|---|
+| `HERDR_CHAT_WHISPER_MODEL` | The model file to use. Default: the first `ggml-*.bin` in `~/.local/share/herdr-chat/whisper/` (alphabetically). |
+| `HERDR_CHAT_MIC` | Another microphone, as ffmpeg's `<format>:<device>`: `pulse:alsa_input.usb-…` on Linux (`pactl list short sources`), `avfoundation::1` on macOS (`ffmpeg -f avfoundation -list_devices true -i ""`). |
+
 ### With a layout
 
 Herdr's own layouts show a chat as an ordinary tab. Two layouts do more:
@@ -189,6 +237,11 @@ deleted 14 days after the chat ended; the chat's own history stays.
   (`docs/protocol.md`). A Gemini chat has no usage line, and its
   permission cards have Allow and Decline only (no "Allow for this chat"). Its thinking levels are the ones its model
   reports when the chat starts.
+- Dictation starts on Space's first auto-repeat, so after your keyboard's repeat delay, and the
+  microphone takes a moment more to open: start speaking at "Listening…", or your first word may
+  be lost. With key repeat turned off (System Settings → Keyboard), holding Space never starts it.
+  A recording stops by itself after 5 minutes. Dictation is on macOS and Linux only, and on Linux
+  untested so far: whether Herdr reports a held Space there (Wayland, X11) isn't known yet.
 - macOS: written for it, not yet tried on a Mac (pasting files and images, and starting Claude Code
   when Herdr was opened from the Dock).
 
@@ -216,6 +269,18 @@ deleted 14 days after the chat ended; the chat's own history stays.
   tab ("No conversation found with session ID") goes back to its chat with the same switch.
 - **"Couldn't reopen the Antigravity session"**: Antigravity no longer has the chat's session; the
   chat goes on in a new one (the history stays on screen, Gemini doesn't remember it).
+- **"Couldn't start dictation"**: the notice says what is missing: `ffmpeg` or `whisper-cli`
+  (install them, see "Dictation"; the chat looks on your login shell's PATH too), or a model in
+  `~/.local/share/herdr-chat/whisper/`. "ffmpeg couldn't record" means the microphone didn't open:
+  on macOS allow Herdr in System Settings → Privacy & Security → Microphone; on Linux check the
+  device (`HERDR_CHAT_MIC`), or a Flatpak/Snap's microphone permission.
+- **Holding Space types spaces and never says "Listening…"**: key repeat is off, or (Linux) Herdr
+  doesn't report the held key. Dictation needs both.
+- **Dictation inserts nothing**: Whisper heard only silence (its "Thank you." and similar on a quiet
+  recording are dropped on purpose), or the wrong microphone recorded: on macOS the system's input
+  device is used, so check which one is selected (Bluetooth headphones' microphones count).
+- **"Transcribing…" takes long**: a smaller model is faster (see "Dictation"); the first dictation
+  after installing whisper.cpp also takes a few seconds longer once.
 - **A chat tab shows nothing**: look at `~/.local/state/herdr-chat/<session>/events.jsonl` (the
   raw log) and the `bridge` records in its `view-*.jsonl` for the error.
 - **Up, Down, Tab or Esc do nothing in the "/" or @ menu** (Option+Enter no new line): Herdr rebuilt

@@ -234,6 +234,22 @@ herdr-core notes a blocked terminal to the terminal that started it (`<hc>t1g is
   on every change (state `ended` when it exits). Herdr's lists never see a pane-less terminal, so
   layouts that want chats in their agent lists read these files (Adwaita for Herdr's tab bar polls
   them once a second, checks the pid, and shares the result as shared `herdr-chat.chats`).
+- **Dictation** (hold Space in the composer): the mod runs the bridge one-shot,
+  `bridge.py --dictate start|stop|cancel <chat folder> <n>` (`n` counts the chat's dictations, so a
+  late `stop` or `cancel` can't touch the next recording). `start` checks for `ffmpeg`,
+  `whisper-cli` and a model first, stops and deletes leftovers of a crash (only a pid whose command
+  line is ffmpeg writing that recording is signalled), then starts
+  `ffmpeg -f avfoundation -i :default` (macOS) or `-f pulse|alsa -i default` (Linux), or
+  `$HERDR_CHAT_MIC`, writing raw 16 kHz mono s16le with `-flush_packets 1 -t 300` to
+  `dictation-<n>.pcm`, detached, and exits. `stop` ends ffmpeg (SIGTERM, then SIGKILL: ffmpeg 8.0
+  ignored SIGINT and SIGTERM while recording from avfoundation, 2026-12-03, and the raw PCM needs no
+  finishing), skips recordings under 0.3 s, wraps the PCM as a WAV and runs
+  `whisper-cli -m <model> -f <wav> -l auto -nt -np -sns`; it prints the words without Whisper's
+  non-speech tags and its stock lines over silence ("Thank you."). Every step deletes the
+  recording's files when done, failed or not. Exit codes: 0 done, 1 failed (stderr says why), 2 bad
+  arguments (the folder must be a chat folder directly in `~/.local/state/herdr-chat`). The mod
+  shows "Listening…" once the PCM file grows (`wc -c`), and cancels on Esc, on the composer losing
+  the keyboard, and in `close` when the chat closes.
 - **Another mod → the composer**: shared state `herdr-chat.insert` = `{text, tab, at}` (herdr-inbox's
   link icon on a TODO). `setShared` re-renders every mod; the chat whose `meta.tab` is `tab` takes
   it once (`at` newer than the last taken, at most 15 s old), clears it, and inserts it at the

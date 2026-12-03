@@ -27,6 +27,8 @@ const hc = (...args) => (globalThis.__hc ?? (async () => ({ code: 1, stdout: "",
 // exec and window answer as a test sets them (globalThis.__exec, globalThis.__window).
 const exec = (...args) => (globalThis.__exec ?? (async () => ({ code: 0, stdout: "", stderr: "" })))(...args);
 const window = () => globalThis.__window ?? null;
+// notify reports to globalThis.__notify when a test sets it.
+const notify = (...args) => (globalThis.__notify ?? (() => {}))(...args);
 const readTextFile = async (path) => (files.has(path) ? files.get(path) : null);
 const writeTextFile = (...args) => (globalThis.__writeTextFile ?? inert)(...args), watchFolder = inert;
 `;
@@ -37,7 +39,7 @@ const extra = missing.map((name) => `const ${name} = () => {};`).join("\n");
 const dir = mkdtempSync(join(tmpdir(), "herdr-chat-view-"));
 const modPath = join(dir, "main.mjs");
 writeFileSync(modPath, `${stubs}\n${extra}\n${body}`);
-const { default: Chat, mcpLabel, inputDiffs, foldRows, runSummary, groupLine, liveTitle, namedByPerson, firstTitle, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine, sessionFor, chatRules, ruleText, editLines, mentionAt, fileMatches, blockOutline, plainText, chipMarkdown, fitLabel, fitColumns, keyBindings, tableCell, codeFence, bridgeToStop, panelDrop, bridgeArgs, agentNames, settingKey, switchPlan, agyTerminal, conversationInLog, runsAgy, takeInsert, liveOutput, toolLine, chatCommand, withOwnCommands, resumeItems, terminalArgv, remoteCards, elsewhere, slashMatches, composerBorder } = await import(modPath);
+const { default: Chat, mcpLabel, inputDiffs, foldRows, runSummary, groupLine, liveTitle, namedByPerson, firstTitle, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine, sessionFor, chatRules, ruleText, editLines, mentionAt, fileMatches, blockOutline, plainText, chipMarkdown, fitLabel, fitColumns, keyBindings, tableCell, codeFence, bridgeToStop, panelDrop, bridgeArgs, agentNames, settingKey, switchPlan, agyTerminal, conversationInLog, runsAgy, takeInsert, liveOutput, toolLine, chatCommand, withOwnCommands, resumeItems, terminalArgv, remoteCards, elsewhere, slashMatches, composerBorder, isDictationKey, insertDictation, dictationOn } = await import(modPath);
 rmSync(dir, { recursive: true });
 
 const DIR = "/state/s1";
@@ -1798,4 +1800,170 @@ test("Esc closes the / menu from anywhere in the chat", () => {
     const b = keyBindings(platform).find((x) => x.keystroke === "escape" && x.context === "HerdrChat");
     assert.equal(b?.action, "herdr-chat-slash-close", platform);
   }
+});
+
+// Hold-Space dictation (bridge.py --dictate).
+const SPACE = { key: "space", keystroke: "space", key_char: " ", modifiers: { shift: false, control: false, alt: false, platform: false, function: false } };
+const held = { ...SPACE, is_held: true };
+
+test("only a plain Space starts dictation", () => {
+  assert.equal(isDictationKey(SPACE), true);
+  assert.equal(isDictationKey({ ...SPACE, modifiers: { ...SPACE.modifiers, shift: true } }), false);
+  assert.equal(isDictationKey({ ...SPACE, modifiers: { ...SPACE.modifiers, platform: true } }), false);
+  assert.equal(isDictationKey({ ...SPACE, key: "a", keystroke: "a" }), false);
+  assert.equal(isDictationKey(null), false);
+});
+
+test("dictation runs on macOS and Linux only", () => {
+  assert.equal(dictationOn("macos"), true);
+  assert.equal(dictationOn("linux"), true);
+  assert.equal(dictationOn("windows"), false);
+  assert.equal(dictationOn(undefined), false);
+});
+
+test("dictated words go where the cursor was, with spaces around them as needed", () => {
+  const snap = (value, start, end = start) => ({ value, range: { start, end } });
+  assert.deepEqual(insertDictation(snap("", 0), "", null, "Hello there."), { value: "Hello there.", cursor: 12 });
+  assert.deepEqual(insertDictation(snap("Please", 6), "Please", null, "fix it"), { value: "Please fix it", cursor: 13 });
+  assert.deepEqual(insertDictation(snap("Please now", 6), "Please now", null, "fix it"), { value: "Please fix it now", cursor: 13 });
+  assert.deepEqual(insertDictation(snap("Please ", 7), "Please ", null, "fix it"), { value: "Please fix it", cursor: 13 });
+  assert.deepEqual(insertDictation(snap("start", 0), "start", null, "Now"), { value: "Now start", cursor: 3 });
+  // A selection is replaced, as typing would.
+  assert.deepEqual(insertDictation(snap("say XYZ please", 4, 7), "say XYZ please", null, "hello"), { value: "say hello please", cursor: 9 });
+});
+
+test("text typed while Whisper worked is kept; the words go at the cursor instead", () => {
+  const snap = { value: "Fix ", range: { start: 4, end: 4 } };
+  const now = { value: "Fix the bug. ", range: { start: 13, end: 13 } };
+  assert.deepEqual(insertDictation(snap, "Fix ", now, "It crashes."), { value: "Fix the bug. It crashes.", cursor: 24 });
+  // Unchanged since release: the snapshot's place, even if the cursor moved.
+  const moved = { value: "Fix ", range: { start: 0, end: 0 } };
+  assert.deepEqual(insertDictation(snap, "Fix ", moved, "it"), { value: "Fix it", cursor: 6 });
+});
+
+test("nothing heard inserts nothing", () => {
+  assert.equal(insertDictation({ value: "a", range: { start: 1, end: 1 } }, "a", null, ""), null);
+  assert.equal(insertDictation({ value: "a", range: { start: 1, end: 1 } }, "a", null, "  "), null);
+});
+
+function dictChat(text = "", platform = "macos") {
+  const calls = [];
+  const answers = { start: { code: 0, stdout: "", stderr: "" }, stop: { code: 0, stdout: "Hello there.\n", stderr: "" }, cancel: { code: 0, stdout: "", stderr: "" } };
+  globalThis.__window = { platform };
+  globalThis.__exec = async (cmd, args) => {
+    calls.push([cmd, ...(args ?? [])]);
+    if (cmd === "wc") return { code: 0, stdout: "  6400 x\n", stderr: "" };
+    const i = (args ?? []).indexOf("--dictate");
+    return i >= 0 ? answers[args[i + 1]] : { code: 0, stdout: "", stderr: "" };
+  };
+  const c = chat();
+  c.input = composer(text);
+  const tasks = [];
+  const dcx = { notify() {}, sleep: async () => {}, stop_propagation() { this.stopped = (this.stopped ?? 0) + 1; }, spawn(f) { const p = f(dcx); tasks.push(p); return p; } };
+  const done = () => Promise.all(tasks.splice(0));
+  const end = () => { delete globalThis.__exec; delete globalThis.__window; };
+  return { c, calls, answers, dcx, done, end };
+}
+const dictateCalls = (calls) => calls.filter((x) => x.includes("--dictate")).map((x) => x.slice(x.indexOf("--dictate") + 1));
+
+test("hold Space: listen, release: the words land at the cursor, unsent", async () => {
+  const { c, calls, dcx, done, end } = dictChat("Please");
+  try {
+    c.composerKeyDown(SPACE, dcx);        // the tap's space goes into the field as usual...
+    c.input.replace(" ");
+    assert.equal(dcx.stopped, undefined);
+    c.composerKeyDown(held, dcx);         // ...the first repeat starts dictation
+    c.composerKeyDown(held, dcx);         // later repeats type nothing
+    assert.equal(dcx.stopped, 2);
+    await done();
+    assert.equal(c.dictation.phase, "listening");
+    c.composerKeyUp(SPACE, dcx);
+    assert.equal(c.input.value(), "Please", "the stray space is gone at once");
+    await done();
+    assert.equal(c.input.value(), "Please Hello there.");
+    assert.deepEqual(c.input.selected_range(), { start: 19, end: 19 });
+    assert.equal(c.slashText, "Please Hello there.");
+    assert.equal(c.dictation, null);
+    assert.deepEqual(dictateCalls(calls).map((x) => [x[0], x[2]]), [["start", "1"], ["stop", "1"]]);
+    assert.equal(dictateCalls(calls)[0][1], DIR);
+    assert.equal(c.sent ?? 0, 0);
+  } finally { end(); }
+});
+
+test("a short tap is only a space", async () => {
+  const { c, calls, dcx, done, end } = dictChat("a");
+  try {
+    c.composerKeyDown(SPACE, dcx);
+    c.composerKeyUp(SPACE, dcx);
+    await done();
+    assert.equal(c.dictation ?? null, null); // the test chat skips init, which sets it to null
+    assert.deepEqual(dictateCalls(calls), []);
+  } finally { end(); }
+});
+
+test("holding Space while the last words are still being transcribed starts nothing", async () => {
+  const { c, calls, dcx, done, end } = dictChat("");
+  try {
+    c.composerKeyDown(SPACE, dcx); c.composerKeyDown(held, dcx);
+    await done();
+    c.composerKeyUp(SPACE, dcx);          // transcribing now (not awaited)
+    c.composerKeyDown(SPACE, dcx); c.composerKeyDown(held, dcx);
+    await done();
+    assert.deepEqual(dictateCalls(calls).map((x) => x[0]), ["start", "stop"]);
+  } finally { end(); }
+});
+
+test("Esc while listening cancels and restores the text; Esc otherwise still closes the / menu", async () => {
+  const { c, calls, dcx, done, end } = dictChat("note");
+  try {
+    c.composerKeyDown(SPACE, dcx); c.input.replace(" "); c.composerKeyDown(held, dcx);
+    await done();
+    c.slashClose(dcx);
+    await done();
+    assert.equal(c.dictation, null);
+    assert.equal(c.input.value(), "note");
+    assert.deepEqual(dictateCalls(calls).map((x) => x[0]), ["start", "cancel"]);
+    c.composerKeyUp(SPACE, dcx);          // the release after Esc does nothing more
+    await done();
+    assert.deepEqual(dictateCalls(calls).map((x) => x[0]), ["start", "cancel"]);
+  } finally { end(); }
+});
+
+test("leaving the field while listening cancels; closing the chat too", async () => {
+  const { c, calls, dcx, done, end } = dictChat("");
+  try {
+    c.composerKeyDown(SPACE, dcx); c.composerKeyDown(held, dcx);
+    await done();
+    c.dictationBlur(dcx);
+    await done();
+    assert.deepEqual(dictateCalls(calls).map((x) => x[0]), ["start", "cancel"]);
+    c.composerKeyDown(SPACE, dcx); c.composerKeyDown(held, dcx);
+    await done();
+    await c.close(dcx);
+    assert.deepEqual(dictateCalls(calls).map((x) => x[0]), ["start", "cancel", "start", "cancel"]);
+  } finally { end(); }
+});
+
+test("a dictation that can't start says why and leaves the text alone", async () => {
+  const { c, answers, dcx, done, end } = dictChat("x");
+  const notes = [];
+  globalThis.__notify = (n) => notes.push(n);
+  answers.start = { code: 1, stdout: "", stderr: "Dictation: no Whisper model: download one" };
+  try {
+    c.composerKeyDown(SPACE, dcx); c.input.replace(" "); c.composerKeyDown(held, dcx);
+    await done();
+    assert.equal(c.dictation, null);
+    assert.equal(c.input.value(), "x");
+    assert.match(notes[0]?.body ?? "", /no Whisper model/);
+  } finally { end(); delete globalThis.__notify; }
+});
+
+test("no dictation on Windows: held Space types as before", async () => {
+  const { c, calls, dcx, done, end } = dictChat("", "windows");
+  try {
+    c.composerKeyDown(SPACE, dcx); c.composerKeyDown(held, dcx);
+    await done();
+    assert.equal(dcx.stopped, undefined);
+    assert.deepEqual(dictateCalls(calls), []);
+  } finally { end(); }
 });
