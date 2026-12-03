@@ -1,6 +1,6 @@
 # Claude Chat View
 
-Last updated: 2026-12-03 02:10 PM CET
+Last updated: 2026-12-03 02:18 PM CET
 
 [![CI](https://github.com/CR0CKER/herdr-chat/actions/workflows/ci.yml/badge.svg)](https://github.com/CR0CKER/herdr-chat/actions/workflows/ci.yml)
 [![License: Apache-2.0](https://img.shields.io/github/license/CR0CKER/herdr-chat)](LICENSE)
@@ -339,6 +339,7 @@ deleted 14 days after the chat ended; the chat's own history stays.
 python3 -m unittest discover tests   # the bridge, the Antigravity translator (acp_shim.py), install.sh
 node --test tests/view.test.mjs      # the chat view's logic (Herdr's modules stubbed)
 uvx ruff check mods tests            # lint (ruff.toml)
+uvx mypy==2.4.1 --strict mods/herdr-chat/bridge.py mods/herdr-chat/acp_shim.py   # types (the mods)
 uvx mypy==2.4.1 --check-untyped-defs mods/herdr-chat/bridge.py mods/herdr-chat/acp_shim.py tests/test_*.py
 ```
 
