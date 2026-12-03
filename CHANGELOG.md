@@ -5,6 +5,12 @@ Items carry the finding ID of the 2026-12-01 audit where they fix one.
 
 ## 2026-12-03
 
+### Added
+- Tables can be copied, though their cells still can't be selected (they are plain text, which
+  wraps in its column): a click on a cell copies its text, and the cell flashes in the accent
+  colour; Copy table, over the table's top right corner, copies the whole table as tab-separated
+  plain text, which pastes into a spreadsheet as a grid.
+
 ### Fixed
 - The "/" menu closes once a command is sent (Enter) or filled in (Tab, click). The composer
   emptied from code fires no "change", so the menu kept matching the text typed before (`/cl`)
