@@ -24,17 +24,26 @@ ran in the terminal app is opened as a chat).
   them to <state>/commands.json for the mod's "/" menu.
 - Prints a short status line on its own screen (what the tab's terminal shows).
 
+Also one-shot subcommands, called by the mod: --sessions <cwd> (/resume's list) and
+--dictate start|stop|cancel <dir> <id> (hold-Space dictation, with ffmpeg and Parakeet or Whisper) and
+--voice status|use|download <model> (the chat's /voice: the models, downloaded and checked here).
+
 Standard library only. Ends when claude ends, or on SIGTERM/SIGHUP (it ends claude first).
 """
 import argparse
+import hashlib
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess  # nosec B404: argument lists only, never a shell
 import sys
+import tarfile
 import threading
 import time
+import wave
+from typing import Any, Dict, List, Optional, Set, Tuple, TypedDict, cast
 
 APP = "herdr-chat"
 STATUS = {"path": None, "state": "idle", "kind": None, "title": "Chat", "msg": None}
@@ -1058,7 +1067,721 @@ def stop_background(claude_bin, session, cwd, env):
     return {"event": "stopped-background", "session": session, "id": short, "code": code, "text": text}
 
 
+# --- Dictation and voice models ----------------------------------------------------------------------
+# Hold Space in the composer (or click the mic): main.js runs `--dictate start` (ffmpeg records the
+# microphone as raw 16 kHz mono PCM in the chat's folder), then `--dictate stop` (the chosen model
+# transcribes it on this computer; the words go to stdout) or `--dictate cancel`. One-shot, like
+# --sessions. Each recording has its own id and files, so a late stop or cancel can't touch the
+# next one. Every exit path deletes that recording's files: no voice audio stays on disk.
+# ffmpeg is killed, not asked to finish: ffmpeg 8.0 (seen 2026-12-03 with a static build) ignored
+# SIGINT/SIGTERM while recording and wrote nothing to disk until it ended. So it writes raw PCM,
+# flushed per packet (on disk as it records, nothing to finalize), with a time limit in case stop
+# never comes, and the bridge wraps the PCM in a WAV header itself.
+#
+# Models (`--voice status|use|download`, the chat's /voice): NVIDIA Parakeet through sherpa-onnx
+# (its runtime and the model downloaded by /voice, pinned and checksum-checked), or Whisper through
+# whisper.cpp (whisper-cli from Homebrew or the distribution; the model downloaded by /voice).
+# The choice, Whisper's language and the microphone are in ~/.config/herdr-chat/voice.json: a file,
+# because Herdr started from the Dock doesn't see environment variables set in a shell profile.
+# See README "Dictation" and docs/protocol.md.
+
+DICTATE_ACTIONS = ("start", "stop", "cancel")
+DICTATE_ID = re.compile(r"[0-9]{1,16}")
+DICTATE_MIN_SECONDS = 0.3   # shorter clips (a tap that just crossed the repeat delay) aren't transcribed
+DICTATE_MAX_SECONDS = 300   # ffmpeg stops by itself after this: the microphone is never left on
+DICTATE_RATE = 16000        # Hz, mono, 16-bit: what both recognizers want
+DICTATE_RECOGNIZE_TIMEOUT = 60
+# Non-speech in Whisper's output: [BLANK_AUDIO], (music), [Applause], ...
+WHISPER_TAG = re.compile(r"\[[^\]\n]*\]|\([^)\n]*\)")
+# What Whisper says over silence or noise, when that is all it says (its training subtitles' sign-offs).
+WHISPER_SILENCE = {"thank you.", "thank you", "thanks for watching!", "thanks for watching.", "you", "bye.",
+                   "thank you for watching.", "thank you for watching!", "subtitles by the amara.org community"}
+MIC_FORMAT = re.compile(r"[a-z0-9_]+")
+MIC_DEVICE = re.compile(r"[A-Za-z0-9_.:,@=/+-]{1,200}")
+LANGUAGE = re.compile(r"auto|[a-z]{2,3}")
+NO_MODEL_HINT = "no voice model is installed: type /voice in a chat to download one"
+
+SHERPA_VERSION = "v2.0.3"
+SHERPA_RELEASES = "https://github.com/k2-fsa/sherpa-onnx/releases/download"
+
+
+class VoiceModel(TypedDict):
+    id: str
+    name: str
+    engine: str          # "sherpa" (Parakeet) or "whisper"
+    languages: str
+    url: str
+    sha256: str          # of the download, checked before anything is unpacked
+    size: int            # bytes, for the progress shown in /voice
+    files: List[str]     # what must be in the model's folder for it to count as installed
+
+
+class Runtime(TypedDict):
+    name: str            # the archive's name and top folder
+    sha256: str
+    size: int
+
+
+# What /voice offers, in its order. Checksums as GitHub and Hugging Face publish them (2026-12-03).
+VOICE_MODELS: List[VoiceModel] = [
+    {"id": "parakeet-v3", "name": "Parakeet v3", "engine": "sherpa",
+     "languages": "25 European languages, found by itself",
+     "url": f"{SHERPA_RELEASES}/asr-models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8.tar.bz2",
+     "sha256": "1495e91b59d7fc53ddca91f3431758ec99f8fa253fdb0e1e851be0f72b14b0f9", "size": 487211443,
+     "files": ["encoder.int8.onnx", "decoder.int8.onnx", "joiner.int8.onnx", "tokens.txt"]},
+    {"id": "whisper-large-v3-turbo", "name": "Whisper large-v3-turbo", "engine": "whisper",
+     "languages": "99 languages",
+     "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin",
+     "sha256": "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2", "size": 574041195,
+     "files": ["ggml-large-v3-turbo-q5_0.bin"]},
+    {"id": "parakeet-en-small", "name": "Parakeet small (English)", "engine": "sherpa",
+     "languages": "English only; quicker on slow computers",
+     "url": f"{SHERPA_RELEASES}/asr-models/sherpa-onnx-nemo-parakeet_tdt_transducer_110m-en-36000-int8.tar.bz2",
+     "sha256": "f628312e9fdf8686374cb01a69425c41732529d540860311f16f37cbc32cfe9b", "size": 108035095,
+     "files": ["encoder.int8.onnx", "decoder.int8.onnx", "joiner.int8.onnx", "tokens.txt"]},
+]
+
+# sherpa-onnx's prebuilt command-line tools, per (sys.platform, machine).
+SHERPA_RUNTIMES: Dict[Tuple[str, str], Runtime] = {
+    ("darwin", "arm64"): {"name": f"sherpa-onnx-{SHERPA_VERSION}-osx-arm64-shared-no-tts", "size": 20241643,
+                          "sha256": "611aee84500fbc8a1295c05c15afeefa74380602ddc1a212e8a703cfe76981fd"},
+    ("darwin", "x86_64"): {"name": f"sherpa-onnx-{SHERPA_VERSION}-osx-x64-shared-no-tts", "size": 22792603,
+                           "sha256": "d44a9a15dfd318e4db403676056fd89a4984b363dd466a74f130928eb62a325d"},
+    ("linux", "x86_64"): {"name": f"sherpa-onnx-{SHERPA_VERSION}-linux-x64-shared-no-tts", "size": 27264882,
+                          "sha256": "c16987540bc90cd10bab271023b2dcfb0864892b5af74cb1c9a9c7f1c4efe3af"},
+    ("linux", "aarch64"): {"name": f"sherpa-onnx-{SHERPA_VERSION}-linux-aarch64-shared-cpu", "size": 29516176,
+                           "sha256": "c42748225180235bdd4ba10f8c4575b54beb8d5b26a5303bb3051026a0fe4e53"},
+}
+
+
+class DictationError(Exception):
+    """A dictation or /voice step that can't go on; its message goes to stderr for the chat to show."""
+
+
+class DictationFiles(TypedDict):
+    pcm: str  # what ffmpeg records
+    wav: str  # the same with a header, made for the recognizer at stop
+    pid: str
+    log: str
+
+
+class VoiceSettings(TypedDict, total=False):
+    model: str
+    language: str        # Whisper only: "auto" or a code such as "de"; Parakeet finds the language itself
+    mic: str             # ffmpeg's <format>:<device>
+
+
+class Download(TypedDict, total=False):
+    id: str
+    phase: str           # "runtime", "model", "unpacking", "done" or "error"
+    done: int
+    total: int
+    pid: int
+    error: str
+    at: float
+
+
+# --- Paths and settings
+
+def voice_dir(home: str) -> str:
+    return os.path.join(home, ".local", "share", APP, "voice")
+
+
+def model_dir(home: str, m: VoiceModel) -> str:
+    return os.path.join(voice_dir(home), "models", m["id"])
+
+
+def sherpa_runtime(platform: Optional[str] = None, machine: Optional[str] = None) -> Optional[Runtime]:
+    """This computer's sherpa-onnx build, or None where there is none."""
+    plat = "linux" if (platform or sys.platform).startswith("linux") else (platform or sys.platform)
+    arch = {"aarch64": "aarch64", "arm64": "arm64" if plat == "darwin" else "aarch64", "x86_64": "x86_64",
+            "amd64": "x86_64"}.get((machine or os.uname().machine).lower(), "")
+    return SHERPA_RUNTIMES.get((plat, arch))
+
+
+def runtime_bin(home: str, rt: Runtime) -> str:
+    return os.path.join(voice_dir(home), "runtime", rt["name"], "bin", "sherpa-onnx-offline")
+
+
+def voice_settings_path(home: str) -> str:
+    return os.path.join(home, ".config", APP, "voice.json")
+
+
+def voice_model(model_id: str) -> Optional[VoiceModel]:
+    return next((m for m in VOICE_MODELS if m["id"] == model_id), None)
+
+
+def read_voice_settings(home: str) -> VoiceSettings:
+    """voice.json's valid settings; anything malformed is left out (and so falls back to the default)."""
+    try:
+        with open(voice_settings_path(home), encoding="utf-8") as f:
+            raw = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    out: VoiceSettings = {}
+    if not isinstance(raw, dict):
+        return out
+    if isinstance(raw.get("model"), str) and voice_model(raw["model"]):
+        out["model"] = raw["model"]
+    if isinstance(raw.get("language"), str) and LANGUAGE.fullmatch(raw["language"]):
+        out["language"] = raw["language"]
+    if isinstance(raw.get("mic"), str):
+        out["mic"] = raw["mic"]  # checked by mic_input, which says what's wrong with it
+    return out
+
+
+def write_voice_settings(home: str, settings: VoiceSettings) -> None:
+    path = voice_settings_path(home)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(settings, f, indent=2)
+        f.write("\n")
+    os.replace(tmp, path)
+
+
+# --- Which model, and whether it works
+
+def model_installed(home: str, m: VoiceModel) -> bool:
+    return all(os.path.isfile(os.path.join(model_dir(home, m), n)) for n in m["files"])
+
+
+def engine_problem(home: str, m: VoiceModel) -> Optional[str]:
+    """Why an installed model's program can't run here, or None."""
+    if m["engine"] == "whisper":
+        return None if find_tool("whisper-cli") else "needs whisper.cpp: brew install whisper-cpp"
+    rt = sherpa_runtime()
+    if rt is None:
+        return "not available for this computer (sherpa-onnx has no build for it)"
+    return None if os.access(runtime_bin(home, rt), os.X_OK) else "its program (sherpa-onnx) is missing: download it again"
+
+
+def active_model(home: str, settings: VoiceSettings) -> VoiceModel:
+    """The chosen model; else the first installed one; else the first on offer."""
+    chosen = voice_model(settings.get("model", ""))
+    if chosen:
+        return chosen
+    return next((m for m in VOICE_MODELS if model_installed(home, m)), VOICE_MODELS[0])
+
+
+def read_download(home: str) -> Optional[Download]:
+    try:
+        with open(os.path.join(voice_dir(home), "download.json"), encoding="utf-8") as f:
+            d = json.load(f)
+    except (OSError, ValueError):
+        return None
+    return cast(Download, d) if isinstance(d, dict) else None
+
+
+def write_download(home: str, d: Download) -> None:
+    path = os.path.join(voice_dir(home), "download.json")
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump({**d, "at": time.time()}, f)
+    os.replace(tmp, path)  # whole, never half-written for the chat polling it
+
+
+def download_running(home: str) -> Optional[Download]:
+    """The download in progress, if its process is still the fetch it says it is."""
+    d = read_download(home)
+    if not d or d.get("phase") in ("done", "error") or not isinstance(d.get("pid"), int):
+        return None
+    return d if "--voice fetch" in process_command(d["pid"]) else None
+
+
+def voice_status(home: str) -> Dict[str, Any]:
+    """What /voice and the mic button show: the models, which is used, whether dictation works."""
+    settings = read_voice_settings(home)
+    active = active_model(home, settings)
+    running = download_running(home)
+    models = []
+    for m in VOICE_MODELS:
+        installed = model_installed(home, m)
+        models.append({"id": m["id"], "name": m["name"], "languages": m["languages"], "size": m["size"],
+                       "engine": m["engine"], "installed": installed, "active": m["id"] == active["id"],
+                       "needs": engine_problem(home, m) if (installed or m["engine"] == "whisper") else None,
+                       "downloading": ({"done": running.get("done", 0), "total": running.get("total", m["size"])}
+                                       if running and running.get("id") == m["id"] else None)})
+    problem: Optional[str] = None
+    if not model_installed(home, active):
+        problem = NO_MODEL_HINT
+    elif engine_problem(home, active):
+        problem = f"{active['name']} {engine_problem(home, active)}"
+    elif not find_tool("ffmpeg"):
+        problem = "ffmpeg not found: install it (macOS: brew install ffmpeg)"
+    last = read_download(home)
+    return {"ready": problem is None, "active": active["id"], "problem": problem, "models": models,
+            "language": settings.get("language", "auto"), "download": running,
+            "failed": last.get("error") if last and last.get("phase") == "error" else None}
+
+
+def voice_use(home: str, model_id: str) -> None:
+    m = voice_model(model_id)
+    if m is None:
+        raise DictationError(f"no voice model named {model_id!r}")
+    if not model_installed(home, m):
+        raise DictationError(f"{m['name']} isn't downloaded yet")
+    settings = read_voice_settings(home)
+    settings["model"] = m["id"]
+    write_voice_settings(home, settings)
+
+
+# --- Downloading (/voice): `download` starts `fetch` detached and returns; the chat polls
+# download.json. Every file is checked against its pinned SHA-256 before it's unpacked or used.
+
+def voice_download(home: str, model_id: str) -> None:
+    m = voice_model(model_id)
+    if m is None:
+        raise DictationError(f"no voice model named {model_id!r}")
+    running = download_running(home)
+    if running:
+        raise DictationError(f"already downloading {running.get('id')}; wait for it to finish")
+    os.makedirs(voice_dir(home), exist_ok=True)
+    write_download(home, {"id": m["id"], "phase": "starting", "done": 0, "total": m["size"]})
+    with open(os.path.join(voice_dir(home), "download.log"), "w", encoding="utf-8") as log:
+        p = subprocess.Popen([sys.executable, os.path.abspath(__file__), "--voice", "fetch", m["id"]],
+                             stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
+    write_download(home, {"id": m["id"], "phase": "starting", "done": 0, "total": m["size"], "pid": p.pid})
+
+
+def fetch_file(home: str, url: str, sha256: str, size: int, dest: str, progress: Download) -> None:
+    """Download `url` to `dest` with curl (the system's certificates, on every Python), reporting
+    progress as it grows; `dest` exists afterwards only if its SHA-256 is `sha256`."""
+    curl = find_tool("curl")
+    if not curl:
+        raise DictationError("curl not found: it downloads the models")
+    part = dest + ".part"
+    try:
+        p = subprocess.Popen([curl, "-fsSL", "--retry", "3", "--proto", "=https", "-o", part, url],
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+        while p.poll() is None:
+            try:
+                write_download(home, {**progress, "done": os.path.getsize(part), "total": size})
+            except OSError:
+                pass
+            time.sleep(0.5)
+        if p.returncode != 0:
+            err = (p.stderr.read() if p.stderr else "").strip()
+            raise DictationError(f"download failed ({url.rsplit('/', 1)[-1]}): {err[-300:] or f'curl exit {p.returncode}'}")
+        digest = hashlib.sha256()
+        with open(part, "rb") as f:
+            for chunk in iter(lambda: f.read(1 << 20), b""):
+                digest.update(chunk)
+        if digest.hexdigest() != sha256:
+            raise DictationError(f"checksum mismatch for {url.rsplit('/', 1)[-1]}: the download was refused")
+        os.replace(part, dest)
+    finally:
+        if os.path.exists(part):
+            os.unlink(part)
+
+
+def _safe_member(member: tarfile.TarInfo) -> str:
+    """A member's normalized path, refusing anything that isn't a plain file or folder inside the archive."""
+    name = os.path.normpath(member.name)
+    if not (member.isfile() or member.isdir()) or os.path.isabs(member.name) or name == ".." or name.startswith(".." + os.sep):
+        raise DictationError(f"unsafe entry in the download: {member.name!r}")
+    return "" if name == "." else name
+
+
+def extract_tree(archive: str, top: str, dest: str) -> None:
+    """Unpack the folder `top` of a .tar.bz2 to `dest` (plain files and folders only)."""
+    tmp = dest + ".tmp"
+    shutil.rmtree(tmp, ignore_errors=True)
+    try:
+        with tarfile.open(archive, "r:bz2") as tar:
+            members = [(m, _safe_member(m)) for m in tar.getmembers()]
+            for m, name in members:
+                if m.isfile() and (name == top or name.startswith(top + os.sep)):
+                    out = os.path.join(tmp, os.path.relpath(name, top))
+                    os.makedirs(os.path.dirname(out), exist_ok=True)
+                    src = tar.extractfile(m)
+                    if src is None:
+                        continue
+                    with src, open(out, "wb") as f:
+                        shutil.copyfileobj(src, f)
+                    os.chmod(out, 0o700 if m.mode & 0o111 else 0o600)
+        shutil.rmtree(dest, ignore_errors=True)
+        os.replace(tmp, dest)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def extract_files(archive: str, names: List[str], dest: str) -> None:
+    """Unpack the files named `names` (wherever they are in the archive) flat into `dest`."""
+    tmp = dest + ".tmp"
+    shutil.rmtree(tmp, ignore_errors=True)
+    os.makedirs(tmp)
+    try:
+        with tarfile.open(archive, "r:bz2") as tar:
+            for m in tar.getmembers():
+                name = _safe_member(m)
+                if m.isfile() and os.path.basename(name) in names and os.sep + "test_wavs" + os.sep not in os.sep + name:
+                    src = tar.extractfile(m)
+                    if src is None:
+                        continue
+                    with src, open(os.path.join(tmp, os.path.basename(name)), "wb") as f:
+                        shutil.copyfileobj(src, f)
+        missing = [n for n in names if not os.path.isfile(os.path.join(tmp, n))]
+        if missing:
+            raise DictationError(f"the download lacks {', '.join(missing)}")
+        shutil.rmtree(dest, ignore_errors=True)
+        os.replace(tmp, dest)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def voice_fetch(home: str, model_id: str) -> None:
+    """The detached download: sherpa-onnx's runtime first if a Parakeet model needs it, then the
+    model, each checked; then the model is the one used."""
+    m = voice_model(model_id)
+    if m is None:
+        raise DictationError(f"no voice model named {model_id!r}")
+    folder = voice_dir(home)
+    os.makedirs(os.path.join(folder, "models"), exist_ok=True)
+    progress: Download = {"id": m["id"], "pid": os.getpid()}
+    try:
+        if m["engine"] == "sherpa":
+            rt = sherpa_runtime()
+            if rt is None:
+                raise DictationError("sherpa-onnx has no build for this computer")
+            if not os.access(runtime_bin(home, rt), os.X_OK):
+                archive = os.path.join(folder, rt["name"] + ".tar.bz2")
+                progress["phase"] = "runtime"
+                fetch_file(home, f"{SHERPA_RELEASES}/{SHERPA_VERSION}/{rt['name']}.tar.bz2", rt["sha256"], rt["size"], archive, progress)
+                try:
+                    os.makedirs(os.path.join(folder, "runtime"), exist_ok=True)
+                    extract_tree(archive, rt["name"], os.path.join(folder, "runtime", rt["name"]))
+                finally:
+                    os.unlink(archive)
+        progress["phase"] = "model"
+        if m["url"].endswith(".tar.bz2"):
+            archive = os.path.join(folder, m["id"] + ".tar.bz2")
+            fetch_file(home, m["url"], m["sha256"], m["size"], archive, progress)
+            try:
+                write_download(home, {**progress, "phase": "unpacking", "done": m["size"], "total": m["size"]})
+                extract_files(archive, m["files"], model_dir(home, m))
+            finally:
+                os.unlink(archive)
+        else:
+            os.makedirs(model_dir(home, m), exist_ok=True)
+            fetch_file(home, m["url"], m["sha256"], m["size"], os.path.join(model_dir(home, m), m["files"][0]), progress)
+        voice_use(home, m["id"])
+        write_download(home, {**progress, "phase": "done", "done": m["size"], "total": m["size"]})
+    except BaseException as e:
+        write_download(home, {**progress, "phase": "error", "error": str(e) if isinstance(e, DictationError) else f"{type(e).__name__}: {e}"})
+        raise
+
+
+def voice(argv: List[str], home: str) -> int:
+    """`--voice status` (JSON), `use <id>`, `download <id>` (starts it, detached), `fetch <id>` (the
+    download itself): 0 done, 1 failed (stderr says why), 2 bad arguments."""
+    if argv == ["status"]:
+        print(json.dumps(voice_status(home)))
+        return 0
+    if len(argv) != 2 or argv[0] not in ("use", "download", "fetch"):
+        print("usage: bridge.py --voice status | use <model> | download <model>", file=sys.stderr)
+        return 2
+    try:
+        {"use": voice_use, "download": voice_download, "fetch": voice_fetch}[argv[0]](home, argv[1])
+    except DictationError as e:
+        print(f"Voice: {e}", file=sys.stderr)
+        return 1
+    return 0
+
+
+# --- Recording and transcribing
+
+def dictation_files(folder: str, rid: str) -> DictationFiles:
+    """The files of recording `rid` in a chat's folder."""
+    base = os.path.join(folder, f"dictation-{rid}")
+    return {"pcm": base + ".pcm", "wav": base + ".wav", "pid": base + ".pid", "log": base + ".log"}
+
+
+def valid_dictate_dir(folder: str, root: str) -> Optional[str]:
+    """`folder` resolved, if it is an existing chat folder directly inside `root` (the chats' state
+    folder); else None. Dictation deletes and kills things in it, so nothing else is accepted."""
+    real = os.path.realpath(folder)
+    return real if os.path.isdir(real) and os.path.dirname(real) == os.path.realpath(root) else None
+
+
+def ffmpeg_input_devices(listing: str) -> Set[str]:
+    """The input formats in `ffmpeg -devices` output (lines like " D  pulse   Pulse audio output")."""
+    found: Set[str] = set()
+    for line in listing.splitlines():
+        m = re.match(r"^ (D[E ]|DE) (\S+)", line)
+        if m:
+            found.update(n for n in m.group(2).split(",") if n)
+    return found
+
+
+def mic_input(platform: str, devices: Set[str], override: Optional[str]) -> List[str]:
+    """ffmpeg's `-f <format> -i <device>` for the microphone. voice.json's "mic" (`format:device`)
+    picks another one; else avfoundation's default on macOS, PulseAudio's (PipeWire too) or ALSA's on Linux."""
+    if override is not None:
+        fmt, _, device = override.partition(":")
+        if not (MIC_FORMAT.fullmatch(fmt) and fmt in devices and MIC_DEVICE.fullmatch(device) and not device.startswith("-")):
+            raise DictationError(f'voice.json\'s "mic" should be <format>:<device> with a format ffmpeg lists as input '
+                                 f"({', '.join(sorted(devices)) or 'none'}), e.g. pulse:default")
+        return ["-f", fmt, "-i", device]
+    if platform == "darwin":
+        return ["-f", "avfoundation", "-i", ":default"]
+    if platform.startswith("linux"):
+        for fmt in ("pulse", "alsa"):
+            if fmt in devices:
+                return ["-f", fmt, "-i", "default"]
+        raise DictationError("this ffmpeg can't record from PulseAudio or ALSA (see `ffmpeg -hide_banner -devices`)")
+    raise DictationError("dictation works on macOS and Linux only")
+
+
+def clean_transcript(text: str) -> str:
+    """The words on one line, without Whisper's non-speech tags; "" when it heard only silence."""
+    words = " ".join(WHISPER_TAG.sub(" ", text).split())
+    return "" if words.lower() in WHISPER_SILENCE else words
+
+
+def sherpa_text(stdout: str) -> str:
+    """The text of sherpa-onnx-offline's JSON result line ("" when there is none)."""
+    for line in reversed(stdout.splitlines()):
+        if line.startswith("{"):
+            try:
+                result = json.loads(line)
+            except ValueError:
+                return ""
+            text = result.get("text") if isinstance(result, dict) else None
+            return text if isinstance(text, str) else ""
+    return ""
+
+
+def is_our_ffmpeg(command: str, out: str) -> bool:
+    """Whether a process's command line is ffmpeg recording to `out` (a pid file can outlive its
+    process, and the pid can be reused by anything)."""
+    parts = command.split()
+    # ffmpeg itself, or an interpreter running an ffmpeg script (a wrapper; the tests' stand-in).
+    return bool(parts) and any(os.path.basename(p) == "ffmpeg" for p in parts[:2]) and parts[-1] == out
+
+
+_LOGIN_PATH: Dict[str, str] = {}
+
+
+def find_tool(name: str) -> Optional[str]:
+    """A tool on PATH, else on the login shell's PATH (Herdr started from the Dock has a minimal one).
+    The login shell is asked only when needed: it is slow, and start is on the key's critical path."""
+    found = shutil.which(name)
+    if found:
+        return found
+    if "login" not in _LOGIN_PATH:  # asked once per run: several tools are often missing from it
+        _LOGIN_PATH["login"] = merged_path(os.environ.get("PATH"), login_path())
+    return shutil.which(name, path=_LOGIN_PATH["login"] or None)
+
+
+def process_command(pid: int) -> str:
+    try:
+        # -ww: without a terminal, BSD ps cuts the line at 80 columns, and the recording's path is last.
+        r = subprocess.run(["ps", "-ww", "-o", "command=", "-p", str(pid)], capture_output=True, text=True, timeout=5,
+                           stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    return r.stdout.strip() if r.returncode == 0 else ""
+
+
+def read_pid(path: str) -> Optional[int]:
+    try:
+        with open(path, encoding="utf-8") as f:
+            text = f.read().strip()
+    except OSError:
+        return None
+    return int(text) if text.isdigit() else None
+
+
+def alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def stop_recorder(files: DictationFiles) -> bool:
+    """End the recording's ffmpeg: SIGTERM, then SIGKILL (what it recorded is on disk already).
+    True once it is gone or wasn't running. Only a pid that is ffmpeg writing this recording is
+    signalled."""
+    pid = read_pid(files["pid"])
+    if pid is None or not is_our_ffmpeg(process_command(pid), files["pcm"]):
+        return True
+    for sig, wait in ((signal.SIGTERM, 0.3), (signal.SIGKILL, 1.0)):
+        try:
+            os.kill(pid, sig)
+        except ProcessLookupError:
+            return True
+        end = time.monotonic() + wait
+        while time.monotonic() < end:
+            if not alive(pid):
+                return True
+            time.sleep(0.02)
+    return False
+
+
+def remove_recording(files: DictationFiles) -> None:
+    for path in (files["pcm"], files["wav"], files["pid"], files["log"]):
+        try:
+            os.unlink(path)
+        except FileNotFoundError:
+            pass
+
+
+def pcm_to_wav(pcm: str, wav: str) -> float:
+    """Wrap raw 16 kHz mono 16-bit PCM in a WAV header; the recording's length in seconds."""
+    with open(pcm, "rb") as f:
+        data = f.read()
+    data = data[:len(data) - len(data) % 2]  # a sample cut in half by the kill
+    with wave.open(wav, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(DICTATE_RATE)
+        w.writeframes(data)
+    return len(data) / (2.0 * DICTATE_RATE)
+
+
+def ready_model(home: str, settings: VoiceSettings) -> VoiceModel:
+    """The model to transcribe with, or why there is none to use."""
+    m = active_model(home, settings)
+    if not model_installed(home, m):
+        raise DictationError(NO_MODEL_HINT)
+    problem = engine_problem(home, m)
+    if problem:
+        raise DictationError(f"{m['name']} {problem}")
+    return m
+
+
+def recognize(home: str, m: VoiceModel, settings: VoiceSettings, wav: str) -> str:
+    """The words in `wav`, by the model's program."""
+    folder = model_dir(home, m)
+    if m["engine"] == "whisper":
+        argv = [find_tool("whisper-cli") or "whisper-cli", "-m", os.path.join(folder, m["files"][0]), "-f", wav,
+                "-l", settings.get("language", "auto"), "-nt", "-np", "-sns"]
+        label = "Whisper"
+    else:
+        rt = sherpa_runtime()
+        if rt is None:  # ready_model checked it; kept for the type checker
+            raise DictationError("sherpa-onnx has no build for this computer")
+        argv = [runtime_bin(home, rt), f"--encoder={folder}/encoder.int8.onnx", f"--decoder={folder}/decoder.int8.onnx",
+                f"--joiner={folder}/joiner.int8.onnx", f"--tokens={folder}/tokens.txt", "--model-type=nemo_transducer",
+                f"--num-threads={min(4, os.cpu_count() or 1)}", wav]
+        label = "Parakeet"
+    try:
+        r = subprocess.run(argv, capture_output=True, text=True, errors="replace", timeout=DICTATE_RECOGNIZE_TIMEOUT,
+                           stdin=subprocess.DEVNULL)
+    except subprocess.TimeoutExpired as e:
+        raise DictationError(f"{label} took longer than {DICTATE_RECOGNIZE_TIMEOUT} s") from e
+    except OSError as e:
+        raise DictationError(f"{label} couldn't start: {e}") from e
+    if r.returncode != 0:
+        raise DictationError(f"{label} failed (exit {r.returncode}): {r.stderr.strip()[-500:]}")
+    return r.stdout if m["engine"] == "whisper" else sherpa_text(r.stdout)
+
+
+def dictate_start(folder: str, rid: str) -> int:
+    home = os.path.expanduser("~")
+    settings = read_voice_settings(home)
+    ready_model(home, settings)  # no model, no recording: say so at once
+    ffmpeg = find_tool("ffmpeg")
+    if not ffmpeg:
+        raise DictationError("ffmpeg not found: install it (macOS: brew install ffmpeg)")
+    try:
+        listing = subprocess.run([ffmpeg, "-hide_banner", "-devices"], capture_output=True, text=True, timeout=10,
+                                 stdin=subprocess.DEVNULL).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        listing = ""
+    args = mic_input(sys.platform, ffmpeg_input_devices(listing), settings.get("mic"))
+    # Leftovers of a crash: stop what is still recording, then delete the files.
+    for name in os.listdir(folder):
+        m = re.fullmatch(r"dictation-([0-9]{1,16})\.pid", name)
+        if m:
+            old = dictation_files(folder, m.group(1))
+            stop_recorder(old)
+            remove_recording(old)
+    files = dictation_files(folder, rid)
+    try:
+        with open(files["log"], "w", encoding="utf-8") as log:
+            p = subprocess.Popen([ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", *args,
+                                  "-ac", "1", "-ar", str(DICTATE_RATE), "-t", str(DICTATE_MAX_SECONDS),
+                                  "-flush_packets", "1", "-f", "s16le", "-y", files["pcm"]],
+                                 stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
+        with open(files["pid"], "w", encoding="utf-8") as f:
+            f.write(str(p.pid))
+        try:  # a microphone that can't be opened fails at once: say so now, not on release
+            code = p.wait(timeout=0.15)
+        except subprocess.TimeoutExpired:
+            return 0
+        with open(files["log"], encoding="utf-8", errors="replace") as f:
+            tail = f.read().strip()[-500:]
+        raise DictationError(f"ffmpeg couldn't record (exit {code}): {tail or 'no message'}")
+    except BaseException:
+        remove_recording(files)
+        raise
+
+
+def dictate_stop(folder: str, rid: str) -> int:
+    files = dictation_files(folder, rid)
+    try:
+        if not os.path.exists(files["pid"]):
+            raise DictationError("no recording to stop")
+        if not stop_recorder(files):
+            raise DictationError("ffmpeg didn't stop recording, even when killed")
+        try:
+            seconds = pcm_to_wav(files["pcm"], files["wav"])
+        except OSError:
+            seconds = 0.0
+        if seconds < DICTATE_MIN_SECONDS:
+            return 0
+        home = os.path.expanduser("~")
+        settings = read_voice_settings(home)
+        text = clean_transcript(recognize(home, ready_model(home, settings), settings, files["wav"]))
+        if text:
+            print(text)
+        return 0
+    finally:
+        remove_recording(files)
+
+
+def dictate_cancel(folder: str, rid: str) -> int:
+    files = dictation_files(folder, rid)
+    try:
+        stop_recorder(files)
+    finally:
+        remove_recording(files)
+    return 0
+
+
+def dictate(argv: List[str], root: str) -> int:
+    """`--dictate <action> <dir> <id>`: 0 done (stop prints the words, if any), 1 failed (stderr
+    says why), 2 bad arguments."""
+    if len(argv) != 3 or argv[0] not in DICTATE_ACTIONS or not DICTATE_ID.fullmatch(argv[2]):
+        print("usage: bridge.py --dictate start|stop|cancel <chat folder> <number>", file=sys.stderr)
+        return 2
+    folder = valid_dictate_dir(argv[1], root)
+    if folder is None:
+        print(f"not a chat folder in {root}: {argv[1]}", file=sys.stderr)
+        return 2
+    step = {"start": dictate_start, "stop": dictate_stop, "cancel": dictate_cancel}[argv[0]]
+    try:
+        return step(folder, argv[2])
+    except DictationError as e:
+        print(f"Dictation: {e}", file=sys.stderr)
+        return 1
+
+
 def main():
+    # First, before any subcommand: the chat's files (recordings too) are its owner's alone (audit M2).
+    os.umask(0o077)
+    # bridge.py --dictate start|stop|cancel <dir> <id>: hold-Space dictation (see above).
+    if len(sys.argv) >= 2 and sys.argv[1] == "--dictate":
+        return dictate(sys.argv[2:], os.path.join(os.path.expanduser("~"), ".local", "state", APP))
+    # bridge.py --voice status|use|download <model>: the chat's /voice (see above).
+    if len(sys.argv) >= 2 and sys.argv[1] == "--voice":
+        return voice(sys.argv[2:], os.path.expanduser("~"))
     # bridge.py --sessions <cwd> [<exclude>]: /resume's list as JSON, then nothing else.
     if len(sys.argv) >= 3 and sys.argv[1] == "--sessions":
         print(json.dumps(list_sessions(sys.argv[2], sys.argv[3] if len(sys.argv) > 3 else None), ensure_ascii=False))
@@ -1080,7 +1803,6 @@ def main():
     agent = AGENT_NAMES[a.backend]  # for messages: "Claude Code" or "Antigravity"
     claude_only = a.backend == "claude"  # background copies, the session registry and transcripts
 
-    os.umask(0o077)  # the chat's files are its owner's alone (audit M2)
     inbox = os.path.join(a.state, "inbox")
     os.makedirs(inbox, exist_ok=True)
     secure_dirs(a.state)

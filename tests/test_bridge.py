@@ -4,13 +4,16 @@ import importlib.util
 import io
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import time
 import unittest
+import unittest.mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 spec = importlib.util.spec_from_file_location("bridge", os.path.join(HERE, "..", "mods", "herdr-chat", "bridge.py"))
+BRIDGE = os.path.join(HERE, "..", "mods", "herdr-chat", "bridge.py")
 bridge = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(bridge)
 
@@ -1086,3 +1089,590 @@ class StartingOver(unittest.TestCase):
             view.add({"k": "user", "text": "new"})
             self.assertEqual([r.get("text") for r in bridge.view_records(d)], [None, "new"])
 
+
+
+FAKE_FFMPEG = r'''#!{python}
+# A stand-in for ffmpeg: lists the input devices FAKE_DEVICES names, or "records" raw 16 kHz mono
+# PCM to the file it's given until it is killed, flushing as it goes (as -flush_packets 1 does):
+# FAKE_SECONDS of it at once, then more every 50 ms. FAKE_FFMPEG=fail exits at once; =stuck
+# ignores SIGTERM (only SIGKILL ends it).
+import os, signal, sys, time
+if "-devices" in sys.argv:
+    print("Devices:\n D. = Demuxing supported\n --")
+    for d in os.environ.get("FAKE_DEVICES", "").split(","):
+        if d:
+            print(f" D  {{d:<15}} {{d}} input")
+    sys.exit(0)
+mode = os.environ.get("FAKE_FFMPEG", "ok")
+with open(os.environ["FAKE_ARGS"], "w") as f:
+    f.write("\n".join(sys.argv[1:]))
+if mode == "fail":
+    print("[avfoundation] Failed to open the microphone", file=sys.stderr)
+    sys.exit(1)
+if mode == "stuck":
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+with open(sys.argv[-1], "wb", buffering=0) as out:
+    out.write(b"\0\0" * int(16000 * float(os.environ.get("FAKE_SECONDS", "0"))))
+    while True:
+        out.write(b"\0\0" * 800)
+        time.sleep(0.05)
+'''
+
+FAKE_WHISPER = r"""#!{python}
+# A stand-in for whisper-cli: records its arguments and prints FAKE_TEXT.
+import os, sys
+with open(os.environ["FAKE_ARGS"] + ".whisper", "w") as f:
+    f.write("\n".join(sys.argv[1:]))
+print(os.environ.get("FAKE_TEXT", ""))
+"""
+
+FAKE_SHERPA = r"""#!{python}
+# A stand-in for sherpa-onnx-offline: records its arguments, logs to stderr as it does, and prints
+# its JSON result line with FAKE_TEXT, or fails with FAKE_SHERPA=fail.
+import json, os, sys
+with open(os.environ["FAKE_ARGS"] + ".sherpa", "w") as f:
+    f.write("\n".join(sys.argv[1:]))
+print("OfflineRecognizerConfig(...)\nrecognizer created in 0.850 s", file=sys.stderr)
+if os.environ.get("FAKE_SHERPA") == "fail":
+    print("cannot open the model", file=sys.stderr)
+    sys.exit(3)
+print(json.dumps({{"lang": "", "text": os.environ.get("FAKE_TEXT", ""), "tokens": []}}))
+"""
+
+FAKE_CURL = r"""#!{python}
+# A stand-in for curl: "downloads" a URL from FAKE_FILES (a folder named after each URL's last part).
+import os, shutil, sys
+args = sys.argv[1:]
+out, url = args[args.index("-o") + 1], args[-1]
+src = os.path.join(os.environ["FAKE_FILES"], url.rsplit("/", 1)[-1])
+if not os.path.exists(src):
+    print(f"curl: (22) The requested URL returned error: 404", file=sys.stderr)
+    sys.exit(22)
+shutil.copyfile(src, out)
+"""
+
+
+def make_fake(folder, name, text):
+    path = os.path.join(folder, name)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as f:
+        f.write(text.format(python=sys.executable))
+    os.chmod(path, 0o755)
+    return path
+
+
+def install_parakeet(home, model_id="parakeet-v3"):
+    """A Parakeet model and sherpa-onnx as /voice would leave them (fake files, a fake binary)."""
+    m = bridge.voice_model(model_id)
+    folder = bridge.model_dir(home, m)
+    os.makedirs(folder, exist_ok=True)
+    for name in m["files"]:
+        with open(os.path.join(folder, name), "w") as f:
+            f.write("x")
+    rt = bridge.sherpa_runtime()
+    make_fake(os.path.dirname(bridge.runtime_bin(home, rt)), "sherpa-onnx-offline", FAKE_SHERPA)
+
+
+def install_whisper(home):
+    m = bridge.voice_model("whisper-large-v3-turbo")
+    folder = bridge.model_dir(home, m)
+    os.makedirs(folder, exist_ok=True)
+    with open(os.path.join(folder, m["files"][0]), "w") as f:
+        f.write("model")
+
+
+def write_settings(home, **settings):
+    path = bridge.voice_settings_path(home)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as f:
+        json.dump(settings, f)
+
+
+class DictationHelpers(unittest.TestCase):
+    """The pure parts of `bridge.py --dictate`: where it may work, which microphone, what was said."""
+
+    def test_only_a_folder_inside_the_chats_state_folder_is_accepted(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = os.path.join(d, "herdr-chat")
+            chat = os.path.join(root, "s1")
+            os.makedirs(chat)
+            self.assertEqual(bridge.valid_dictate_dir(chat, root), os.path.realpath(chat))
+            self.assertIsNone(bridge.valid_dictate_dir(root, root))
+            self.assertIsNone(bridge.valid_dictate_dir(os.path.join(chat, "..", ".."), root))
+            self.assertIsNone(bridge.valid_dictate_dir(d, root))
+            self.assertIsNone(bridge.valid_dictate_dir(os.path.join(root, "missing"), root))
+            os.symlink(d, os.path.join(root, "link"))
+            self.assertIsNone(bridge.valid_dictate_dir(os.path.join(root, "link"), root))
+
+    def test_input_devices_are_read_from_ffmpegs_list(self):
+        listing = ("Devices:\n D. = Demuxing supported\n .E = Muxing supported\n ---\n"
+                   " D  alsa            ALSA audio output\n DE pulse           Pulse audio output\n"
+                   "  E sdl,sdl2        SDL2 output device\n D  avfoundation    AVFoundation input device\n")
+        self.assertEqual(bridge.ffmpeg_input_devices(listing), {"alsa", "pulse", "avfoundation"})
+
+    def test_macos_uses_avfoundations_default_microphone(self):
+        self.assertEqual(bridge.mic_input("darwin", {"avfoundation"}, None), ["-f", "avfoundation", "-i", ":default"])
+
+    def test_linux_prefers_pulse_then_alsa(self):
+        self.assertEqual(bridge.mic_input("linux", {"alsa", "pulse"}, None), ["-f", "pulse", "-i", "default"])
+        self.assertEqual(bridge.mic_input("linux", {"alsa"}, None), ["-f", "alsa", "-i", "default"])
+
+    def test_linux_without_pulse_or_alsa_is_refused(self):
+        with self.assertRaisesRegex(bridge.DictationError, "PulseAudio or ALSA"):
+            bridge.mic_input("linux", {"v4l2"}, None)
+
+    def test_other_platforms_are_refused(self):
+        with self.assertRaisesRegex(bridge.DictationError, "macOS and Linux"):
+            bridge.mic_input("win32", {"dshow"}, None)
+
+    def test_the_mic_setting_picks_another_microphone(self):
+        self.assertEqual(bridge.mic_input("linux", {"pulse"}, "pulse:alsa_input.usb-Mic-00.mono"),
+                         ["-f", "pulse", "-i", "alsa_input.usb-Mic-00.mono"])
+        self.assertEqual(bridge.mic_input("darwin", {"avfoundation"}, "avfoundation::1"), ["-f", "avfoundation", "-i", ":1"])
+
+    def test_a_bad_mic_setting_is_refused(self):
+        for bad in ["pulse", "lavfi:sine", "pulse:", "pulse:-y", "pulse:a\nb"]:
+            with self.subTest(bad=bad), self.assertRaisesRegex(bridge.DictationError, '"mic"'):
+                bridge.mic_input("linux", {"pulse"}, bad)
+
+    def test_the_words_are_kept_and_silence_markers_dropped(self):
+        self.assertEqual(bridge.clean_transcript(" Hello from Herdr.\n And more.\n"), "Hello from Herdr. And more.")
+        self.assertEqual(bridge.clean_transcript("[BLANK_AUDIO]\n"), "")
+        self.assertEqual(bridge.clean_transcript(" (music) Hi there [Applause]"), "Hi there")
+        self.assertEqual(bridge.clean_transcript(" Thank you.\n"), "")
+        self.assertEqual(bridge.clean_transcript("Thank you for the review."), "Thank you for the review.")
+
+    def test_sherpas_text_is_read_from_its_json_line(self):
+        out = 'some log line\n{"lang": "", "text": " Hello from Herdr.", "tokens": [" H"]}\n'
+        self.assertEqual(bridge.sherpa_text(out), " Hello from Herdr.")
+        self.assertEqual(bridge.sherpa_text("no result\n"), "")
+        self.assertEqual(bridge.sherpa_text("{not json\n"), "")
+
+    def test_a_pid_counts_as_ours_only_when_it_is_ffmpeg_writing_that_recording(self):
+        wav = "/s/herdr-chat/s1/dictation-3.pcm"
+        self.assertTrue(bridge.is_our_ffmpeg(f"/opt/homebrew/bin/ffmpeg -nostdin -f avfoundation -i :default -y {wav}", wav))
+        self.assertFalse(bridge.is_our_ffmpeg("/usr/bin/vim notes.txt", wav))
+        self.assertFalse(bridge.is_our_ffmpeg("ffmpeg -y /s/herdr-chat/s1/dictation-4.pcm", wav))
+        self.assertFalse(bridge.is_our_ffmpeg("", wav))
+        self.assertTrue(bridge.is_our_ffmpeg(f"/usr/bin/python3 /home/x/bin/ffmpeg -y {wav}", wav))  # a script ffmpeg
+
+
+class VoiceModels(unittest.TestCase):
+    """/voice: the models on offer, which one is used, and downloading them (in-process, a temp HOME)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.home = self.tmp.name
+        self.bin = os.path.join(self.home, "bin")
+        make_fake(self.bin, "ffmpeg", "#!/bin/sh\n")
+        self.files = os.path.join(self.home, "files")
+        os.makedirs(self.files)
+        make_fake(self.bin, "curl", FAKE_CURL)
+        self.env = unittest.mock.patch.dict(os.environ, {"PATH": f"{self.bin}:/usr/bin:/bin", "SHELL": "/nonexistent",
+                                                         "FAKE_FILES": self.files})
+        self.env.start()
+        bridge._LOGIN_PATH.clear()
+
+    def tearDown(self):
+        self.env.stop()
+        bridge._LOGIN_PATH.clear()
+        self.tmp.cleanup()
+
+    def status(self):
+        return bridge.voice_status(self.home)
+
+    def test_nothing_installed_means_not_ready_and_parakeet_is_the_default(self):
+        st = self.status()
+        self.assertFalse(st["ready"])
+        self.assertEqual(st["active"], "parakeet-v3")
+        self.assertIn("/voice", st["problem"])
+        self.assertEqual([m["id"] for m in st["models"]], ["parakeet-v3", "whisper-large-v3-turbo", "parakeet-en-small"])
+        self.assertFalse(any(m["installed"] for m in st["models"]))
+
+    def test_an_installed_parakeet_is_ready(self):
+        install_parakeet(self.home)
+        st = self.status()
+        self.assertEqual((st["ready"], st["active"], st["problem"]), (True, "parakeet-v3", None))
+        self.assertTrue(st["models"][0]["installed"])
+
+    def test_the_first_installed_model_is_used_when_none_is_chosen(self):
+        install_parakeet(self.home, "parakeet-en-small")
+        self.assertEqual(self.status()["active"], "parakeet-en-small")
+
+    def test_whisper_needs_whisper_cli(self):
+        install_whisper(self.home)
+        write_settings(self.home, model="whisper-large-v3-turbo")
+        st = self.status()
+        self.assertFalse(st["ready"])
+        self.assertIn("brew install whisper-cpp", st["models"][1]["needs"])
+        make_fake(self.bin, "whisper-cli", "#!/bin/sh\n")
+        self.assertTrue(self.status()["ready"])
+
+    def test_no_ffmpeg_is_not_ready(self):
+        install_parakeet(self.home)
+        os.unlink(os.path.join(self.bin, "ffmpeg"))
+        with unittest.mock.patch.object(bridge.shutil, "which", return_value=None):
+            st = self.status()
+        self.assertFalse(st["ready"])
+        self.assertIn("ffmpeg", st["problem"])
+
+    def test_use_switches_to_an_installed_model_and_refuses_others(self):
+        install_parakeet(self.home)
+        install_parakeet(self.home, "parakeet-en-small")
+        bridge.voice_use(self.home, "parakeet-en-small")
+        self.assertEqual(self.status()["active"], "parakeet-en-small")
+        with open(bridge.voice_settings_path(self.home)) as f:
+            self.assertEqual(json.load(f)["model"], "parakeet-en-small")
+        with self.assertRaisesRegex(bridge.DictationError, "isn't downloaded"):
+            bridge.voice_use(self.home, "whisper-large-v3-turbo")
+        with self.assertRaisesRegex(bridge.DictationError, "no voice model"):
+            bridge.voice_use(self.home, "../../etc")
+
+    def test_use_keeps_the_other_settings(self):
+        install_parakeet(self.home)
+        write_settings(self.home, model="whisper-large-v3-turbo", language="de", mic="pulse:x")
+        bridge.voice_use(self.home, "parakeet-v3")
+        self.assertEqual(bridge.read_voice_settings(self.home), {"model": "parakeet-v3", "language": "de", "mic": "pulse:x"})
+
+    def test_bad_settings_are_ignored(self):
+        path = bridge.voice_settings_path(self.home)
+        os.makedirs(os.path.dirname(path))
+        for text in ["{not json", '["a"]', '{"model": 3, "language": "../x", "mic": 5}']:
+            with open(path, "w") as f:
+                f.write(text)
+            self.assertEqual(bridge.read_voice_settings(self.home), {}, text)
+        write_settings(self.home, language="DE")
+        self.assertEqual(bridge.read_voice_settings(self.home), {})
+        write_settings(self.home, language="de", extra=1)
+        self.assertEqual(bridge.read_voice_settings(self.home), {"language": "de"})
+
+    def make_archive(self, name, members):
+        """A .tar.bz2 in the fake download folder; members: {path: bytes or None for a folder}."""
+        import tarfile
+        path = os.path.join(self.files, name)
+        with tarfile.open(path, "w:bz2") as tar:
+            for member, data in members.items():
+                info = tarfile.TarInfo(member)
+                if data is None:
+                    info.type, info.mode = tarfile.DIRTYPE, 0o755
+                    tar.addfile(info)
+                else:
+                    info.size, info.mode = len(data), 0o755
+                    tar.addfile(info, io.BytesIO(data))
+        return path
+
+    def sha(self, path):
+        import hashlib
+        with open(path, "rb") as f:
+            return hashlib.sha256(f.read()).hexdigest()
+
+    def fake_catalog(self, model_sha=None, runtime_sha=None):
+        """Small archives in place of the real downloads, with their checksums in the catalog."""
+        rt = bridge.sherpa_runtime()
+        rt_archive = self.make_archive(rt["name"] + ".tar.bz2", {
+            f"{rt['name']}/": None, f"{rt['name']}/bin/sherpa-onnx-offline": b"#!/bin/sh\necho '{}'\n",
+            f"{rt['name']}/lib/libonnxruntime.dylib": b"lib"})
+        m = dict(bridge.voice_model("parakeet-en-small"))
+        top = "./" + m["url"].rsplit("/", 1)[-1][:-len(".tar.bz2")]
+        archive = self.make_archive(m["url"].rsplit("/", 1)[-1], {
+            top + "/": None, **{f"{top}/{n}": n.encode() for n in m["files"]}, f"{top}/test_wavs/en.wav": b"w"})
+        m["sha256"], m["size"] = model_sha or self.sha(archive), os.path.getsize(archive)
+        rt = dict(rt, sha256=runtime_sha or self.sha(rt_archive), size=os.path.getsize(rt_archive))
+        return unittest.mock.patch.multiple(bridge, voice_model=lambda i: m if i == m["id"] else bridge.VOICE_MODELS[0],
+                                            sherpa_runtime=lambda *a: rt), m
+
+    def test_fetch_downloads_checks_and_installs_the_runtime_and_the_model_then_uses_it(self):
+        patch, m = self.fake_catalog()
+        with patch:
+            bridge.voice_fetch(self.home, "parakeet-en-small")
+            self.assertTrue(bridge.model_installed(self.home, m))
+            self.assertTrue(os.access(bridge.runtime_bin(self.home, bridge.sherpa_runtime()), os.X_OK))
+            self.assertEqual(sorted(os.listdir(bridge.model_dir(self.home, m))), sorted(m["files"]))  # no test_wavs
+        self.assertEqual(bridge.read_voice_settings(self.home)["model"], "parakeet-en-small")
+        progress = bridge.read_download(self.home)
+        self.assertEqual((progress["id"], progress["phase"]), ("parakeet-en-small", "done"))
+        self.assertEqual([n for n in os.listdir(bridge.voice_dir(self.home)) if n.endswith(".part") or n.startswith(".tmp")], [])
+
+    def test_a_download_with_the_wrong_checksum_is_refused_and_removed(self):
+        patch, m = self.fake_catalog(model_sha="0" * 64)
+        with patch:
+            with self.assertRaisesRegex(bridge.DictationError, "checksum"):
+                bridge.voice_fetch(self.home, "parakeet-en-small")
+            self.assertFalse(bridge.model_installed(self.home, m))
+        self.assertEqual(bridge.read_download(self.home)["phase"], "error")
+        self.assertIn("checksum", bridge.read_download(self.home)["error"])
+        leftovers = [n for n in os.listdir(bridge.voice_dir(self.home)) if n.endswith(".part") or n.startswith(".tmp")]
+        self.assertEqual(leftovers, [])
+        self.assertNotIn("model", bridge.read_voice_settings(self.home))
+
+    def test_a_failed_download_says_so(self):
+        patch, m = self.fake_catalog()
+        os.unlink(os.path.join(self.files, m["url"].rsplit("/", 1)[-1]))
+        with patch, self.assertRaisesRegex(bridge.DictationError, "download failed"):
+            bridge.voice_fetch(self.home, "parakeet-en-small")
+
+    def test_archives_that_reach_outside_their_folder_are_refused(self):
+        import tarfile
+        bad = {"../evil": b"x", "/abs/evil": b"x", "a/../../evil": b"x"}
+        for member, data in bad.items():
+            with self.subTest(member=member):
+                path = self.make_archive("bad.tar.bz2", {member: data})
+                with self.assertRaisesRegex(bridge.DictationError, "unsafe"):
+                    bridge.extract_tree(path, "x", os.path.join(self.home, "out"))
+        path = os.path.join(self.files, "link.tar.bz2")
+        with tarfile.open(path, "w:bz2") as tar:
+            info = tarfile.TarInfo("x/lib")
+            info.type, info.linkname = tarfile.SYMTYPE, "/etc"
+            tar.addfile(info)
+        with self.assertRaisesRegex(bridge.DictationError, "unsafe"):
+            bridge.extract_tree(path, "x", os.path.join(self.home, "out"))
+        self.assertFalse(os.path.exists(os.path.join(self.home, "evil")))
+
+    def test_download_refuses_while_another_runs(self):
+        os.makedirs(bridge.voice_dir(self.home))
+        sleeper = subprocess.Popen(["sleep", "30"])
+        try:
+            bridge.write_download(self.home, {"id": "parakeet-v3", "phase": "model", "done": 1, "total": 2, "pid": sleeper.pid})
+            with unittest.mock.patch.object(bridge, "process_command", return_value="python3 bridge.py --voice fetch parakeet-v3"):
+                with self.assertRaisesRegex(bridge.DictationError, "already downloading"):
+                    bridge.voice_download(self.home, "parakeet-en-small")
+        finally:
+            sleeper.kill()
+            sleeper.wait()
+
+    def test_download_of_an_unknown_model_is_refused(self):
+        with self.assertRaisesRegex(bridge.DictationError, "no voice model"):
+            bridge.voice_download(self.home, "nope")
+
+    def test_status_shows_a_download_in_progress(self):
+        os.makedirs(bridge.voice_dir(self.home))
+        bridge.write_download(self.home, {"id": "parakeet-v3", "phase": "model", "done": 50, "total": 200, "pid": os.getpid()})
+        with unittest.mock.patch.object(bridge, "process_command", return_value="python3 bridge.py --voice fetch parakeet-v3"):
+            st = self.status()
+        self.assertEqual(st["download"]["done"], 50)
+        self.assertEqual(st["models"][0]["downloading"], {"done": 50, "total": 200})
+
+
+class Dictation(unittest.TestCase):
+    """`bridge.py --dictate start|stop|cancel <dir> <id>`, run as Herdr runs it, with fake ffmpeg,
+    sherpa-onnx and whisper-cli, and a temporary HOME."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.home = self.tmp.name
+        self.chat = os.path.join(self.home, ".local", "state", "herdr-chat", "s1")
+        os.makedirs(self.chat)
+        self.bin = os.path.join(self.home, "bin")
+        make_fake(self.bin, "ffmpeg", FAKE_FFMPEG)
+        make_fake(self.bin, "whisper-cli", FAKE_WHISPER)
+        install_parakeet(self.home)
+        self.args = os.path.join(self.home, "args")
+        self.env = {"HOME": self.home, "PATH": f"{self.bin}:/usr/bin:/bin", "SHELL": "/nonexistent",
+                    "FAKE_ARGS": self.args, "FAKE_DEVICES": "avfoundation,alsa,pulse"}
+
+    def tearDown(self):
+        subprocess.run(["pkill", "-KILL", "-f", self.chat], check=False)
+        self.tmp.cleanup()
+
+    def dictate(self, *args, **env):
+        return subprocess.run([sys.executable, BRIDGE, "--dictate", *args], capture_output=True, text=True,
+                              env={**self.env, **env}, timeout=30)
+
+    def leftovers(self):
+        return sorted(n for n in os.listdir(self.chat) if n.startswith("dictation"))
+
+    def wait_for_audio(self, rid):
+        pcm = os.path.join(self.chat, f"dictation-{rid}.pcm")
+        for _ in range(100):
+            if os.path.exists(pcm) and os.path.getsize(pcm) > 0:
+                return pcm
+            time.sleep(0.02)
+        self.fail("no audio")
+
+    def argv(self, suffix=""):
+        with open(self.args + suffix) as f:
+            return f.read().split("\n")
+
+    def test_start_records_and_stop_prints_parakeets_words(self):
+        r = self.dictate("start", self.chat, "1", FAKE_SECONDS="1")
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+        self.wait_for_audio("1")
+        r = self.dictate("stop", self.chat, "1", FAKE_TEXT=" Hello from Herdr.")
+        self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "Hello from Herdr.\n", ""))
+        argv = self.argv(".sherpa")
+        m = bridge.voice_model("parakeet-v3")
+        folder = bridge.model_dir(self.home, m)
+        self.assertIn(f"--encoder={folder}/encoder.int8.onnx", argv)
+        self.assertIn(f"--tokens={folder}/tokens.txt", argv)
+        self.assertIn("--model-type=nemo_transducer", argv)
+        self.assertTrue(argv[-1].endswith("dictation-1.wav"))
+        self.assertEqual(self.leftovers(), [])
+
+    def test_whisper_is_used_when_chosen_with_its_language(self):
+        install_whisper(self.home)
+        write_settings(self.home, model="whisper-large-v3-turbo", language="de")
+        self.dictate("start", self.chat, "1", FAKE_SECONDS="1")
+        self.wait_for_audio("1")
+        r = self.dictate("stop", self.chat, "1", FAKE_TEXT=" Guten Tag.")
+        self.assertEqual(r.stdout, "Guten Tag.\n")
+        argv = self.argv(".whisper")
+        self.assertEqual(argv[argv.index("-m") + 1], os.path.join(bridge.model_dir(self.home, bridge.voice_model("whisper-large-v3-turbo")), "ggml-large-v3-turbo-q5_0.bin"))
+        self.assertEqual(argv[argv.index("-l") + 1], "de")
+        self.assertIn("-nt", argv)
+
+    def test_the_recording_is_its_owners_alone(self):
+        self.dictate("start", self.chat, "1")
+        pcm = self.wait_for_audio("1")
+        for name in self.leftovers():
+            self.assertEqual(os.stat(os.path.join(self.chat, name)).st_mode & 0o777, 0o600, name)
+        self.assertTrue(os.path.exists(pcm))
+        self.dictate("cancel", self.chat, "1")
+
+    def test_the_microphone_follows_the_mic_setting(self):
+        write_settings(self.home, mic="pulse:usb-mic")
+        self.dictate("start", self.chat, "1")
+        self.wait_for_audio("1")
+        argv = self.argv()
+        self.assertEqual(argv[argv.index("-f") + 1:argv.index("-i") + 2], ["pulse", "-i", "usb-mic"])
+        self.dictate("cancel", self.chat, "1")
+
+    def test_a_short_tap_transcribes_nothing(self):
+        self.dictate("start", self.chat, "1")
+        self.wait_for_audio("1")
+        r = self.dictate("stop", self.chat, "1", FAKE_TEXT="should not appear")
+        self.assertEqual((r.returncode, r.stdout), (0, ""))
+        self.assertFalse(os.path.exists(self.args + ".sherpa"))
+        self.assertEqual(self.leftovers(), [])
+
+    def test_silence_inserts_nothing(self):
+        self.dictate("start", self.chat, "1", FAKE_SECONDS="1")
+        self.wait_for_audio("1")
+        r = self.dictate("stop", self.chat, "1", FAKE_TEXT="")
+        self.assertEqual((r.returncode, r.stdout), (0, ""))
+
+    def test_a_failing_recognizer_is_reported_and_the_recording_removed(self):
+        self.dictate("start", self.chat, "1", FAKE_SECONDS="1")
+        self.wait_for_audio("1")
+        r = self.dictate("stop", self.chat, "1", FAKE_SHERPA="fail")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("cannot open the model", r.stderr)
+        self.assertEqual(self.leftovers(), [])
+
+    def test_cancel_stops_the_recording_and_leaves_nothing(self):
+        self.dictate("start", self.chat, "1")
+        self.wait_for_audio("1")
+        r = self.dictate("cancel", self.chat, "1")
+        self.assertEqual((r.returncode, r.stdout), (0, ""))
+        self.assertEqual(self.leftovers(), [])
+        self.assertNotEqual(subprocess.run(["pgrep", "-f", self.chat]).returncode, 0)
+
+    def test_two_recordings_keep_their_own_files(self):
+        self.dictate("start", self.chat, "1", FAKE_SECONDS="1")
+        self.wait_for_audio("1")
+        self.dictate("stop", self.chat, "1", FAKE_TEXT="one")
+        self.dictate("start", self.chat, "2", FAKE_SECONDS="1")
+        self.wait_for_audio("2")
+        self.dictate("cancel", self.chat, "1")  # a late cancel for the first one leaves the second alone
+        self.assertIn("dictation-2.pcm", self.leftovers())
+        r = self.dictate("stop", self.chat, "2", FAKE_TEXT="two")
+        self.assertEqual(r.stdout, "two\n")
+
+    def test_ffmpeg_that_ignores_sigterm_is_killed_and_its_audio_still_transcribed(self):
+        self.dictate("start", self.chat, "1", FAKE_FFMPEG="stuck", FAKE_SECONDS="1")
+        self.wait_for_audio("1")
+        r = self.dictate("stop", self.chat, "1", FAKE_TEXT="still heard")
+        self.assertEqual((r.returncode, r.stdout), (0, "still heard\n"))
+        self.assertEqual(self.leftovers(), [])
+        self.assertNotEqual(subprocess.run(["pgrep", "-f", self.chat]).returncode, 0)
+
+    def test_the_recognizer_gets_a_proper_wav_of_the_recording(self):
+        make_fake(os.path.dirname(bridge.runtime_bin(self.home, bridge.sherpa_runtime())), "sherpa-onnx-offline",
+                  FAKE_SHERPA.replace('print(json.dumps', "import wave\nw = wave.open(sys.argv[-1])\nprint(json.dumps({{'text': ' '.join(map(str, (w.getnchannels(), w.getsampwidth(), w.getframerate(), round(w.getnframes() / 16000, 1))))}}))\n#print(json.dumps"))
+        self.dictate("start", self.chat, "1", FAKE_SECONDS="2")
+        self.wait_for_audio("1")
+        r = self.dictate("stop", self.chat, "1")
+        channels, width, rate, seconds = r.stdout.split()
+        self.assertEqual((channels, width, rate), ("1", "2", "16000"))
+        self.assertGreaterEqual(float(seconds), 2.0)
+
+    def test_the_recording_has_a_time_limit(self):
+        self.dictate("start", self.chat, "1")
+        self.wait_for_audio("1")
+        argv = self.argv()
+        self.assertEqual(argv[argv.index("-t") + 1], str(bridge.DICTATE_MAX_SECONDS))
+        self.assertIn("-flush_packets", argv)
+        self.dictate("cancel", self.chat, "1")
+
+    def test_a_microphone_that_fails_at_once_is_reported(self):
+        r = self.dictate("start", self.chat, "1", FAKE_FFMPEG="fail")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("Failed to open the microphone", r.stderr)
+        self.assertEqual(self.leftovers(), [])
+
+    def test_no_model_is_reported_before_recording(self):
+        import shutil
+        shutil.rmtree(bridge.voice_dir(self.home))
+        r = self.dictate("start", self.chat, "1")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("/voice", r.stderr)
+        self.assertFalse(os.path.exists(self.args))
+        self.assertEqual(self.leftovers(), [])
+
+    def test_a_chosen_whisper_without_whisper_cli_is_reported_before_recording(self):
+        install_whisper(self.home)
+        write_settings(self.home, model="whisper-large-v3-turbo")
+        os.unlink(os.path.join(self.bin, "whisper-cli"))
+        r = self.dictate("start", self.chat, "1")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("whisper-cpp", r.stderr)
+        self.assertFalse(os.path.exists(self.args))
+
+    def test_a_stale_recording_is_cleaned_up_but_another_process_is_left_alone(self):
+        self.dictate("start", self.chat, "1")
+        self.wait_for_audio("1")
+        sleeper = subprocess.Popen(["sleep", "30"])
+        try:
+            with open(os.path.join(self.chat, "dictation-7.pid"), "w") as f:
+                f.write(str(sleeper.pid))  # a recycled pid: not ffmpeg, must survive
+            r = self.dictate("start", self.chat, "2")
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.wait_for_audio("2")
+            self.assertIsNone(sleeper.poll())
+            self.assertEqual(self.leftovers(), ["dictation-2.log", "dictation-2.pcm", "dictation-2.pid"])
+        finally:
+            sleeper.kill()
+            sleeper.wait()
+        self.dictate("cancel", self.chat, "2")
+
+    def test_bad_arguments_are_refused(self):
+        outside = os.path.join(self.home, "elsewhere")
+        os.makedirs(outside)
+        for args in [("start", outside, "1"), ("start", self.chat, "../1"), ("start", self.chat, "x"),
+                     ("record", self.chat, "1"), ("start", self.chat)]:
+            with self.subTest(args=args):
+                r = self.dictate(*args)
+                self.assertEqual(r.returncode, 2)
+        self.assertFalse(os.path.exists(self.args))
+
+
+class VoiceCommand(unittest.TestCase):
+    """`bridge.py --voice status|use|download`, as the chat runs it."""
+
+    def test_status_prints_json_and_use_switches(self):
+        with tempfile.TemporaryDirectory() as home:
+            install_parakeet(home)
+            install_parakeet(home, "parakeet-en-small")
+            env = {"HOME": home, "PATH": "/usr/bin:/bin", "SHELL": "/nonexistent"}
+
+            def run(*a):
+                return subprocess.run([sys.executable, BRIDGE, "--voice", *a], capture_output=True, text=True, env=env, timeout=30)
+            st = json.loads(run("status").stdout)
+            self.assertEqual(st["active"], "parakeet-v3")
+            self.assertEqual(run("use", "parakeet-en-small").returncode, 0)
+            self.assertEqual(json.loads(run("status").stdout)["active"], "parakeet-en-small")
+            r = run("use", "nope")
+            self.assertEqual(r.returncode, 1)
+            self.assertIn("no voice model", r.stderr)
+            self.assertEqual(run("explode").returncode, 2)
+            self.assertEqual(os.stat(bridge.voice_settings_path(home)).st_mode & 0o777, 0o600)

@@ -1,6 +1,6 @@
 # Claude Chat View
 
-Last updated: 2026-12-03 11:59 AM CET
+Last updated: 2026-12-03 12:39 PM CET
 
 [![CI](https://github.com/CR0CKER/herdr-chat/actions/workflows/ci.yml/badge.svg)](https://github.com/CR0CKER/herdr-chat/actions/workflows/ci.yml)
 [![License: Apache-2.0](https://img.shields.io/github/license/CR0CKER/herdr-chat)](LICENSE)
@@ -42,6 +42,11 @@ Claude Chat View is unofficial. It is not affiliated with Anthropic or Herdr.
   the folder's files.
   Type `/` for the session's slash commands and skills, with their descriptions (↑↓ choose, Tab
   fills one in, Enter sends it).
+- **Dictation.** Hold Space in the composer, speak, release (or click the mic beside Send, speak,
+  click again): your words appear at the cursor, not sent, so you can edit them first. A short tap
+  still types a space; Esc cancels. Speech is transcribed on this computer, with NVIDIA's Parakeet
+  or OpenAI's Whisper; nothing goes to a server. `/voice` downloads and switches models (see
+  "Dictation").
 - **Fork and resume.** `/fork` continues a copy of the conversation in a new tab, and this one
   goes on as it was. `/resume` lists the folder's earlier conversations, terminal ones included,
   newest first, and opens the chosen one in a new tab with its history.
@@ -89,6 +94,8 @@ Claude Chat View is unofficial. It is not affiliated with Anthropic or Herdr.
 - On Linux, `wl-paste` (wl-clipboard) for pasting files and images. On macOS, pasting uses
   `osascript`, which comes with the system.
 - Local spaces only for now (not spaces on other machines).
+- For dictation only: `ffmpeg`, and a model downloaded with `/voice` (Whisper also needs
+  whisper.cpp's `whisper-cli`; see "Dictation").
 
 ## Install
 
@@ -153,6 +160,60 @@ A Gemini chat remembers its own last mode, model and thinking level, apart from 
 and quietly keeps Antigravity's own otherwise (Auto, for one, needs Antigravity's terminal sandbox,
 which Google hasn't rolled out to every account). Usage windows aren't shown (Antigravity reports none).
 
+### Dictation
+
+Type `/voice` in a chat and pick a model: Enter downloads it (with its progress in the list) and
+then uses it; on a downloaded model, Enter switches to it. Then hold Space in the composer, wait
+for the red dot and "Listening…" (the microphone takes a moment to open), speak, and release.
+Or click the mic beside Send, speak, and click it again. "Transcribing…" shows while the model
+works; then the words appear where the cursor was, with spaces around them as needed. You can
+keep typing meanwhile: your text stays, and the words go in at the cursor. Esc cancels; so does
+clicking out of the composer while holding Space. The mic appears once a model works.
+
+| Model in `/voice` | Size | Languages | Notes |
+|---|---|---|---|
+| Parakeet v3 (the default) | 487 MB | 25 European languages, found by itself | Most accurate here in English; about 1.5 s for a short clip on an Apple M4 |
+| Whisper large-v3-turbo | 574 MB | 99 languages | For languages Parakeet lacks (Arabic, Asian languages, Turkish…); needs `brew install whisper-cpp`; about 2.2 s |
+| Parakeet small (English) | 108 MB | English only | Quicker on slow computers |
+
+Parakeet runs through [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx): `/voice` downloads
+its prebuilt program (version 2.0.3, about 20 MB) with the first Parakeet model. Every download
+is checked against a SHA-256 written in `bridge.py` and refused if it differs; nothing is unpacked
+before that. Models and program go to `~/.local/share/herdr-chat/voice/`.
+
+Everything stays on this computer: ffmpeg records the microphone into the chat's folder
+(`~/.local/state/herdr-chat/<chat>/dictation-<n>.pcm`, readable by you only), the model
+transcribes it, and the recording is deleted as soon as it's done, cancelled, or fails.
+
+macOS: `brew install ffmpeg` (and `whisper-cpp` for Whisper). The first dictation asks macOS for
+microphone access for Herdr: allow it.
+
+Linux (implemented and unit-tested, not yet tried on a Linux desktop):
+
+- ffmpeg with PulseAudio or ALSA input (`ffmpeg -hide_banner -devices` lists `pulse` or `alsa`).
+  PulseAudio is used when there (PipeWire provides it too), else ALSA, each with its default
+  microphone. sherpa-onnx is downloaded for x86-64 and ARM64.
+- For Whisper: whisper.cpp from your distribution if its package has `whisper-cli`, else built
+  from source (`git clone https://github.com/ggml-org/whisper.cpp && cd whisper.cpp && cmake -B build && cmake --build build -j --config Release`,
+  then put `build/bin/whisper-cli` on your PATH).
+- A Flatpak or Snap Herdr needs microphone access granted to it.
+
+Settings: `~/.config/herdr-chat/voice.json`, read at every dictation. `/voice` writes `model`;
+the others you add by hand:
+
+```json
+{ "model": "parakeet-v3", "language": "auto", "mic": "pulse:alsa_input.usb-Mic-00.mono" }
+```
+
+| Key | What it does |
+|---|---|
+| `model` | `parakeet-v3`, `whisper-large-v3-turbo` or `parakeet-en-small`. Default: the first downloaded one in that order. |
+| `language` | Whisper only: `auto` (the default) or a language code such as `de`, for short clips Whisper might otherwise take for another language. Parakeet always finds the language itself. |
+| `mic` | Another microphone, as ffmpeg's `<format>:<device>`: `pulse:<source>` on Linux (`pactl list short sources`), `avfoundation::1` on macOS (`ffmpeg -f avfoundation -list_devices true -i ""`). Default: the system's input. |
+
+A file rather than environment variables: Herdr started from the Dock doesn't see variables set
+in a shell profile.
+
 ### With a layout
 
 Herdr's own layouts show a chat as an ordinary tab. Two layouts do more:
@@ -190,6 +251,11 @@ deleted 14 days after the chat ended; the chat's own history stays.
   (`docs/protocol.md`). A Gemini chat has no usage line, and its
   permission cards have Allow and Decline only (no "Allow for this chat"). Its thinking levels are the ones its model
   reports when the chat starts.
+- Dictation starts on Space's first auto-repeat, so after your keyboard's repeat delay, and the
+  microphone takes a moment more to open: start speaking at "Listening…", or your first word may
+  be lost. With key repeat turned off (System Settings → Keyboard), holding Space never starts it.
+  A recording stops by itself after 5 minutes. Dictation is on macOS and Linux only, and on Linux
+  untested so far: whether Herdr reports a held Space there (Wayland, X11) isn't known yet.
 - macOS: written for it, not yet tried on a Mac (pasting files and images, and starting Claude Code
   when Herdr was opened from the Dock).
 
@@ -217,6 +283,23 @@ deleted 14 days after the chat ended; the chat's own history stays.
   tab ("No conversation found with session ID") goes back to its chat with the same switch.
 - **"Couldn't reopen the Antigravity session"**: Antigravity no longer has the chat's session; the
   chat goes on in a new one (the history stays on screen, Gemini doesn't remember it).
+- **No mic beside Send, and holding Space only types spaces**: no model works yet. `/voice`
+  says why on each row (not downloaded, or Whisper without `whisper-cli`); `ffmpeg` must be
+  installed too (the chat looks on your login shell's PATH as well).
+- **"Couldn't start dictation"**: the notice says why. "ffmpeg couldn't record" means the
+  microphone didn't open: on macOS allow Herdr in System Settings → Privacy & Security →
+  Microphone; on Linux check the device (`mic` in `voice.json`), or a Flatpak/Snap's microphone
+  permission.
+- **"Couldn't download …"**: the notice says why; `checksum mismatch` means the file wasn't the
+  one pinned in `bridge.py` and was thrown away. `~/.local/share/herdr-chat/voice/download.log`
+  has the details. Choose the model again in `/voice` to retry.
+- **The mic shows but holding Space types spaces and never says "Listening…"**: key repeat is
+  off, or (Linux) Herdr doesn't report the held key. Hold-Space needs both; the mic works anyway.
+- **Dictation inserts nothing**: the model heard only silence (Whisper's "Thank you." and similar
+  on a quiet recording are dropped on purpose), or the wrong microphone recorded: on macOS the system's input
+  device is used, so check which one is selected (Bluetooth headphones' microphones count).
+- **"Transcribing…" takes long**: Parakeet is quicker than Whisper, and "Parakeet small" quicker
+  still (`/voice`); the first dictation after a download also takes a few seconds longer once.
 - **A chat tab shows nothing**: look at `~/.local/state/herdr-chat/<session>/events.jsonl` (the
   raw log) and the `bridge` records in its `view-*.jsonl` for the error.
 - **Up, Down, Tab or Esc do nothing in the "/" or @ menu** (Option+Enter no new line): Herdr rebuilt
