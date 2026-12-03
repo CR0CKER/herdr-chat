@@ -7,6 +7,10 @@ on:
     branches: [main]
 permissions:
   contents: read
+# A newer push to the same pull request or branch replaces a run still going.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   bridge:
     runs-on: ubuntu-latest
@@ -25,7 +29,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
-      - run: /usr/bin/python3 --version && /usr/bin/python3 -m unittest discover tests
+      - run: /usr/bin/python3 --version && /usr/bin/python3 -W error::ResourceWarning -m unittest discover tests
   view:
     runs-on: ubuntu-latest
     steps:
@@ -47,5 +51,49 @@ jobs:
           python-version: "3.12"
       - run: python -m pip install --require-hashes -r requirements-ci.txt
       - run: ruff check mods tests
-      - run: mypy mods/herdr-chat/bridge.py mods/herdr-chat/acp_shim.py
+      # --check-untyped-defs: without it mypy skips the body of every function that has no
+      # annotations, most of the bridge's and all of the shim's (audit 2026-12-03, M2).
+      - run: mypy --check-untyped-defs mods/herdr-chat/bridge.py mods/herdr-chat/acp_shim.py tests/test_bridge.py tests/test_acp_shim.py
       - run: shellcheck scripts/install.sh
+  workflows:
+    # The workflow files themselves: actionlint (syntax, expressions, shell in run:) and zizmor
+    # (injection, credentials, pinning) (audit 2026-12-03, M4).
+    runs-on: ubuntu-latest
+    env:
+      ACTIONLINT: "1.7.12"
+      ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+      - run: python -m pip install --require-hashes -r requirements-ci.txt
+      - name: actionlint (checksum-verified release)
+        run: |
+          f="actionlint_${ACTIONLINT}_linux_amd64.tar.gz"
+          curl -fsSL --proto =https -o "$RUNNER_TEMP/$f" "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT}/$f"
+          echo "$ACTIONLINT_SHA256  $RUNNER_TEMP/$f" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$f" -C "$RUNNER_TEMP" actionlint
+          "$RUNNER_TEMP/actionlint"
+      - run: zizmor --offline .github/
+  secrets:
+    # Secrets in any commit, not only new pushes (push protection covers those): gitleaks over the
+    # whole history (audit 2026-12-03, M4).
+    runs-on: ubuntu-latest
+    env:
+      GITLEAKS: "8.30.1"
+      GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: gitleaks (checksum-verified release)
+        run: |
+          f="gitleaks_${GITLEAKS}_linux_x64.tar.gz"
+          curl -fsSL --proto =https -o "$RUNNER_TEMP/$f" "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS}/$f"
+          echo "$GITLEAKS_SHA256  $RUNNER_TEMP/$f" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$f" -C "$RUNNER_TEMP" gitleaks
+          "$RUNNER_TEMP/gitleaks" git --redact --no-banner .

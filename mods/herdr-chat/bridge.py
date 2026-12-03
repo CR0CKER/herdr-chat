@@ -43,7 +43,7 @@ import tarfile
 import threading
 import time
 import wave
-from typing import Any, Dict, List, Optional, Set, Tuple, TypedDict, cast
+from typing import IO, Any, Dict, List, Optional, Set, Tuple, TypedDict, cast
 
 APP = "herdr-chat"
 STATUS = {"path": None, "state": "idle", "kind": None, "title": "Chat", "msg": None}
@@ -123,7 +123,7 @@ def prune_raw_logs(root, keep_days=RAW_KEEP_DAYS, now=None):
     changed for `keep_days`. The view, meta and status stay: the chat keeps its history. Returns
     the folders it pruned."""
     now = time.time() if now is None else now
-    pruned = []
+    pruned: List[str] = []
     try:
         names = sorted(os.listdir(root))
     except OSError:
@@ -167,6 +167,7 @@ class View:
         self.live = {}
         self.live_at = 0.0
         self.mode = None
+        self.shell_n = 0  # ! commands of an imported transcript, for their ids
         self.lock = threading.Lock()
 
     def add(self, record):
@@ -371,6 +372,14 @@ def with_shell_context(msg, context):
     return {**msg, "message": {**msg["message"], "content": context + content}}, True
 
 
+def pipe(stream: Optional[IO[str]]) -> IO[str]:
+    """One of a process's pipes, started with stdin/stdout/stderr=PIPE: never None then, but typed
+    as maybe None, so this says it (and fails clearly if a change ever breaks that)."""
+    if stream is None:
+        raise RuntimeError("the process was started without this pipe")
+    return stream
+
+
 def read_capped(stream, limit, out):
     """Reads `stream` to its end, keeping its first `limit` characters in out["text"] and counting
     the rest in out["more"] (a command that prints without end can't fill the memory)."""
@@ -414,7 +423,8 @@ class Shells:
             return
         with self.lock:
             self.procs[sid] = p
-        out, err = {}, {}
+        out: Dict[str, Any] = {}
+        err: Dict[str, Any] = {}
         readers = [threading.Thread(target=read_capped, args=(p.stdout, SHELL_CONTEXT, out), daemon=True),
                    threading.Thread(target=read_capped, args=(p.stderr, SHELL_CONTEXT, err), daemon=True)]
         for r in readers:
@@ -848,11 +858,11 @@ def compact(ev, view):
             # A ! command the terminal app ran (an imported transcript): its input, then its output.
             m = SHELL_INPUT.match(content)
             if m:
-                view.shell_n = getattr(view, "shell_n", 0) + 1
+                view.shell_n += 1
                 view.add({"k": "shell", "id": f"imported-{view.shell_n}", "command": m.group(1)})
                 return
             m = SHELL_OUTPUT.match(content)
-            if m and getattr(view, "shell_n", 0):
+            if m and view.shell_n:
                 view.add({"k": "shell_done", "id": f"imported-{view.shell_n}", "code": None, "stopped": False,
                           "stdout": tool_text(m.group(1)), "stderr": tool_text(m.group(2))})
                 return
@@ -1005,7 +1015,7 @@ def session_holders(session, sessions_dir, alive=claude_alive):
     (~/.claude/sessions/<pid>.json), as [{pid, entrypoint}] ("cli": the terminal app; "sdk-cli":
     headless, a chat; both register with kind "interactive"). Two processes on one session both write its
     transcript, and Claude Code doesn't stop that (ChmaraX/herdr-chat's finding)."""
-    out = []
+    out: List[Dict[str, Any]] = []
     try:
         names = os.listdir(sessions_dir)
     except OSError:
@@ -1873,12 +1883,12 @@ def main():
     # What a rebuilt view starts with (an Antigravity conversation imported: history_replay).
     opening = [{"k": "bridge", **started}] + ([{"k": "effort", "effort": a.effort}] if a.effort else [])
     shells = Shells(view, a.cwd, env)  # the person's ! commands
-    changes = {}  # the chat's model / effort requests waiting for Claude Code's answer
+    changes: Dict[str, Any] = {}  # the chat's model / effort requests waiting for Claude Code's answer
     # The turn: whether Claude Code reports session states (then idle, not result, ends a turn),
     # whether one runs, and when the last one ended (for the stop watchdog).
-    turn = {"states": False, "running": False, "ended": None}
-    takebacks = {}  # the chat's take-back requests waiting for Claude Code's answer: {id: uuid}
-    remotes = {}    # the chat's Remote Control requests waiting for Claude Code's answer: {id: on}
+    turn: Dict[str, Any] = {"states": False, "running": False, "ended": None}
+    takebacks: Dict[str, Any] = {}  # the chat's take-back requests waiting for Claude Code's answer: {id: uuid}
+    remotes: Dict[str, Any] = {}    # the chat's Remote Control requests waiting for Claude Code's answer: {id: on}
     # Named after its first message, once there is one (an imported or resumed chat has it already).
     first = next((r.get("text") for r in view_records(a.state) if r.get("k") == "user" and r.get("text")), None)
     title(first or "Chat")
@@ -1891,15 +1901,15 @@ def main():
     def to_claude(line):
         with lock:
             try:
-                claude.stdin.write(line.rstrip("\n") + "\n")
-                claude.stdin.flush()
+                pipe(claude.stdin).write(line.rstrip("\n") + "\n")
+                pipe(claude.stdin).flush()
             except (BrokenPipeError, ValueError):
                 pass
 
     tasks = TaskOutput(a.state, to_claude)
 
     def read_out():
-        for line in claude.stdout:
+        for line in pipe(claude.stdout):
             try:
                 ev = json.loads(line)
             except ValueError:
@@ -1964,7 +1974,7 @@ def main():
                     say("herdr-chat · ready")
 
     def read_err():
-        for line in claude.stderr:
+        for line in pipe(claude.stderr):
             note({"event": "stderr", "text": line.rstrip("\n")})
 
     threading.Thread(target=read_out, daemon=True).start()
@@ -2050,7 +2060,7 @@ def main():
     shells.stop_all()
     if claude.poll() is None:
         try:
-            claude.stdin.close()
+            pipe(claude.stdin).close()
         except OSError:
             pass
         try:

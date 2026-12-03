@@ -10,10 +10,13 @@ import tempfile
 import time
 import unittest
 import unittest.mock
+from typing import Any, Dict, List
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 spec = importlib.util.spec_from_file_location("bridge", os.path.join(HERE, "..", "mods", "herdr-chat", "bridge.py"))
 BRIDGE = os.path.join(HERE, "..", "mods", "herdr-chat", "bridge.py")
+if spec is None or spec.loader is None:
+    raise ImportError("bridge.py not found")
 bridge = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(bridge)
 
@@ -129,7 +132,7 @@ class ImportTranscript(unittest.TestCase):
             ]
             with open(os.path.join(home, ".claude", "projects", key, "s1.jsonl"), "w", encoding="utf-8") as f:
                 f.writelines(json.dumps(x) + "\n" for x in lines)
-            old = os.environ.get("HOME")
+            old = os.environ["HOME"]
             os.environ["HOME"] = home
             try:
                 view = bridge.View(state)
@@ -146,7 +149,7 @@ class Questions(unittest.TestCase):
     """AskUserQuestion, as headless Claude Code sends it (2.1.332, checked 2026-11-29): a
     can_use_tool request answered with allow + updatedInput.answers {question: answer}."""
 
-    REQUEST = {"type": "control_request", "request_id": "r1", "request": {
+    REQUEST: Dict[str, Any] = {"type": "control_request", "request_id": "r1", "request": {
         "subtype": "can_use_tool", "tool_name": "AskUserQuestion", "display_name": "AskUserQuestion",
         "requires_user_interaction": True, "tool_use_id": "tu1",
         "input": {"questions": [{"question": "Which colour?", "header": "Colour", "multiSelect": False,
@@ -409,7 +412,7 @@ class Launch(unittest.TestCase):
     # <new> continues a copy under our id; the copy's transcript appears only with its first message.
     def test_a_fork_starts_as_a_copy_of_its_conversation(self):
         with tempfile.TemporaryDirectory() as home:
-            os.environ["HOME"], old_home = home, os.environ.get("HOME")
+            os.environ["HOME"], old_home = home, os.environ["HOME"]
             try:
                 a = self.args(session="new", fork_from="old", cwd="/w")
                 self.assertEqual(a[a.index("--resume") + 1], "old")
@@ -432,7 +435,7 @@ class Launch(unittest.TestCase):
 
     def test_a_fork_shows_the_history_it_copies(self):
         with tempfile.TemporaryDirectory() as home:
-            os.environ["HOME"], old_home = home, os.environ.get("HOME")
+            os.environ["HOME"], old_home = home, os.environ["HOME"]
             try:
                 self.assertEqual(bridge.fork_pending(argparse.Namespace(session="new", fork_from="old", cwd="/w")), "old")
                 self.assertEqual(bridge.fork_pending(argparse.Namespace(session="new", fork_from=None, cwd="/w")), None)
@@ -588,7 +591,7 @@ class ImportKeepsHistory(unittest.TestCase):
                 os.makedirs(os.path.join(home, ".claude", "projects", "-w"))
                 with open(os.path.join(home, ".claude", "projects", "-w", "s1.jsonl"), "w", encoding="utf-8") as f:
                     f.writelines(json.dumps(x) + "\n" for x in lines)
-            old = os.environ.get("HOME")
+            old = os.environ["HOME"]
             os.environ["HOME"] = home
             try:
                 return bridge.import_transcript("s1", "/w", state, bridge.View(state))
@@ -774,7 +777,7 @@ class ShellCommands(unittest.TestCase):
         self.assertIn("more characters", done["stdout"])
 
     def test_the_context_goes_before_the_next_message_but_not_before_a_slash_command(self):
-        msg = {"type": "user", "message": {"role": "user", "content": "what failed?"}}
+        msg: Dict[str, Any] = {"type": "user", "message": {"role": "user", "content": "what failed?"}}
         out, used = bridge.with_shell_context(msg, "<bash-input>x</bash-input>\n")
         self.assertTrue(used)
         self.assertEqual(out["message"]["content"], "<bash-input>x</bash-input>\nwhat failed?")
@@ -831,7 +834,7 @@ STARTED = {"type": "system", "subtype": "task_started", "task_id": "bse5", "tool
 class TaskOutput(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory()
-        self.sent = []
+        self.sent: List[str] = []
         self.tasks = bridge.TaskOutput(self.dir.name, self.sent.append, interval=None)  # no thread: poll() by hand
 
     def tearDown(self):
@@ -929,7 +932,7 @@ class ListSessions(unittest.TestCase):
 
     def setUp(self):
         self.home = tempfile.TemporaryDirectory()
-        self.old_home = os.environ.get("HOME")
+        self.old_home = os.environ["HOME"]
         os.environ["HOME"] = self.home.name
 
     def tearDown(self):
@@ -976,7 +979,7 @@ NOTICE = ("<task-notification>\n<task-id>b1</task-id>\n<status>stopped</status>\
 class TaskNotices(unittest.TestCase):
     def setUp(self):
         self.home = tempfile.TemporaryDirectory()
-        self.old_home = os.environ.get("HOME")
+        self.old_home = os.environ["HOME"]
         os.environ["HOME"] = self.home.name
 
     def tearDown(self):

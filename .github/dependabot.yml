@@ -4,10 +4,14 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7  # a release this new waits a week: time for a bad one to be pulled
   - package-ecosystem: pip
     directory: /
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7  # a release this new waits a week: time for a bad one to be pulled
     groups:
       ci-tools:
         patterns: ["*"]

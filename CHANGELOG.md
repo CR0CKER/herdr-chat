@@ -1,9 +1,17 @@
 # Changelog
 
 All notable changes to herdr-chat. Dated sections (the mod has no version numbers); newest first.
-Items carry the finding ID of the 2026-12-01 audit where they fix one.
+Items carry the finding ID of the audit they fix (2026-12-01's, or 2026-12-03's where marked).
 
 ## 2026-12-03
+
+### Changed
+- CI checks more (audit 2026-12-03, M2, M4, L5): mypy also reads the body of functions without
+  annotations (it skipped them: most of the bridge and all of the Antigravity translator) and the
+  tests; a new `workflows` job lints the workflow files with actionlint and zizmor; a new `secrets`
+  job runs gitleaks over the whole history; the macOS job treats an unclosed file as an error, as
+  the Linux one does. Dependabot waits a week before proposing a new release. The CI tools are
+  listed in `requirements-ci.in`.
 
 ### Added
 - Tables can be copied, though their cells still can't be selected (they are plain text, which

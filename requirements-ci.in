@@ -1,0 +1,5 @@
+# The CI tools (lint job). Regenerate the lock after a change:
+#   uv pip compile requirements-ci.in --generate-hashes --python-version 3.12 -o requirements-ci.txt
+mypy==2.4.1
+ruff==0.17.6
+zizmor==1.33.1

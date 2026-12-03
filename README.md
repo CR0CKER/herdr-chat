@@ -1,6 +1,6 @@
 # Claude Chat View
 
-Last updated: 2026-12-03 12:39 PM CET
+Last updated: 2026-12-03 01:59 PM CET
 
 [![CI](https://github.com/CR0CKER/herdr-chat/actions/workflows/ci.yml/badge.svg)](https://github.com/CR0CKER/herdr-chat/actions/workflows/ci.yml)
 [![License: Apache-2.0](https://img.shields.io/github/license/CR0CKER/herdr-chat)](LICENSE)
@@ -312,10 +312,15 @@ deleted 14 days after the chat ended; the chat's own history stays.
 ```sh
 python3 -m unittest discover tests   # the bridge and the Antigravity translator (acp_shim.py)
 node --test tests/view.test.mjs      # the chat view's logic (Herdr's modules stubbed)
-uvx ruff check mods tests            # lint (ruff.toml); CI also runs mypy and shellcheck
+uvx ruff check mods tests            # lint (ruff.toml)
+uvx mypy==2.4.1 --check-untyped-defs mods/herdr-chat/bridge.py mods/herdr-chat/acp_shim.py tests/test_*.py
 ```
 
-CI runs all of these on every pull request (`.github/workflows/ci.yml`).
+CI runs all of these on every pull request (`.github/workflows/ci.yml`), plus shellcheck on
+`scripts/install.sh`, actionlint and zizmor on the workflow files, and gitleaks over the whole git
+history. GitHub's CodeQL scans the JavaScript and Python. The CI tools' versions are in
+`requirements-ci.in`, hash-locked in `requirements-ci.txt`; actionlint and gitleaks are release
+downloads checked against a pinned SHA-256.
 
 ## License
 
