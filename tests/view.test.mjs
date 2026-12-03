@@ -1760,3 +1760,42 @@ test("the composer's border is the accent while it has the cursor or a ! command
   assert.equal(composerBorder(t, { shell: true }), "ACCENT");
   assert.equal(composerBorder(t, {}), "BORDER");
 });
+
+// The "/" menu closes once a command is sent or filled in: set_value fires no "change", and a stale
+// slashText kept the menu open over the emptied composer (/clear, 2026-12-03).
+test("the / menu closes after a command is sent, filled in, or Esc", () => {
+  const menuChat = (text) => {
+    const c = chat();
+    c.commands = [{ name: "clear", description: "Start a new session" }, { name: "compact", description: "Summarize" }];
+    c.input = composer(text);
+    c.input.focus = () => {};
+    c.slashText = text; c.slashSel = 0; c.slashTop = 0;
+    c.meta = {}; c.send = () => Promise.resolve(); c.model = () => ({ working: false });
+    return c;
+  };
+  const sent = menuChat("/cl");
+  assert.ok(sent.slashList(), "open while /cl is typed");
+  sent.submit(cx);
+  assert.equal(sent.input.value(), "");
+  assert.equal(sent.slashList(), null, "closed after Enter sent /clear");
+
+  const filled = menuChat("/cl");
+  filled.slashFill(filled.slashList()[0], cx);
+  assert.equal(filled.input.value(), "/clear ");
+  assert.equal(filled.slashList(), null, "closed after Tab filled it in");
+
+  const stale = menuChat("/cl");
+  stale.input.set_value(""); // emptied from code, no "change"
+  assert.equal(stale.slashList(), null, "follows the field, not a stale slashText");
+
+  const esc = menuChat("/cl");
+  esc.slashClose(cx);
+  assert.equal(esc.slashList(), null, "Esc closes it");
+});
+
+test("Esc closes the / menu from anywhere in the chat", () => {
+  for (const platform of ["linux", "macos"]) {
+    const b = keyBindings(platform).find((x) => x.keystroke === "escape" && x.context === "HerdrChat");
+    assert.equal(b?.action, "herdr-chat-slash-close", platform);
+  }
+});
