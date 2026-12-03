@@ -1,6 +1,6 @@
 # Claude Chat View
 
-Last updated: 2026-12-03 02:18 PM CET
+Last updated: 2026-12-03 02:34 PM CET
 
 [![CI](https://github.com/CR0CKER/herdr-chat/actions/workflows/ci.yml/badge.svg)](https://github.com/CR0CKER/herdr-chat/actions/workflows/ci.yml)
 [![License: Apache-2.0](https://img.shields.io/github/license/CR0CKER/herdr-chat)](LICENSE)
@@ -344,10 +344,16 @@ uvx mypy==2.4.1 --check-untyped-defs mods/herdr-chat/bridge.py mods/herdr-chat/a
 ```
 
 CI runs all of these on every pull request (`.github/workflows/ci.yml`), plus shellcheck on
-`scripts/install.sh`, actionlint and zizmor on the workflow files, and gitleaks over the whole git
+`scripts/install.sh` and `scripts/typecheck.sh`, actionlint and zizmor on the workflow files, and gitleaks over the whole git
 history. GitHub's CodeQL scans the JavaScript and Python. The CI tools' versions are in
 `requirements-ci.in`, hash-locked in `requirements-ci.txt`; actionlint and gitleaks are release
 downloads checked against a pinned SHA-256.
+
+`scripts/typecheck.sh` type-checks the chat view (`main.js`) with TypeScript 7 (pinned, hash-locked
+in `package-lock.json`, installed with `npm ci`) against the `gpui-kit.d.ts` that Herdr writes beside
+the installed mod. It runs only locally, since CI has no Herdr to write that file. `main.js` isn't
+clean yet, so the script fails only when the error count rises above `scripts/typecheck-baseline`.
+When the count falls, `scripts/typecheck.sh --update` lowers the baseline; commit it with the change.
 
 <sub>[↑ Back to contents](#contents)</sub>
 
