@@ -39,7 +39,7 @@ const extra = missing.map((name) => `const ${name} = () => {};`).join("\n");
 const dir = mkdtempSync(join(tmpdir(), "herdr-chat-view-"));
 const modPath = join(dir, "main.mjs");
 writeFileSync(modPath, `${stubs}\n${extra}\n${body}`);
-const { default: Chat, mcpLabel, inputDiffs, foldRows, runSummary, groupLine, liveTitle, namedByPerson, firstTitle, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine, sessionFor, chatRules, ruleText, editLines, mentionAt, fileMatches, blockOutline, plainText, chipMarkdown, fitLabel, fitColumns, keyBindings, tableCell, tableText, codeFence, bridgeToStop, panelDrop, bridgeArgs, agentNames, settingKey, switchPlan, agyTerminal, conversationInLog, runsAgy, takeInsert, liveOutput, toolLine, chatCommand, withOwnCommands, resumeItems, terminalArgv, remoteCards, elsewhere, slashMatches, composerBorder, isDictationKey, insertDictation, dictationOn, voiceItems } = await import(modPath);
+const { default: Chat, mcpLabel, inputDiffs, foldRows, runSummary, groupLine, liveTitle, namedByPerson, firstTitle, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine, sessionFor, chatRules, ruleText, editLines, mentionAt, fileMatches, mentionText, blockOutline, plainText, chipMarkdown, fitLabel, fitColumns, keyBindings, tableCell, tableText, codeFence, bridgeToStop, panelDrop, bridgeArgs, agentNames, settingKey, switchPlan, agyTerminal, conversationInLog, runsAgy, takeInsert, liveOutput, toolLine, chatCommand, withOwnCommands, resumeItems, terminalArgv, remoteCards, elsewhere, slashMatches, composerBorder, isDictationKey, insertDictation, dictationOn, voiceItems } = await import(modPath);
 rmSync(dir, { recursive: true });
 
 const DIR = "/state/s1";
@@ -267,7 +267,7 @@ test("dropped files become @ references, relative inside the chat's folder, quot
   const c = chat();
   c.input = composer("look at");
   c.dropFiles(["/work/demo/src/a.js", "/elsewhere/My File.png", '/x/a"b.txt'], cx);
-  assert.equal(c.input.state.text, 'look at @src/a.js @"/elsewhere/My File.png" @"/x/a\\"b.txt" ');
+  assert.equal(c.input.state.text, 'look at @src/a.js @"/elsewhere/My File.png" @/x/a"b.txt ');
   assert.equal(c.input.state.range.start, c.input.state.text.length);
   assert.ok(c.input.state.focused);
   // The chips show file names; each token covers exactly its reference in the text.
@@ -301,8 +301,9 @@ test("a message that is only a reference has no text left", () => {
   assert.deepEqual(splitFileRefs("@/home/n/Shot.png "), { files: [{ path: "/home/n/Shot.png", name: "Shot.png" }], text: "" });
 });
 
-test("escaped quotes in a quoted reference are read back", () => {
-  assert.deepEqual(splitFileRefs('@"/x/a\\"b.txt"').files, [{ path: '/x/a"b.txt', name: 'a"b.txt' }]);
+test("a quoted reference runs to the next quote, with no escapes, as Claude Code reads it", () => {
+  assert.deepEqual(splitFileRefs('@"/x/my \\dir/a.txt"').files, [{ path: "/x/my \\dir/a.txt", name: "a.txt" }]);
+  assert.deepEqual(splitFileRefs('@/x/a"b.txt').files, [{ path: '/x/a"b.txt', name: 'a"b.txt' }]);
 });
 
 test("e-mail addresses, @mentions and mid-word @ stay text", () => {
@@ -1164,6 +1165,18 @@ test("files rank by name start, then name, then path", () => {
   assert.deepEqual(fileMatches(files, "readme"), ["README.md", "docs/readme-old.md"]);
   assert.deepEqual(fileMatches(files, "docs/"), ["docs/readme-old.md"]);
   assert.equal(fileMatches(files, "").length, 5);
+});
+
+// Claude Code reads @"…" up to the next quote, with no escapes (its pattern is @"([^"]*)", checked
+// in 2.1.335): the chat's old \" made a path with a quote in it end at the backslash (audit
+// 2026-12-03, CodeQL js/incomplete-sanitization).
+test("a file reference is quoted only when it must be, and never escaped", () => {
+  assert.equal(mentionText("src/main.js"), "@src/main.js");
+  assert.equal(mentionText("my notes/a b.md"), '@"my notes/a b.md"');
+  assert.equal(mentionText("back\\slash.txt"), "@back\\slash.txt");      // a backslash is just a character
+  assert.equal(mentionText("it's.md"), "@it's.md");
+  assert.equal(mentionText('say "hi".txt'), 'say "hi".txt');           // no @ form holds both: the path as text
+  assert.equal(mentionText('a"b.txt'), '@a"b.txt');                    // unquoted: runs to whitespace
 });
 
 test("picking a file puts its chip where the @query was", () => {

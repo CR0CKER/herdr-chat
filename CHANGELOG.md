@@ -31,6 +31,17 @@ Items carry the finding ID of the audit they fix (2026-12-01's, or 2026-12-03's 
   (PulseAudio/PipeWire or ALSA; Linux not yet tried on a desktop).
 
 ### Fixed
+- A line in a chat's inbox that is JSON but not an object (a list, a string, a number) no longer
+  ends the bridge: it is dropped with an error in the chat, like a line that isn't JSON (audit
+  2026-12-03, L2).
+- `install.sh` replaces Herdr's `keys.json` in one step (a temp file beside it, renamed over it,
+  same mode) on install and on `--remove`; `--remove` used to empty the file and then write it,
+  so a failure part-way could cut short the whole keymap (audit 2026-12-03, L3).
+- A file whose path has a quote in it is referenced so that Claude Code opens that file: the chat
+  wrote `@"a\"b.txt"`, but Claude Code reads a quoted reference up to the next quote with no
+  escapes, so it looked for `a\`. Paths are quoted only for whitespace now, and a bubble reads
+  references the way Claude Code does (found by CodeQL, js/incomplete-sanitization).
+
 - Reinstalling no longer leaves the "/" menu without its keys (↑↓, Tab, Enter, Esc): `install.sh`
   rewrote `keys.json` even unchanged, which makes Herdr rebuild its keymap and drop the chat's
   bindings, and a reloaded chat didn't bind them again. It now writes the file only when it

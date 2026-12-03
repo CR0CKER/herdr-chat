@@ -53,7 +53,7 @@ jobs:
       - run: ruff check mods tests
       # --check-untyped-defs: without it mypy skips the body of every function that has no
       # annotations, most of the bridge's and all of the shim's (audit 2026-12-03, M2).
-      - run: mypy --check-untyped-defs mods/herdr-chat/bridge.py mods/herdr-chat/acp_shim.py tests/test_bridge.py tests/test_acp_shim.py
+      - run: mypy --check-untyped-defs mods/herdr-chat/bridge.py mods/herdr-chat/acp_shim.py tests/test_bridge.py tests/test_acp_shim.py tests/test_install.py
       - run: shellcheck scripts/install.sh
   workflows:
     # The workflow files themselves: actionlint (syntax, expressions, shell in run:) and zizmor

@@ -271,7 +271,8 @@ herdr-core notes a blocked terminal to the terminal that started it (`<hc>t1g is
   replaces an existing file only given its current text). Typing into a terminal (`hc send`)
   would hit the terminal's ~4 KB line limit. Each file ends in a newline: the bridge leaves a file
   without one (possibly half-written) for up to 5 s, and the files after it wait too, so the
-  order holds.
+  order holds. Each line must be a JSON object; any other line (not JSON, or a list, string or
+  number) is dropped with an error in the chat.
 - **! commands**: the mod sends `{"type": "herdr_shell", "id", "command"}` and, for Stop,
   `{"type": "herdr_shell_stop", "id"}`; the bridge keeps both from Claude Code. It runs the
   command with `$SHELL -c` in the chat's folder, stdin closed, in its own process group (Stop
@@ -298,8 +299,9 @@ herdr-core notes a blocked terminal to the terminal that started it (`<hc>t1g is
   keeps its own scroll position (no jump to the end) and allows no click handlers in rows.
   (1.7 MB, 1,944 records: re-parsing took 6.5 ms per frame in Node before; 0.002 ms after.)
 - **Dropped files**: `on_drop` on the chat gives absolute paths; they go into the composer at the
-  cursor as `@path`, or `@"path"` when it has spaces or quotes, relative to the chat's folder inside
-  it. Headless Claude Code expands these like the terminal app: it read a text file and saw an
+  cursor as `@path`, or `@"path"` when it has whitespace, relative to the chat's folder inside it.
+  Claude Code reads the quoted form up to the next quote, with no escapes (`@"([^"]+)"`, checked
+  in 2.1.335), so a path with both whitespace and a quote goes in as plain text, without the `@`. Headless Claude Code expands these like the terminal app: it read a text file and saw an
   image (a colour swatch) without a tool call, also for quoted absolute paths outside the folder
   (2026-11-29). Orca sends images as base64 `image` blocks instead; not needed here. Each
   reference is an inline token (`replace_with_token({id, text, label})`, undocumented; probed with
