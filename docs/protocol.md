@@ -234,22 +234,35 @@ herdr-core notes a blocked terminal to the terminal that started it (`<hc>t1g is
   on every change (state `ended` when it exits). Herdr's lists never see a pane-less terminal, so
   layouts that want chats in their agent lists read these files (Adwaita for Herdr's tab bar polls
   them once a second, checks the pid, and shares the result as shared `herdr-chat.chats`).
-- **Dictation** (hold Space in the composer): the mod runs the bridge one-shot,
+- **Dictation** (hold Space in the composer, or the mic button): the mod runs the bridge one-shot,
   `bridge.py --dictate start|stop|cancel <chat folder> <n>` (`n` counts the chat's dictations, so a
-  late `stop` or `cancel` can't touch the next recording). `start` checks for `ffmpeg`,
-  `whisper-cli` and a model first, stops and deletes leftovers of a crash (only a pid whose command
-  line is ffmpeg writing that recording is signalled), then starts
+  late `stop` or `cancel` can't touch the next recording). `start` checks that the chosen model and
+  its program (sherpa-onnx or `whisper-cli`) and `ffmpeg` are there, stops and deletes leftovers of
+  a crash (only a pid whose command line is ffmpeg writing that recording is signalled), then starts
   `ffmpeg -f avfoundation -i :default` (macOS) or `-f pulse|alsa -i default` (Linux), or
-  `$HERDR_CHAT_MIC`, writing raw 16 kHz mono s16le with `-flush_packets 1 -t 300` to
+  `voice.json`'s `mic`, writing raw 16 kHz mono s16le with `-flush_packets 1 -t 300` to
   `dictation-<n>.pcm`, detached, and exits. `stop` ends ffmpeg (SIGTERM, then SIGKILL: ffmpeg 8.0
   ignored SIGINT and SIGTERM while recording from avfoundation, 2026-12-03, and the raw PCM needs no
-  finishing), skips recordings under 0.3 s, wraps the PCM as a WAV and runs
-  `whisper-cli -m <model> -f <wav> -l auto -nt -np -sns`; it prints the words without Whisper's
-  non-speech tags and its stock lines over silence ("Thank you."). Every step deletes the
+  finishing), skips recordings under 0.3 s, wraps the PCM as a WAV and runs the model:
+  `sherpa-onnx-offline --encoder=… --decoder=… --joiner=… --tokens=… --model-type=nemo_transducer <wav>`
+  (Parakeet; its result is the JSON line on stdout, `text`; checked with sherpa-onnx 2.0.3) or
+  `whisper-cli -m <model> -f <wav> -l <language> -nt -np -sns`. It prints the words without
+  Whisper's non-speech tags and its stock lines over silence ("Thank you."). Every step deletes the
   recording's files when done, failed or not. Exit codes: 0 done, 1 failed (stderr says why), 2 bad
   arguments (the folder must be a chat folder directly in `~/.local/state/herdr-chat`). The mod
   shows "Listening…" once the PCM file grows (`wc -c`), and cancels on Esc, on the composer losing
-  the keyboard, and in `close` when the chat closes.
+  the keyboard (hold-Space only), and in `close` when the chat closes.
+- **Voice models** (`/voice`): `bridge.py --voice status` prints JSON
+  `{ready, active, problem, models: [{id, name, languages, size, installed, active, needs, downloading}], language, download, failed}`;
+  the mod shows the mic button and lets hold-Space start only while `ready`. `--voice use <id>`
+  writes `model` to `~/.config/herdr-chat/voice.json` (a downloaded model only). `--voice download
+  <id>` starts `--voice fetch <id>` detached and returns; `fetch` downloads with `curl --proto =https`
+  (sherpa-onnx's prebuilt program first, for a Parakeet model, if missing; then the model), checks
+  each file's SHA-256 against the one pinned in `bridge.py` before unpacking (plain files and
+  folders only; a link, an absolute path or `..` refuses the archive), installs into
+  `~/.local/share/herdr-chat/voice/{runtime,models}/`, and then uses the model. Its progress is
+  `voice/download.json` `{id, phase: starting|runtime|model|unpacking|done|error, done, total, pid, error, at}`,
+  which the mod reads every 0.5 s while /voice is open or a download runs.
 - **Another mod → the composer**: shared state `herdr-chat.insert` = `{text, tab, at}` (herdr-inbox's
   link icon on a TODO). `setShared` re-renders every mod; the chat whose `meta.tab` is `tab` takes
   it once (`at` newer than the last taken, at most 15 s old), clears it, and inserts it at the

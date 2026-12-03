@@ -302,23 +302,27 @@ function slashMatches(commands, query) {
     .sort((a, b) => a[0] - b[0] || a[1].name.localeCompare(b[1].name)).map(([, c]) => c);
 }
 // The chat's own commands, answered here rather than sent: /fork (a copy of this conversation in a
-// new tab) and /resume (an earlier conversation of this folder in a new tab). Claude chats only.
+// new tab), /resume (an earlier conversation of this folder in a new tab) and /remote-control, in
+// Claude chats; /voice (dictation's models) in every chat.
 const OWN_COMMANDS = [
   { name: "fork", description: "Continue a copy of this conversation in a new tab" },
   { name: "resume", description: "Open an earlier conversation from this folder in a new tab" },
   { name: "remote-control", aliases: ["rc"], description: "Continue this chat on your phone or in a browser (also /rc)" },
 ];
+const VOICE_COMMAND = { name: "voice", description: "Dictation: choose, download and switch speech-to-text models" };
 const OWN_NAMES = { fork: "fork", resume: "resume", "remote-control": "remote", rc: "remote" };
 function chatCommand(text, backend) {
+  const t = String(text ?? "").trim();
+  if (t === "/voice") return "voice";
   if (backendOf(backend) !== "claude") return null;
-  const m = /^\/(fork|resume|remote-control|rc)$/.exec(String(text ?? "").trim());
+  const m = /^\/(fork|resume|remote-control|rc)$/.exec(t);
   return m ? OWN_NAMES[m[1]] : null;
 }
 function withOwnCommands(commands, backend) {
   const list = commands ?? [];
-  if (backendOf(backend) !== "claude") return list;
-  const own = new Set(Object.keys(OWN_NAMES));
-  return [...OWN_COMMANDS, ...list.filter((c) => !own.has(c.name))];
+  const claude = backendOf(backend) === "claude";
+  const own = new Set(claude ? [...Object.keys(OWN_NAMES), "voice"] : ["voice"]);
+  return [...(claude ? OWN_COMMANDS : []), VOICE_COMMAND, ...list.filter((c) => !own.has(c.name))];
 }
 // Remote Control's cards: {record index: card}, a card where it was turned on (or refused). Later
 // records change the card: off ("off"), a failure ("failed", with Claude Code's detail), a restart
@@ -379,8 +383,29 @@ function dictationLine(t, d) {
   const icon = busy
     ? svg(`${ICONS}/spinner.svg`).size(12).flex_none().text_color(t.working).spin(900)
     : div().size(8).flex_none().rounded(4).bg(d.live ? t.blocked : t.dim);
-  const text = busy ? "Transcribing…" : d.live ? "Listening… release Space to finish, Esc to cancel" : "Starting the microphone…";
+  const text = busy ? "Transcribing…" : !d.live ? "Starting the microphone…"
+    : d.byClick ? "Listening… click the mic to finish, Esc to cancel" : "Listening… release Space to finish, Esc to cancel";
   return h_flex().id("chat-dictation").px(4).gap(8).items_center().text_size(12.5).text_color(t.dim).child(icon).child(text);
+}
+
+// /voice's rows, from `bridge.py --voice status` and the download in progress (download.json).
+function voiceItems(status, download) {
+  const mb = (n) => `${Math.round((n ?? 0) / 1e6)} MB`;
+  return (status?.models ?? []).map((m) => {
+    const dl = download && download.id === m.id && !["done", "error"].includes(download.phase) ? download : m.downloading && { ...m.downloading, phase: "model" };
+    let description;
+    if (dl) {
+      const pct = dl.total ? Math.min(99, Math.floor((100 * (dl.done ?? 0)) / dl.total)) : 0;
+      description = dl.phase === "unpacking" ? "Unpacking…"
+        : dl.phase === "runtime" ? `Downloading sherpa-onnx (its program), ${pct}%`
+        : dl.phase === "starting" ? "Starting the download…"
+        : `Downloading ${pct}% of ${mb(m.size)}`;
+    } else if (m.installed && m.needs) description = `Downloaded, but ${m.needs}`;
+    else if (!m.installed && m.needs) description = `Download · ${mb(m.size)} · ${m.languages} · then ${m.needs}`;
+    else if (m.installed) description = `${m.active ? "In use" : "Downloaded · Enter uses it"} · ${m.languages}`;
+    else description = `Download · ${mb(m.size)} · ${m.languages}`;
+    return { voice: m.id, name: m.name, description, active: Boolean(m.active && m.installed && !m.needs), installed: m.installed, needs: m.needs, busy: Boolean(dl) };
+  });
 }
 
 // A plain Space: no modifier held (Shift+Space and the like stay what they are).
@@ -999,7 +1024,7 @@ function runSummary(run) {
     run.failed ? `${run.failed} failed` : null].filter(Boolean).join(" · ");
 }
 
-export { composerBorder, dictationOn, isDictationKey, insertDictation, slashMatches, remoteCards, elsewhere, chatCommand, withOwnCommands, resumeItems, terminalArgv, toolLine, liveOutput, mcpLabel, inputDiffs, foldRows, runSummary, groupLine, liveTitle, namedByPerson, firstTitle, panelDrop, mentionAt, fileMatches, editLines, chatRules, ruleText, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine, sessionFor, blockOutline, plainText, chipMarkdown, fitLabel, fitColumns, keyBindings, tableCell, tableText };
+export { composerBorder, dictationOn, isDictationKey, insertDictation, voiceItems, slashMatches, remoteCards, elsewhere, chatCommand, withOwnCommands, resumeItems, terminalArgv, toolLine, liveOutput, mcpLabel, inputDiffs, foldRows, runSummary, groupLine, liveTitle, namedByPerson, firstTitle, panelDrop, mentionAt, fileMatches, editLines, chatRules, ruleText, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine, sessionFor, blockOutline, plainText, chipMarkdown, fitLabel, fitColumns, keyBindings, tableCell, tableText };
 export default class Chat extends View {
   init(_props, cx) {
     const p = props() ?? {};
@@ -1037,6 +1062,9 @@ export default class Chat extends View {
     this.slashSel = 0;
     this.slashTop = 0;
     this.dictation = null; // hold-Space dictation in progress: {id, phase, snap, ...} (composerKeyDown)
+    this.voice = null; // dictation's models and whether it works (loadVoice); null until known
+    this.voiceDownload = null;
+    cx.spawn(async (cx) => this.loadVoice(cx));
     // The composer's hairline follows the cursor (composerBorder).
     this.input.on("focus", (_e, cx) => { this.composerFocused = true; cx.notify(); });
     this.input.on("blur", (_e, cx) => { this.composerFocused = false; this.dictationBlur(cx); cx.notify(); });
@@ -1651,6 +1679,7 @@ export default class Chat extends View {
   // Puts "/name " in the composer, to add arguments before sending.
   slashFill(command, cx) {
     if (command.session) { this.openSession(command, cx); return; }
+    if (command.voice) { cx.spawn(async (cx) => this.voicePick(command, cx)); return; }
     const v = `/${command.name} `;
     this.input.set_value(v);
     this.slashText = v;
@@ -1772,10 +1801,10 @@ export default class Chat extends View {
   // Hold-Space dictation (see dictationOn). A plain Space press is noted (the composer as it was);
   // the first auto-repeat starts recording, and repeats then type nothing.
   composerKeyDown(e, cx) {
-    if (!isDictationKey(e) || !dictationOn(window()?.platform)) return;
+    if (!isDictationKey(e) || !dictationOn(window()?.platform) || !this.voice?.ready) return;
     if (this.dictation) {
-      if (this.dictation.phase !== "transcribing") cx.stop_propagation();
-      return; // while transcribing, Space types as usual and starts nothing
+      if (this.dictation.phase !== "transcribing" && !this.dictation.byClick) cx.stop_propagation();
+      return; // while transcribing (or the mic listens), Space types as usual and starts nothing
     }
     if (!e.is_held) {
       this.spaceSnap = { value: this.input.value(), range: { ...this.input.selected_range() } };
@@ -1794,15 +1823,39 @@ export default class Chat extends View {
     if (e?.key !== "space") return;
     this.spaceSnap = null;
     const d = this.dictation;
-    if (!d || d.phase === "transcribing") return;
+    if (!d || d.phase === "transcribing" || d.byClick) return;
     // The composer as before the hold (the tap's space, and any repeat that got through, gone),
-    // at once: the person can type on while Whisper works.
+    // at once: the person can type on while the words are worked out.
     this.restoreSnap(d.snap);
+    this.releaseDictation(d, cx);
+  }
+
+  // Recording ends (Space released, or the mic clicked again): transcribe, then insert.
+  releaseDictation(d, cx) {
     d.afterRelease = this.input.value();
     if (d.phase === "starting") { d.released = true; cx.notify(); return; } // startDictation stops it
     d.phase = "transcribing";
     cx.notify();
     cx.spawn(async (cx) => this.finishDictation(d, cx));
+  }
+
+  // The mic button: click to listen, click again to transcribe. Nothing typed meanwhile is undone:
+  // the words go where the cursor is when it's clicked again.
+  micClick(cx) {
+    const d = this.dictation;
+    if (d) {
+      if (d.phase === "transcribing" || !d.byClick) return;
+      d.snap = { value: this.input.value(), range: { ...this.input.selected_range() } };
+      this.releaseDictation(d, cx);
+      return;
+    }
+    if (!this.voice?.ready) return;
+    const now = { value: this.input.value(), range: { ...this.input.selected_range() } };
+    const nd = { id: (this.dictationSeq = (this.dictationSeq ?? 0) + 1), phase: "starting", snap: now, byClick: true };
+    this.dictation = nd;
+    this.input.focus?.();
+    cx.notify();
+    cx.spawn(async (cx) => this.startDictation(nd, cx));
   }
 
   // The bridge's --dictate, for this chat. Rejects nothing: failures come back as {code, stderr}.
@@ -1816,7 +1869,7 @@ export default class Chat extends View {
     if (this.dictation !== d) { if (r.code === 0) await this.dictateRun("cancel", d.id); return; } // cancelled meanwhile
     if (r.code !== 0) {
       this.dictation = null;
-      if (!d.released) this.restoreSnap(d.snap);
+      if (!d.released && !d.byClick) this.restoreSnap(d.snap);
       notify({ title: "Couldn't start dictation", body: String(r.stderr ?? "").trim().replace(/^Dictation: /, "") || "bridge.py --dictate failed", level: "error" });
       cx.notify();
       return;
@@ -1856,17 +1909,18 @@ export default class Chat extends View {
     const d = this.dictation;
     if (!d) return;
     this.dictation = null;
-    if (d.phase !== "transcribing" && !d.released) this.restoreSnap(d.snap);
+    if (d.phase !== "transcribing" && !d.released && !d.byClick) this.restoreSnap(d.snap);
     cx.notify();
     // A start still running cancels itself when it returns (startDictation).
     if (d.phase !== "starting") cx.spawn(async () => this.dictateRun("cancel", d.id));
   }
 
-  // The composer loses the keyboard: a recording stops (no microphone left on); a transcription
-  // in progress finishes.
+  // The composer loses the keyboard: a hold-Space recording stops (its key-up would go elsewhere,
+  // leaving the microphone on); a transcription in progress finishes. The mic button's recording
+  // goes on: it ends with the mic, Esc, closing the chat, or its 5-minute limit.
   dictationBlur(cx) {
     this.spaceSnap = null;
-    if (this.dictation && this.dictation.phase !== "transcribing") this.cancelDictation(cx);
+    if (this.dictation && this.dictation.phase !== "transcribing" && !this.dictation.byClick) this.cancelDictation(cx);
   }
 
   restoreSnap(snap) {
@@ -1880,6 +1934,87 @@ export default class Chat extends View {
     const d = this.dictation;
     this.dictation = null;
     if (d) await this.dictateRun("cancel", d.id);
+  }
+
+  // The composer's mic, beside Send while dictation works: click to listen, click again to finish.
+  micButton(t) {
+    const d = this.dictation;
+    const busy = d && (d.phase === "transcribing" || d.released);
+    const on = d && !busy && d.byClick;
+    return div().id("chat-mic").size(28).flex_none().flex().items_center().justify_center().rounded_full().cursor_pointer()
+      .text_color(on ? t.blocked : t.muted).when(Boolean(on), (el) => el.bg(tint(t.blocked, 0.14)))
+      .hover((s) => s.bg(tint(t.foreground, 0.08)).text_color(on ? t.blocked : t.foreground))
+      .tooltip(on ? "Finish dictating" : "Dictate (or hold Space)")
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .on_click((_e, cx) => this.micClick(cx))
+      .child(busy ? svg(`${ICONS}/spinner.svg`).size(14).text_color(t.working).spin(900) : svg(`${OWN_ICONS}/mic.svg`).size(15));
+  }
+
+  // ---- /voice: dictation's models ----------------------------------------------------------------
+
+  // The bridge's view of the models (bridge.py --voice status): whether dictation works (the mic
+  // button and hold-Space need it), which model is used, what's downloaded.
+  async loadVoice(cx) {
+    const r = await exec("python3", [bridgePath(), "--voice", "status"], { timeout: 20000 }).catch(() => null);
+    try { this.voice = r?.code === 0 ? JSON.parse(r.stdout) : this.voice ?? { ready: false, models: [] }; } catch { /* keep the last */ }
+    if (this.voice?.download && !this.voiceDownload) cx.spawn(async (cx) => this.watchDownload(cx)); // one started elsewhere
+    this.refreshVoicePicker();
+    cx.notify?.();
+  }
+
+  refreshVoicePicker() {
+    if (this.picker?.kind === "voice") this.picker = { kind: "voice", items: voiceItems(this.voice, this.voiceDownload) };
+  }
+
+  async openVoice(cx) {
+    await this.loadVoice(cx);
+    this.picker = { kind: "voice", items: voiceItems(this.voice, this.voiceDownload) };
+    this.slashSel = Math.max(0, this.picker.items.findIndex((x) => x.active));
+    this.slashTop = 0;
+    this.input.focus?.();
+    cx.notify();
+  }
+
+  // A row chosen in /voice: use it if downloaded, else download it (then it's used).
+  async voicePick(item, cx) {
+    if (item.busy) return;
+    if (item.installed && item.needs) {
+      notify({ title: `${item.name} can't run yet`, body: `It ${item.needs}.`, level: "info" });
+      return;
+    }
+    if (item.installed) {
+      const r = await exec("python3", [bridgePath(), "--voice", "use", item.voice], { timeout: 20000 }).catch((e) => ({ code: 1, stderr: String(e) }));
+      if (r.code !== 0) notify({ title: "Couldn't switch the voice model", body: String(r.stderr ?? "").replace(/^Voice: /, "").trim(), level: "error" });
+      await this.loadVoice(cx);
+      return;
+    }
+    if (this.voiceDownload) { notify({ title: "A download is running", body: "Wait for it to finish.", level: "info" }); return; }
+    const r = await exec("python3", [bridgePath(), "--voice", "download", item.voice], { timeout: 20000 }).catch((e) => ({ code: 1, stderr: String(e) }));
+    if (r.code !== 0) {
+      notify({ title: `Couldn't download ${item.name}`, body: String(r.stderr ?? "").replace(/^Voice: /, "").trim(), level: "error" });
+      return;
+    }
+    await this.watchDownload(cx);
+  }
+
+  // Follows a download (the bridge's download.json) until it ends; /voice shows its progress.
+  async watchDownload(cx) {
+    const path = `${home()}/.local/share/herdr-chat/voice/download.json`;
+    this.voiceDownload = { phase: "starting" };
+    for (;;) {
+      let d = null;
+      try { d = JSON.parse((await readTextFile(path)) ?? "null"); } catch { d = null; }
+      if (d && (d.phase === "done" || d.phase === "error")) {
+        this.voiceDownload = null;
+        const name = this.voice?.models?.find((m) => m.id === d.id)?.name ?? d.id;
+        if (d.phase === "done") notify({ title: `${name} is ready`, body: "Hold Space in the composer, or click the mic, to dictate.", level: "info" });
+        else notify({ title: `Couldn't download ${name}`, body: String(d.error ?? "unknown error"), level: "error" });
+        await this.loadVoice(cx);
+        return;
+      }
+      if (d) { this.voiceDownload = d; this.refreshVoicePicker(); cx.notify(); }
+      await sleep(cx, 500);
+    }
   }
 
   // mode: while Claude works, "steer" (Enter: into this turn, at its next step) or "queue"
@@ -1904,6 +2039,7 @@ export default class Chat extends View {
     this.recall = null;
     const chosen = this.slashList()?.[this.slashSel];
     if (chosen?.session) { this.openSession(chosen, cx); return; }
+    if (chosen?.voice) { cx.spawn(async (cx) => this.voicePick(chosen, cx)); return; }
     const text = chosen ? `/${chosen.name}` : composedText(this.input).trim();
     if (!text) return;
     const own = chatCommand(text, this.meta?.backend);
@@ -1911,6 +2047,7 @@ export default class Chat extends View {
       this.input.set_value("");
       this.slashText = "";
       if (own === "remote") this.setRemote(true, cx);
+      else if (own === "voice") cx.spawn(async (cx) => this.openVoice(cx));
       else cx.spawn(async (cx) => (own === "fork" ? this.forkChat(cx) : this.openResume(cx)));
       cx.notify();
       return;
@@ -2177,7 +2314,7 @@ export default class Chat extends View {
       if (r.code !== 0) throw new Error(r.stderr || "Couldn't list the conversations");
       const items = resumeItems(JSON.parse(r.stdout || "[]"));
       if (!items.length) { notify({ title: "No earlier conversations", body: "Claude Code has none for this folder.", level: "info" }); return; }
-      this.picker = { items };
+      this.picker = { kind: "resume", items };
       this.slashSel = 0; this.slashTop = 0;
       this.input.focus();
     } catch (e) {
@@ -2443,6 +2580,7 @@ export default class Chat extends View {
         .when(Boolean(usage), (el) => el.child(div().id("chat-usage").flex_none().px(6).text_size(12.5)
           .text_color(usage.warn ? t.blocked : t.dim).tooltip(usage.tip).child(usage.text)))
         .child(div().flex_1()) // keeps Send / Stop at the right (the keys are in the README)
+        .when(Boolean(this.voice?.ready) && dictationOn(window()?.platform), (el) => el.child(this.micButton(t)))
         .child(working
           ? window()?.platform === "macos"
             // macOS: the send button's circle, with a white stop square.
@@ -2762,12 +2900,18 @@ export default class Chat extends View {
           .when(at === this.slashSel, (el) => el.bg(tint(t.accent, 0.14)))
           .hover((s) => s.bg(tint(t.foreground, 0.08)))
           .on_click((_e, cx) => this.slashFill(c, cx))
-          .child(c.session ? div().flex_1().min_w(0).truncate().child(c.name) : div().flex_none().font_bold().child(`/${c.name}`))
+          .child(c.session ? div().flex_1().min_w(0).truncate().child(c.name)
+            : div().flex_none().font_bold().child(c.voice ? c.name : `/${c.name}`))
           .when(Boolean(c.hint), (el) => el.child(div().flex_none().text_color(t.dim).child(c.hint)))
-          .child((c.session ? div().flex_none() : div().flex_1().min_w(0).truncate()).text_size(12.5).text_color(t.dim).child(c.description ?? ""));
+          .child((c.session ? div().flex_none() : div().flex_1().min_w(0).truncate()).text_size(12.5).text_color(t.dim).child(c.description ?? ""))
+          // /voice: the model in use, ticked; a download, with a spinner.
+          .when(Boolean(c.voice), (el) => el.child(c.busy ? svg(`${ICONS}/spinner.svg`).size(14).flex_none().text_color(t.working).spin(900)
+            : c.active ? svg(`${ICONS}/check.svg`).size(14).flex_none().text_color(t.accent) : div().w(14).flex_none()));
       }))
       .child(div().px(10).pt(4).pb(2).text_size(12).text_color(t.dim)
-        .child(this.picker
+        .child(this.picker?.kind === "voice"
+          ? "Speech-to-text models, run on this computer · ↑↓ choose · Enter downloads or uses one · Esc closes"
+          : this.picker
           ? `${list.length} earlier conversation${list.length === 1 ? "" : "s"} in this folder · ↑↓ choose · Enter opens in a new tab · Esc closes`
           : `${list.length} command${list.length === 1 ? "" : "s"} · ↑↓ choose · Tab fills in · Enter sends · Esc closes`));
   }

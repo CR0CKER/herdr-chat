@@ -10,13 +10,17 @@ Items carry the finding ID of the 2026-12-01 audit where they fix one.
   wraps in its column): a cell under the pointer shows a Copy button in its top right corner,
   the same icon as Copy table, without a tooltip over the text; Copy table, over the table's top right corner, copies the whole table as tab-separated
   plain text, which pastes into a spreadsheet as a grid.
-- Dictation: hold Space in the composer, speak, release; the words appear at the cursor, unsent.
-  Local speech-to-text with whisper.cpp; ffmpeg records the microphone (`bridge.py --dictate
-  start|stop|cancel`). A tap still types a space; Esc or leaving the composer cancels; text typed
-  while Whisper works is kept. Recordings are owner-only and deleted after every step, a recording
-  stops by itself after 5 minutes, and Whisper's stock lines over silence are dropped. macOS and
-  Linux (PulseAudio/PipeWire or ALSA; Linux not yet tried on a desktop). `HERDR_CHAT_WHISPER_MODEL`
-  and `HERDR_CHAT_MIC` choose the model and the microphone.
+- Dictation: hold Space in the composer, speak, release (or click the mic beside Send, speak, click
+  again); the words appear at the cursor, unsent. Speech-to-text runs on this computer: NVIDIA
+  Parakeet v3 through sherpa-onnx by default (25 European languages; about 1.5 s per short clip on
+  an Apple M4), or Whisper large-v3-turbo through whisper.cpp (99 languages). `/voice` lists the
+  models and downloads (with progress) or switches them; every download is checked against a
+  pinned SHA-256 before it is unpacked. ffmpeg records the microphone (`bridge.py --dictate
+  start|stop|cancel`). A tap still types a space; Esc cancels; text typed while the model works is
+  kept. Recordings are owner-only and deleted after every step, a recording stops by itself after
+  5 minutes, and Whisper's stock lines over silence are dropped. Settings (model, Whisper's
+  language, microphone) are in `~/.config/herdr-chat/voice.json`. macOS and Linux
+  (PulseAudio/PipeWire or ALSA; Linux not yet tried on a desktop).
 
 ### Fixed
 - The bridge sets its owner-only umask before any one-shot subcommand runs (it was set only after

@@ -39,7 +39,7 @@ const extra = missing.map((name) => `const ${name} = () => {};`).join("\n");
 const dir = mkdtempSync(join(tmpdir(), "herdr-chat-view-"));
 const modPath = join(dir, "main.mjs");
 writeFileSync(modPath, `${stubs}\n${extra}\n${body}`);
-const { default: Chat, mcpLabel, inputDiffs, foldRows, runSummary, groupLine, liveTitle, namedByPerson, firstTitle, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine, sessionFor, chatRules, ruleText, editLines, mentionAt, fileMatches, blockOutline, plainText, chipMarkdown, fitLabel, fitColumns, keyBindings, tableCell, tableText, codeFence, bridgeToStop, panelDrop, bridgeArgs, agentNames, settingKey, switchPlan, agyTerminal, conversationInLog, runsAgy, takeInsert, liveOutput, toolLine, chatCommand, withOwnCommands, resumeItems, terminalArgv, remoteCards, elsewhere, slashMatches, composerBorder, isDictationKey, insertDictation, dictationOn } = await import(modPath);
+const { default: Chat, mcpLabel, inputDiffs, foldRows, runSummary, groupLine, liveTitle, namedByPerson, firstTitle, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine, sessionFor, chatRules, ruleText, editLines, mentionAt, fileMatches, blockOutline, plainText, chipMarkdown, fitLabel, fitColumns, keyBindings, tableCell, tableText, codeFence, bridgeToStop, panelDrop, bridgeArgs, agentNames, settingKey, switchPlan, agyTerminal, conversationInLog, runsAgy, takeInsert, liveOutput, toolLine, chatCommand, withOwnCommands, resumeItems, terminalArgv, remoteCards, elsewhere, slashMatches, composerBorder, isDictationKey, insertDictation, dictationOn, voiceItems } = await import(modPath);
 rmSync(dir, { recursive: true });
 
 const DIR = "/state/s1";
@@ -1606,15 +1606,17 @@ test("/fork and /resume are the chat's own, in a Claude chat only", () => {
   assert.equal(chatCommand("/forkx"), null);
   assert.equal(chatCommand("/fork", "antigravity"), null);
   assert.equal(chatCommand("/resume", "claude"), "resume");
+  assert.equal(chatCommand("/voice"), "voice");
+  assert.equal(chatCommand("/voice", "antigravity"), "voice", "dictation works in Gemini chats too");
 });
 
-test("the / menu lists them first, once, in a Claude chat only", () => {
+test("the / menu lists them first, once; a Gemini chat gets /voice only", () => {
   const cc = [{ name: "compact", description: "x" }, { name: "resume", description: "Claude Code's" }];
   const got = withOwnCommands(cc).map((c) => c.name);
-  assert.deepEqual(got, ["fork", "resume", "remote-control", "compact"]);
+  assert.deepEqual(got, ["fork", "resume", "remote-control", "voice", "compact"]);
   assert.match(withOwnCommands(cc).find((c) => c.name === "resume").description, /earlier conversation/);
-  assert.deepEqual(withOwnCommands(cc, "antigravity").map((c) => c.name), ["compact", "resume"]);
-  assert.deepEqual(withOwnCommands([]).map((c) => c.name), ["fork", "resume", "remote-control"]);
+  assert.deepEqual(withOwnCommands(cc, "antigravity").map((c) => c.name), ["voice", "compact", "resume"]);
+  assert.deepEqual(withOwnCommands([]).map((c) => c.name), ["fork", "resume", "remote-control", "voice"]);
 });
 
 test("/resume's rows: the first message and how long ago", () => {
@@ -1868,6 +1870,7 @@ function dictChat(text = "", platform = "macos") {
   };
   const c = chat();
   c.input = composer(text);
+  c.voice = { ready: true };
   const tasks = [];
   const dcx = { notify() {}, sleep: async () => {}, stop_propagation() { this.stopped = (this.stopped ?? 0) + 1; }, spawn(f) { const p = f(dcx); tasks.push(p); return p; } };
   const done = () => Promise.all(tasks.splice(0));
@@ -1975,5 +1978,155 @@ test("no dictation on Windows: held Space types as before", async () => {
     await done();
     assert.equal(dcx.stopped, undefined);
     assert.deepEqual(dictateCalls(calls), []);
+  } finally { end(); }
+});
+
+test("Space starts nothing until a voice model works", async () => {
+  const { c, calls, dcx, done, end } = dictChat("");
+  try {
+    c.voice = { ready: false, problem: "no voice model is installed" };
+    c.composerKeyDown(SPACE, dcx); c.composerKeyDown(held, dcx);
+    await done();
+    assert.equal(dcx.stopped, undefined);
+    assert.deepEqual(dictateCalls(calls), []);
+    c.voice = null; // not known yet
+    c.composerKeyDown(SPACE, dcx); c.composerKeyDown(held, dcx);
+    await done();
+    assert.deepEqual(dictateCalls(calls), []);
+  } finally { end(); }
+});
+
+test("the mic button: click to listen, click again to put the words at the cursor", async () => {
+  const { c, calls, dcx, done, end } = dictChat("Note:", "linux");
+  try {
+    c.micClick(dcx);
+    await done();
+    assert.equal(c.dictation.phase, "listening");
+    c.input.replace(" typed meanwhile"); // typing while listening is kept (no Space to undo)
+    c.composerKeyDown(SPACE, dcx); c.composerKeyDown(held, dcx);
+    assert.equal(dcx.stopped, undefined, "Space types normally while the mic listens");
+    c.dictationBlur(dcx);
+    assert.equal(c.dictation?.phase, "listening", "clicking elsewhere doesn't stop the mic");
+    c.micClick(dcx);
+    await done();
+    assert.equal(c.input.value(), "Note: typed meanwhile Hello there.");
+    assert.deepEqual(dictateCalls(calls).map((x) => x[0]), ["start", "stop"]);
+  } finally { end(); }
+});
+
+const STATUS = {
+  ready: false, active: "parakeet-v3", problem: "no voice model is installed: type /voice in a chat to download one", download: null,
+  models: [
+    { id: "parakeet-v3", name: "Parakeet v3", languages: "25 European languages, found by itself", size: 487211443, installed: false, active: true, needs: null, downloading: null },
+    { id: "whisper-large-v3-turbo", name: "Whisper large-v3-turbo", languages: "99 languages", size: 574041195, installed: true, active: false, needs: "needs whisper.cpp: brew install whisper-cpp", downloading: null },
+    { id: "parakeet-en-small", name: "Parakeet small (English)", languages: "English only", size: 108035095, installed: true, active: false, needs: null, downloading: null },
+  ],
+};
+
+test("/voice's rows: in use, downloaded, needs something, or to download, with sizes", () => {
+  const rows = voiceItems(STATUS, null);
+  assert.deepEqual(rows.map((r) => r.voice), ["parakeet-v3", "whisper-large-v3-turbo", "parakeet-en-small"]);
+  assert.match(rows[0].description, /Download · 487 MB · 25 European/);
+  assert.match(rows[1].description, /brew install whisper-cpp/);
+  assert.match(rows[2].description, /Downloaded · Enter uses it/);
+  const ready = { ...STATUS, models: STATUS.models.map((m) => (m.id === "parakeet-en-small" ? { ...m, active: true } : { ...m, active: false })) };
+  assert.match(voiceItems(ready, null)[2].description, /^In use/);
+  assert.equal(voiceItems(ready, null)[2].active, true);
+  const rowsDl = voiceItems(STATUS, { id: "parakeet-v3", phase: "model", done: 243700000, total: 487211443 } /* just over half: rounds down to 50 */);
+  assert.match(rowsDl[0].description, /Downloading 50% of 487 MB/);
+  assert.match(voiceItems(STATUS, { id: "parakeet-v3", phase: "runtime", done: 1, total: 20e6 })[0].description, /Downloading sherpa-onnx/);
+  assert.match(voiceItems(STATUS, { id: "parakeet-v3", phase: "unpacking" })[0].description, /Unpacking/);
+});
+
+function voiceChat(status) {
+  const calls = [];
+  let current = status;
+  globalThis.__exec = async (cmd, args) => {
+    calls.push([cmd, ...(args ?? [])]);
+    const i = (args ?? []).indexOf("--voice");
+    if (i >= 0 && args[i + 1] === "status") return { code: 0, stdout: JSON.stringify(current), stderr: "" };
+    if (i >= 0 && args[i + 1] === "use") { current = { ...current, ready: true, active: args[i + 2] }; return { code: 0, stdout: "", stderr: "" }; }
+    return { code: 0, stdout: "", stderr: "" };
+  };
+  const notes = [];
+  globalThis.__notify = (n) => notes.push(n);
+  globalThis.__window = { platform: "macos" };
+  const c = chat();
+  c.input = composer("/voice");
+  c.input.focus = () => {};
+  c.meta = { backend: "claude" };
+  const tasks = [];
+  const vcx = { notify() {}, sleep: async () => {}, stop_propagation() {}, spawn(f) { const p = f(vcx); tasks.push(p); return p; } };
+  const done = async () => { while (tasks.length) await Promise.all(tasks.splice(0)); };
+  const end = () => { delete globalThis.__exec; delete globalThis.__notify; delete globalThis.__window; files.clear(); };
+  const voiceCalls = () => calls.filter((x) => x.includes("--voice")).map((x) => x.slice(x.indexOf("--voice") + 1));
+  return { c, vcx, done, end, notes, voiceCalls, setStatus: (s) => { current = s; } };
+}
+
+test("/voice opens its models in the / menu's place", async () => {
+  const { c, vcx, done, end } = voiceChat(STATUS);
+  try {
+    c.slashText = "/voice";
+    c.submit(vcx);
+    await done();
+    assert.equal(c.picker.kind, "voice");
+    assert.deepEqual(c.slashList().map((r) => r.voice), ["parakeet-v3", "whisper-large-v3-turbo", "parakeet-en-small"]);
+    assert.equal(c.input.value(), "");
+  } finally { end(); }
+});
+
+test("choosing a downloaded model uses it", async () => {
+  const { c, vcx, done, end, voiceCalls } = voiceChat(STATUS);
+  try {
+    c.slashText = "/voice"; c.submit(vcx); await done();
+    c.slashSel = 2; c.submit(vcx); await done();
+    assert.deepEqual(voiceCalls().filter((x) => x[0] === "use"), [["use", "parakeet-en-small"]]);
+    assert.equal(c.voice.ready, true);
+    assert.equal(c.picker.kind, "voice", "stays open, showing the change");
+  } finally { end(); }
+});
+
+test("choosing a model that needs a program says what to install", async () => {
+  const { c, vcx, done, end, notes, voiceCalls } = voiceChat(STATUS);
+  try {
+    c.slashText = "/voice"; c.submit(vcx); await done();
+    c.slashSel = 1; c.submit(vcx); await done();
+    assert.deepEqual(voiceCalls().filter((x) => x[0] === "use" || x[0] === "download"), []);
+    assert.match(notes[0].body, /brew install whisper-cpp/);
+  } finally { end(); }
+});
+
+test("choosing a model to download starts it and follows its progress to the end", async () => {
+  const { c, vcx, done, end, notes, voiceCalls, setStatus } = voiceChat(STATUS);
+  try {
+    c.slashText = "/voice"; c.submit(vcx); await done();
+    const progress = "/home/test/.local/share/herdr-chat/voice/download.json";
+    let polls = 0;
+    files.set(progress, JSON.stringify({ id: "parakeet-v3", phase: "model", done: 100, total: 487211443 }));
+    vcx.sleep = async () => {
+      polls += 1;
+      if (polls === 2) {
+        files.set(progress, JSON.stringify({ id: "parakeet-v3", phase: "done", done: 487211443, total: 487211443 }));
+        setStatus({ ...STATUS, ready: true, problem: null, models: STATUS.models.map((m) => (m.id === "parakeet-v3" ? { ...m, installed: true } : m)) });
+      }
+    };
+    c.slashSel = 0; c.submit(vcx);
+    await done();
+    assert.deepEqual(voiceCalls().filter((x) => x[0] === "download"), [["download", "parakeet-v3"]]);
+    assert.equal(c.voice.ready, true);
+    assert.equal(c.voiceDownload, null);
+    assert.match(notes.at(-1).title, /Parakeet v3 is ready/);
+  } finally { end(); }
+});
+
+test("a failed download says why", async () => {
+  const { c, vcx, done, end, notes } = voiceChat(STATUS);
+  try {
+    c.slashText = "/voice"; c.submit(vcx); await done();
+    files.set("/home/test/.local/share/herdr-chat/voice/download.json", JSON.stringify({ id: "parakeet-v3", phase: "error", error: "checksum mismatch for x" }));
+    c.slashSel = 0; c.submit(vcx);
+    await done();
+    assert.match(notes.at(-1).body, /checksum mismatch/);
+    assert.equal(c.voiceDownload, null);
   } finally { end(); }
 });
