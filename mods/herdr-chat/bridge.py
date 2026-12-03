@@ -43,7 +43,14 @@ import tarfile
 import threading
 import time
 import wave
-from typing import IO, Any, Dict, List, Optional, Set, Tuple, TypedDict, cast
+from types import FrameType
+from typing import IO, Any, Callable, Dict, List, Mapping, Optional, Set, Tuple, TypedDict, cast
+
+# Claude Code's stream-json events (and the chat's messages to it): arbitrary JSON objects.
+Event = Dict[str, Any]
+# A record of the view ({"k": kind, ...}, docs/protocol.md): many kinds, each its own keys. View.add
+# stamps it with "at" in place, so records are plain dicts.
+Record = Dict[str, Any]
 
 APP = "herdr-chat"
 STATUS = {"path": None, "state": "idle", "kind": None, "title": "Chat", "msg": None}
@@ -60,7 +67,7 @@ COMMAND_NAME = re.compile(r"<command-name>(.*?)</command-name>", re.S)
 COMMAND_ARGS = re.compile(r"<command-args>(.*?)</command-args>", re.S)
 
 
-def write_status(**changes):
+def write_status(**changes: Any) -> None:
     """<state>/status.json: the chat's status and name, for layouts' agent lists and tab dots (the
     bridge's terminal is parked, so Herdr's own lists don't see it)."""
     STATUS.update(changes)
@@ -79,7 +86,7 @@ RAW_KEEP_DAYS = 14       # an ended chat's raw log is deleted after this many da
 INBOX_WAIT = 5.0         # seconds an inbox file without its final newline waits to be finished
 
 
-def secure_dirs(state):
+def secure_dirs(state: str) -> None:
     """The chats' folders (`state` and the folder holding every chat's) readable by their owner
     only: they hold whole conversations, tool output included (audit M2). Files the bridge makes
     from here on are private too (the umask, set in main). The folder above is changed only when it
@@ -97,12 +104,12 @@ class RawLog:
     (stream_event, half its size and all in the view's records once whole) and at most RAW_LIMIT
     bytes: past that it moves to events.jsonl.1, replacing the one before (audit M1)."""
 
-    def __init__(self, path, limit=RAW_LIMIT):
+    def __init__(self, path: str, limit: int = RAW_LIMIT) -> None:
         self.path, self.limit = path, limit
         self.lock = threading.Lock()
         self.f = open(path, "a", encoding="utf-8")
 
-    def write(self, line, ev=None):
+    def write(self, line: str, ev: Any = None) -> None:
         if isinstance(ev, dict) and ev.get("type") == "stream_event":
             return
         with self.lock:
@@ -113,12 +120,12 @@ class RawLog:
             self.f.write(line if line.endswith("\n") else line + "\n")
             self.f.flush()
 
-    def close(self):
+    def close(self) -> None:
         with self.lock:
             self.f.close()
 
 
-def prune_raw_logs(root, keep_days=RAW_KEEP_DAYS, now=None):
+def prune_raw_logs(root: str, keep_days: float = RAW_KEEP_DAYS, now: Optional[float] = None) -> List[str]:
     """Deletes the raw logs (events.jsonl and .1) of ended chats in `root` whose status hasn't
     changed for `keep_days`. The view, meta and status stay: the chat keeps its history. Returns
     the folders it pruned."""
@@ -151,7 +158,7 @@ def prune_raw_logs(root, keep_days=RAW_KEEP_DAYS, now=None):
     return pruned
 
 
-def inbox_ready(text, age):
+def inbox_ready(text: str, age: float) -> bool:
     """Whether an inbox file is whole: the mod ends each with a newline, so one without it may be
     half-written; it gets INBOX_WAIT seconds to be finished before it is taken anyway (audit M3)."""
     return text.endswith("\n") or age >= INBOX_WAIT
@@ -179,17 +186,17 @@ def inbox_messages(text: str) -> Tuple[List[Dict[str, Any]], int]:
 class View:
     """The compact record the mod reads: view-NNNN.jsonl chunks plus live.json."""
 
-    def __init__(self, state):
+    def __init__(self, state: str) -> None:
         self.state = state
         names = sorted(n for n in os.listdir(state) if n.startswith("view-") and n.endswith(".jsonl"))
         self.n = int(names[-1][5:9]) if names else 1
-        self.live = {}
+        self.live: Dict[str, Any] = {}  # the message being streamed: {"id", "blocks"}
         self.live_at = 0.0
-        self.mode = None
+        self.mode: Optional[str] = None
         self.shell_n = 0  # ! commands of an imported transcript, for their ids
         self.lock = threading.Lock()
 
-    def add(self, record):
+    def add(self, record: Record) -> None:
         with self.lock:
             path = os.path.join(self.state, f"view-{self.n:04d}.jsonl")
             if os.path.exists(path) and os.path.getsize(path) > CHUNK:
@@ -199,7 +206,7 @@ class View:
             with open(path, "a", encoding="utf-8") as f:
                 f.write(json.dumps(record, ensure_ascii=False) + "\n")
 
-    def reset(self):
+    def reset(self) -> None:
         """Starts the view over: no chunks, and a new generation in view.json, which tells the chat
         to read it anew (a rebuilt view can end up longer than the old one, 2026-12-02)."""
         with self.lock:
@@ -212,7 +219,7 @@ class View:
                 json.dump({"generation": time.time_ns()}, f)
             os.replace(tmp, os.path.join(self.state, "view.json"))
 
-    def write_live(self, force=False):
+    def write_live(self, force: bool = False) -> None:
         now = time.time()
         if not force and now - self.live_at < LIVE_EVERY:
             return
@@ -222,7 +229,7 @@ class View:
             json.dump(self.live, f, ensure_ascii=False)
         os.replace(tmp, os.path.join(self.state, "live.json"))
 
-    def stream(self, ev):
+    def stream(self, ev: Event) -> None:
         """Folds a stream_event into the live message."""
         e = ev.get("event", {})
         t = e.get("type")
@@ -248,17 +255,23 @@ class View:
             return
         self.write_live(force=t in ("message_start", "content_block_start"))
 
-    def clear_live(self):
+    def clear_live(self) -> None:
         self.live = {}
         self.write_live(force=True)
 
 
-def task_tail(output):
+def task_tail(output: str) -> Tuple[str, int]:
     """The end of a running command's output, as a terminal shows it: colour codes dropped, a line
     redrawn with carriage returns (a progress bar) as its last state, the last TASK_LINES lines."""
     lines = [ln.rsplit("\r", 1)[-1] for ln in ANSI.sub("", output).rstrip("\n").split("\n")]
     text = "\n".join(lines[-TASK_LINES:])
     return text[-TASK_CHARS:], (len(lines) if output.strip() else 0)
+
+
+class TaskShown(TypedDict):
+    """The last lines of a running command, as tasks.json has them."""
+    text: str
+    lines: int
 
 
 class TaskOutput:
@@ -267,19 +280,19 @@ class TaskOutput:
     with everything so far. Polled every TASK_EVERY s until the task or the tool's result ends it;
     the last lines go to tasks.json ({tool_use_id: {text, lines}}), replaced whole each time."""
 
-    def __init__(self, state, send, interval=TASK_EVERY):
+    def __init__(self, state: str, send: Callable[[str], None], interval: float = TASK_EVERY) -> None:
         self.state, self.send, self.interval = state, send, interval
-        self.running = {}   # task_id: tool_use_id
-        self.pending = {}   # request_id: task_id
-        self.shown = {}     # tool_use_id: {text, lines}
+        self.running: Dict[str, str] = {}      # task_id: tool_use_id
+        self.pending: Dict[str, str] = {}      # request_id: task_id
+        self.shown: Dict[str, TaskShown] = {}  # tool_use_id: {text, lines}
         self.n = 0
         self.lock = threading.Lock()
-        self.thread = None
+        self.thread: Optional[threading.Thread] = None
         self.write()  # what a bridge that died left is gone: nothing runs yet
 
-    def poll(self):
+    def poll(self) -> None:
         with self.lock:
-            asks = []
+            asks: List[Event] = []
             for task in self.running:
                 self.n += 1
                 rid = f"{TASK_REQUEST}{self.n}"
@@ -289,7 +302,7 @@ class TaskOutput:
         for msg in asks:
             self.send(json.dumps(msg))
 
-    def loop(self):
+    def loop(self) -> None:
         while True:
             time.sleep(self.interval)
             with self.lock:
@@ -298,13 +311,13 @@ class TaskOutput:
                     return
             self.poll()
 
-    def write(self):
+    def write(self) -> None:
         tmp = os.path.join(self.state, "tasks.json.tmp")
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(self.shown, f, ensure_ascii=False)
         os.replace(tmp, os.path.join(self.state, "tasks.json"))
 
-    def end(self, task=None, tool=None):
+    def end(self, task: Optional[str] = None, tool: Optional[str] = None) -> None:
         with self.lock:
             for t, u in list(self.running.items()):
                 if t == task or u == tool:
@@ -312,7 +325,7 @@ class TaskOutput:
                     self.shown.pop(u, None)
             self.write()
 
-    def event(self, ev):
+    def event(self, ev: Event) -> bool:
         """Takes what concerns it from one claude event; True when the event was its own."""
         t, sub = ev.get("type"), ev.get("subtype")
         if t == "system" and sub == "task_started":
@@ -345,7 +358,7 @@ class TaskOutput:
         return False
 
 
-def tool_text(content):
+def tool_text(content: Any) -> str:
     if isinstance(content, str):
         text = content
     else:
@@ -359,19 +372,19 @@ SHELL_OUTPUT = re.compile(r"^<bash-stdout>(.*?)</bash-stdout><bash-stderr>(.*)</
 SHELL_BLOCK = re.compile(r"<bash-input>.*?</bash-input>\n<bash-stdout>.*?</bash-stdout><bash-stderr>.*?</bash-stderr>\n\n", re.S)
 
 
-def capped(text, limit):
+def capped(text: str, limit: int) -> str:
     """`text` cut at `limit` characters, saying how many more there were."""
     return text if len(text) <= limit else text[:limit] + f"\n… ({len(text) - limit} more characters)"
 
 
-def shell_context(command, stdout, stderr):
+def shell_context(command: str, stdout: str, stderr: str) -> str:
     """A ! command and its output as Claude Code's terminal app saves them in a conversation
     (<bash-input>, then <bash-stdout> and <bash-stderr>), for Claude to read with the next message."""
     return (f"<bash-input>{command}</bash-input>\n"
             f"<bash-stdout>{capped(stdout, SHELL_CONTEXT)}</bash-stdout><bash-stderr>{capped(stderr, SHELL_CONTEXT)}</bash-stderr>\n\n")
 
 
-def without_shell_context(text):
+def without_shell_context(text: Any) -> Any:
     """A message's own text without the ! commands sent ahead of it (the chat shows those as rows)."""
     if not isinstance(text, str):
         return text
@@ -382,7 +395,7 @@ def without_shell_context(text):
         text = text[m.end():]
 
 
-def with_shell_context(msg, context):
+def with_shell_context(msg: Event, context: str) -> Tuple[Event, bool]:
     """The person's message with `context` (pending ! commands) put before its text; unchanged for
     a slash command, which must stay first (the commands wait for the next message), or no context."""
     content = (msg.get("message") or {}).get("content")
@@ -399,10 +412,11 @@ def pipe(stream: Optional[IO[str]]) -> IO[str]:
     return stream
 
 
-def read_capped(stream, limit, out):
+def read_capped(stream: IO[str], limit: int, out: Dict[str, Any]) -> None:
     """Reads `stream` to its end, keeping its first `limit` characters in out["text"] and counting
     the rest in out["more"] (a command that prints without end can't fill the memory)."""
-    kept, more = [], 0
+    kept: List[str] = []
+    more = 0
     size = 0
     for chunk in iter(lambda: stream.read(8192), ""):
         room = limit - size
@@ -418,21 +432,21 @@ class Shells:
     in its own process group (Stop ends what it started too). Records "shell" when it starts and
     "shell_done" when it ends; what Claude should see waits in `pending` for the next message."""
 
-    def __init__(self, view, cwd, env, program=None):
+    def __init__(self, view: View, cwd: str, env: Mapping[str, str], program: Optional[str] = None) -> None:
         self.view, self.cwd, self.env = view, cwd, env
         self.shell = program or env.get("SHELL") or "/bin/sh"
         self.lock = threading.Lock()
-        self.procs = {}
-        self.stopped = set()
-        self.pending = []
+        self.procs: Dict[str, "subprocess.Popen[str]"] = {}
+        self.stopped: Set[str] = set()
+        self.pending: List[str] = []
 
-    def start(self, sid, command):
+    def start(self, sid: str, command: str) -> threading.Thread:
         self.view.add({"k": "shell", "id": sid, "command": command})
         t = threading.Thread(target=self.run, args=(sid, command), daemon=True)
         t.start()
         return t
 
-    def run(self, sid, command):
+    def run(self, sid: str, command: str) -> None:
         try:
             p = subprocess.Popen([self.shell, "-c", command], cwd=self.cwd, env=self.env, stdin=subprocess.DEVNULL,
                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors="replace",
@@ -458,7 +472,7 @@ class Shells:
         self.view.add({"k": "shell_done", "id": sid, "code": code, "stopped": stopped,
                        "stdout": tool_text(out.get("text", "")), "stderr": tool_text(err.get("text", ""))})
 
-    def stop(self, sid):
+    def stop(self, sid: str) -> bool:
         with self.lock:
             p = self.procs.get(sid)
             if p is None:
@@ -469,7 +483,7 @@ class Shells:
         except OSError:
             return False
 
-        def kill_later():
+        def kill_later() -> None:
             time.sleep(3)
             if p.poll() is None:
                 try:
@@ -479,25 +493,25 @@ class Shells:
         threading.Thread(target=kill_later, daemon=True).start()
         return True
 
-    def stop_all(self):
+    def stop_all(self) -> None:
         with self.lock:
             ids = list(self.procs)
         for sid in ids:
             self.stop(sid)
 
-    def take(self):
+    def take(self) -> str:
         """The ! commands Claude hasn't seen, as one text, and none pending after."""
         with self.lock:
             text, self.pending = "".join(self.pending), []
         return text
 
-    def drop(self):
+    def drop(self) -> None:
         """After a /clear: what was waiting belongs to the cleared conversation."""
         with self.lock:
             self.pending = []
 
 
-def command_text(text):
+def command_text(text: Any) -> Optional[str]:
     """The slash command as typed ("/name args") from Claude Code's wrapper around it, or None.
     Claude Code echoes and saves a typed command as <command-message>, <command-name> and
     <command-args> tags (in either order: the terminal app puts the name first)."""
@@ -513,7 +527,7 @@ def command_text(text):
     return f"{name} {args}" if args else name
 
 
-def save_commands(ev, state):
+def save_commands(ev: Event, state: str) -> bool:
     """Writes <state>/commands.json from the answer to our initialize request (True), else False."""
     r = ev.get("response") or {}
     if ev.get("type") != "control_response" or r.get("request_id") != COMMANDS_REQUEST or r.get("subtype") != "success":
@@ -529,7 +543,7 @@ def save_commands(ev, state):
     return True
 
 
-def login_path(timeout=5):
+def login_path(timeout: float = 5) -> Optional[str]:
     """The PATH the person's login shell sets up (None if it can't be had). Herdr started from
     macOS's Dock passes on a minimal PATH, without Homebrew or ~/.local/bin."""
     shell = os.environ.get("SHELL") or "/bin/sh"
@@ -542,13 +556,13 @@ def login_path(timeout=5):
     return lines[-1] if r.returncode == 0 and lines else None
 
 
-def merged_path(old, new):
+def merged_path(old: Optional[str], new: Optional[str]) -> str:
     """The login shell's PATH first, then what the old one has besides."""
     parts = [p for p in (new or "").split(os.pathsep) if p]
     return os.pathsep.join(parts + [p for p in (old or "").split(os.pathsep) if p and p not in parts])
 
 
-def find_claude(name, path, home):
+def find_claude(name: str, path: Optional[str], home: str) -> str:
     """claude's full path: on `path`, else where its installers put it; the bare name if nowhere
     (then starting it fails with a clear message). A path given in full comes back as it is
     (joining a folder with an absolute path gives the absolute path)."""
@@ -560,7 +574,7 @@ def find_claude(name, path, home):
     return name
 
 
-def claude_env(base, login):
+def claude_env(base: Mapping[str, str], login: Optional[str]) -> Dict[str, str]:
     """Claude Code's environment: the login shell's PATH first (see login_path); session state
     events on (system/session_state_changed: running / idle, the real end of a turn); NODE_OPTIONS
     left out (it breaks the CLI when it runs on Node). The last two from ChmaraX/herdr-chat."""
@@ -571,19 +585,19 @@ def claude_env(base, login):
     return env
 
 
-def is_notice(text):
+def is_notice(text: Any) -> bool:
     """A notice Claude Code writes into the conversation as a user message (a background task's end,
     <task-notification>…, seen 2026-12-02): bookkeeping, never shown as something the person wrote."""
     return isinstance(text, str) and text.lstrip().startswith("<task-notification>")
 
 
-def transcript_path(session, cwd):
+def transcript_path(session: str, cwd: str) -> str:
     """Claude Code's transcript of a session: ~/.claude/projects/<cwd as a key>/<session>.jsonl."""
     key = re.sub(r"[^A-Za-z0-9]", "-", cwd)
     return os.path.join(os.path.expanduser("~/.claude/projects"), key, f"{session}.jsonl")
 
 
-def session_title(path, scan=400):
+def session_title(path: str, scan: int = 400) -> Optional[str]:
     """A transcript's first message as people typed it (its first line, at most 80 characters),
     skipping Claude Code's bookkeeping as the import does; None when nobody said anything."""
     try:
@@ -612,7 +626,14 @@ def session_title(path, scan=400):
     return None
 
 
-def list_sessions(cwd, exclude=None, limit=40):
+class SessionEntry(TypedDict):
+    """One of /resume's conversations."""
+    session: str
+    title: str
+    at: int    # ms
+
+
+def list_sessions(cwd: str, exclude: Optional[str] = None, limit: int = 40) -> List[SessionEntry]:
     """/resume's list: the conversations Claude Code keeps for this folder, newest first, each
     {session, title, at (ms)}; those where nothing was said yet are left out."""
     folder = os.path.dirname(transcript_path("x", cwd))
@@ -620,14 +641,14 @@ def list_sessions(cwd, exclude=None, limit=40):
         names = [n for n in os.listdir(folder) if n.endswith(".jsonl") and n[:-6] != exclude]
     except OSError:
         return []
-    found = []
+    found: List[Tuple[float, str, str]] = []
     for name in names:
         path = os.path.join(folder, name)
         try:
             found.append((os.path.getmtime(path), name[:-6], path))
         except OSError:
             continue
-    out = []
+    out: List[SessionEntry] = []
     for mtime, session, path in sorted(found, reverse=True):
         title = session_title(path)
         if title:
@@ -637,15 +658,15 @@ def list_sessions(cwd, exclude=None, limit=40):
     return out
 
 
-def fork_pending(a):
+def fork_pending(a: argparse.Namespace) -> Optional[str]:
     """The conversation a forked chat copies, while the copy has no transcript yet (Claude Code
     writes it with the copy's first message, checked 2026-12-02): then it is started as a copy
     again, with the original's history. None once the copy exists, or for a chat no fork."""
-    source = getattr(a, "fork_from", None)
+    source: Optional[str] = getattr(a, "fork_from", None)
     return source if source and not os.path.exists(transcript_path(a.session, a.cwd)) else None
 
 
-def claude_args(a, claude_bin):
+def claude_args(a: argparse.Namespace, claude_bin: str) -> List[str]:
     """Claude Code's command line for a chat. --thinking-display summarized: without it thinking
     blocks arrive empty (checked 2026-11-30)."""
     args = [claude_bin, "-p", "--input-format", "stream-json", "--output-format", "stream-json",
@@ -669,7 +690,7 @@ AGENT_NAMES = {"claude": "Claude Code", "antigravity": "Antigravity"}
 SHIM = os.path.join(os.path.dirname(os.path.abspath(__file__)), "acp_shim.py")
 
 
-def backend_args(a, claude_bin):
+def backend_args(a: argparse.Namespace, claude_bin: str) -> List[str]:
     """The command line of the chat's agent: Claude Code's, or for --backend antigravity the
     translator's (acp_shim.py, run with this Python), which takes the same settings."""
     if getattr(a, "backend", "claude") != "antigravity":
@@ -691,12 +712,12 @@ def backend_args(a, claude_bin):
 INTERRUPT_GRACE = 8.0  # seconds Claude Code gets to stop a turn before the bridge ends it
 
 
-def interrupt_overdue(sent, ended, now):
+def interrupt_overdue(sent: float, ended: Optional[float], now: float) -> bool:
     """Whether a stop sent at `sent` has gone unanswered too long: no turn ended since."""
     return (ended is None or ended < sent) and now - sent >= INTERRUPT_GRACE
 
 
-def blocked_status(req):
+def blocked_status(req: Event) -> Tuple[str, str]:
     """(kind, message) for the status a waiting request reports: a question (AskUserQuestion)
     waits on an answer, anything else on a permission."""
     if req.get("tool_name") == "AskUserQuestion":
@@ -705,7 +726,7 @@ def blocked_status(req):
     return "permission", f"Allow {req.get('display_name') or req.get('tool_name')}?"
 
 
-def answer_record(msg):
+def answer_record(msg: Event) -> Record:
     """The view record for the person's answer to a request; a question's answers are kept, so the
     chat can show what was chosen."""
     r = msg.get("response", {})
@@ -716,7 +737,7 @@ def answer_record(msg):
     return rec
 
 
-def save_models(ev, state):
+def save_models(ev: Event, state: str) -> bool:
     """Writes <state>/models.json from the answer to our initialize request: each model the
     person can pick, with its effort levels (True), else False."""
     r = ev.get("response") or {}
@@ -733,7 +754,7 @@ def save_models(ev, state):
     return True
 
 
-def remote_change(msg):
+def remote_change(msg: Event) -> Optional[Tuple[Any, bool]]:
     """(request id, on or off) for the chat's request to turn Remote Control on or off
     (control_request remote_control {enabled}), else None."""
     req = msg.get("request") or {}
@@ -742,7 +763,7 @@ def remote_change(msg):
     return None
 
 
-def remote_record(pending, ev):
+def remote_record(pending: Dict[str, bool], ev: Event) -> Optional[Record]:
     """The view record for Claude Code's answer to a Remote Control request in `pending` ({id: on}):
     on with its link (session_url), off, or off with why it refused (checked 2026-12-02, 2.1.334)."""
     r = ev.get("response") or {}
@@ -755,7 +776,7 @@ def remote_record(pending, ev):
     return {"k": "remote", "on": True, "url": (r.get("response") or {}).get("session_url")}
 
 
-def take_back(msg):
+def take_back(msg: Event) -> Optional[Tuple[Any, Any]]:
     """(request id, message uuid) for the chat's request to take back a queued message
     (cancel_async_message), else None."""
     req = msg.get("request") or {}
@@ -764,7 +785,7 @@ def take_back(msg):
     return None
 
 
-def unqueued_record(pending, ev):
+def unqueued_record(pending: Dict[str, Any], ev: Event) -> Optional[Record]:
     """The view record for Claude Code's answer to a take-back in `pending` ({id: uuid}):
     whether it was in time (cancelled) or the message had already gone in."""
     r = ev.get("response") or {}
@@ -773,7 +794,7 @@ def unqueued_record(pending, ev):
     return {"k": "unqueued", "uuid": pending[r["request_id"]], "ok": bool((r.get("response") or {}).get("cancelled"))}
 
 
-def settings_change(msg):
+def settings_change(msg: Event) -> Optional[Tuple[Any, str, Any]]:
     """(request id, "model" | "effort", value) for the chat's request to change the model
     (set_model) or the effort (apply_flag_settings with effortLevel), else None."""
     if msg.get("type") != "control_request":
@@ -785,7 +806,7 @@ def settings_change(msg):
     return (msg.get("request_id"), "effort", level) if level else None
 
 
-def settings_record(pending, ev):
+def settings_record(pending: Dict[str, Tuple[str, Any]], ev: Event) -> Optional[Record]:
     """The view record once Claude Code accepted a change in `pending` ({id: (kind, value)}): the
     model it resolved, or the effort level. None for anything else, a refusal included."""
     r = ev.get("response") or {}
@@ -797,34 +818,43 @@ def settings_record(pending, ev):
     return {"k": "effort", "effort": value}
 
 
-def usage_info(ev):
+class UsageWindow(TypedDict):
+    """One usage window of a rate_limit_event, as usage.json has it."""
+    used: float          # the share used (utilization)
+    resets: Any          # resetsAt, as Claude Code gives it
+    status: Any
+
+
+def usage_info(ev: Event) -> Optional[Dict[str, UsageWindow]]:
     """The usage windows from a rate_limit_event ({"five_hour": {used, resets, status}, ...}), for
     the chat's usage line; None for other events or without any window's share."""
     if ev.get("type") != "rate_limit_event":
         return None
     windows = (ev.get("rate_limit_info") or {}).get("unifiedWindows") or {}
+    out: Dict[str, UsageWindow]
     out = {name: {"used": w["utilization"], "resets": w.get("resetsAt"), "status": w.get("status")}
            for name, w in windows.items() if isinstance(w, dict) and isinstance(w.get("utilization"), (int, float))}
     return out or None
 
 
-def view_generation(state):
+def view_generation(state: str) -> Optional[int]:
     """The view's generation (view.json), or None before its first rebuild."""
     try:
         with open(os.path.join(state, "view.json"), encoding="utf-8") as f:
-            return json.load(f).get("generation")
+            generation: Optional[int] = json.load(f).get("generation")
+            return generation
     except (OSError, ValueError, AttributeError):
         return None
 
 
-def start_over(view, records):
+def start_over(view: View, records: List[Record]) -> None:
     """Rebuilds the view from nothing but `records` (the bridge's start, say); the history follows."""
     view.reset()
     for rec in records:
         view.add(dict(rec))
 
 
-def compact(ev, view):
+def compact(ev: Event, view: View) -> None:
     """Adds what the chat shows from one claude event to the view."""
     t = ev.get("type")
     usage = usage_info(ev)
@@ -858,7 +888,7 @@ def compact(ev, view):
         view.stream(ev)
     elif t == "assistant":
         m = ev.get("message", {})
-        blocks = []
+        blocks: List[Dict[str, Any]] = []
         for b in m.get("content", []):
             if b.get("type") == "text":
                 blocks.append({"type": "text", "text": b.get("text", "")})
@@ -916,7 +946,7 @@ def compact(ev, view):
                   "reason": ev.get("terminal_reason"), "ms": ev.get("duration_ms"), "cost": ev.get("total_cost_usd")})
 
 
-def report(state, kind=None, msg=None):
+def report(state: str, kind: Optional[str] = None, msg: Optional[str] = None) -> None:
     """Herdr agent status: ESC ] 7501 ; state=… [:kind=…] :app=… [:msg=…] BEL."""
     fields = [f"state={state}"]
     if kind:
@@ -931,7 +961,7 @@ def report(state, kind=None, msg=None):
     write_status(state=state, kind=kind, msg=(msg or "")[:200] or None)
 
 
-def title(text):
+def title(text: str) -> None:
     """The terminal's title: what Herdr's agent lists name the chat by."""
     clean = " ".join("".join(c for c in text if c.isprintable() and c not in "\x07\x1b").split())[:60]
     sys.stdout.write(f"\x1b]2;{clean or 'Chat'}\x07")
@@ -939,13 +969,13 @@ def title(text):
     write_status(title=clean or "Chat")
 
 
-def say(text):
+def say(text: str) -> None:
     sys.stdout.write(f"\r\x1b[2K{text}")
     sys.stdout.flush()
 
 
-def view_records(state):
-    out = []
+def view_records(state: str) -> List[Record]:
+    out: List[Record] = []
     for name in sorted(n for n in os.listdir(state) if n.startswith("view-") and n.endswith(".jsonl")):
         with open(os.path.join(state, name), encoding="utf-8") as f:
             for line in f:
@@ -956,7 +986,7 @@ def view_records(state):
     return out
 
 
-def import_transcript(session, cwd, state, view):
+def import_transcript(session: str, cwd: str, state: str, view: View) -> int:
     """Rebuilds the view from ~/.claude/projects/<cwd as a key>/<session>.jsonl. Returns how many
     messages it took. Slash commands show as typed; the transcript's own bookkeeping (meta,
     sub-agents, command output, caveats) is skipped."""
@@ -990,7 +1020,7 @@ def import_transcript(session, cwd, state, view):
 LSTART = re.compile(r"^[A-Z][a-z]{2} [A-Z][a-z]{2} +\d{1,2} \d\d:\d\d:\d\d \d{4}$")
 
 
-def ps_info(pid):
+def ps_info(pid: int) -> Optional[Tuple[str, str]]:
     """(start time as `ps -o lstart` gives it in UTC, command name) of `pid`, or None."""
     try:
         r = subprocess.run(["ps", "-o", "lstart=,comm=", "-p", str(pid)], capture_output=True, text=True, timeout=5,
@@ -1001,7 +1031,7 @@ def ps_info(pid):
     return (" ".join(parts[:5]), " ".join(parts[5:])) if r.returncode == 0 and len(parts) > 5 else None
 
 
-def claude_alive(pid, proc_start=None, ps=ps_info):
+def claude_alive(pid: int, proc_start: Any = None, ps: Callable[[int], Optional[Tuple[str, str]]] = ps_info) -> bool:
     """Whether `pid` runs and is the Claude Code its registry entry describes. Its procStart (the
     start time as `ps -o lstart` gives it in UTC, Claude Code 2.1.332) tells a reused pid apart
     whatever the program is called; without one, the name must say claude or node (an npm install
@@ -1019,22 +1049,29 @@ def claude_alive(pid, proc_start=None, ps=ps_info):
     return any(n in comm.lower() for n in ("claude", "node"))
 
 
-def own_claude(state, pid):
+def own_claude(state: str, pid: int) -> bool:
     """Whether `pid` is the Claude Code this chat's own bridge started (its bridge.json's
     claude_pid): then a second bridge on the chat must leave it be."""
     try:
         with open(os.path.join(state, "bridge.json"), encoding="utf-8") as f:
-            return json.load(f).get("claude_pid") == pid
+            claude_pid: Optional[int] = json.load(f).get("claude_pid")
+            return claude_pid == pid
     except (OSError, ValueError, AttributeError):
         return False
 
 
-def session_holders(session, sessions_dir, alive=claude_alive):
+class SessionHolder(TypedDict):
+    """A live Claude Code process registered on a session."""
+    pid: int
+    entrypoint: Optional[str]   # "cli" (the terminal app) or "sdk-cli" (headless)
+
+
+def session_holders(session: str, sessions_dir: str, alive: Callable[[int, Any], bool] = claude_alive) -> List[SessionHolder]:
     """The live Claude Code processes registered on `session` in its registry
     (~/.claude/sessions/<pid>.json), as [{pid, entrypoint}] ("cli": the terminal app; "sdk-cli":
     headless, a chat; both register with kind "interactive"). Two processes on one session both write its
     transcript, and Claude Code doesn't stop that (ChmaraX/herdr-chat's finding)."""
-    out: List[Dict[str, Any]] = []
+    out: List[SessionHolder] = []
     try:
         names = os.listdir(sessions_dir)
     except OSError:
@@ -1053,7 +1090,16 @@ def session_holders(session, sessions_dir, alive=claude_alive):
     return out
 
 
-def stop_background(claude_bin, session, cwd, env):
+class BackgroundNote(TypedDict):
+    """stop_background's note record (k "bridge" once in the view)."""
+    event: str           # "stopped-background" or "stop-background-failed"
+    session: str
+    id: Optional[str]    # the background session's short id
+    code: Optional[int]  # `claude`'s exit code
+    text: str            # what it said
+
+
+def stop_background(claude_bin: str, session: str, cwd: str, env: Mapping[str, str]) -> Optional[BackgroundNote]:
     """Stop a background copy of `session` with `claude stop`, and say what came of it.
 
     Claude Code keeps a session running in the background once its terminal tab closes (as it does
@@ -1068,7 +1114,7 @@ def stop_background(claude_bin, session, cwd, env):
     "stopped-background" or "stop-background-failed", with the short `id` (None when the listing
     failed), Claude Code's exit code (None when it couldn't run or took too long) and its message.
     """
-    def run(*args):
+    def run(*args: str) -> Tuple[Optional[int], str, str]:
         try:
             r = subprocess.run([claude_bin, *args], cwd=cwd, env=env, capture_output=True, text=True,
                                timeout=15, stdin=subprocess.DEVNULL)
@@ -1076,7 +1122,7 @@ def stop_background(claude_bin, session, cwd, env):
             return None, "", str(e)
         return r.returncode, r.stdout, "\n".join(s.strip() for s in (r.stdout, r.stderr) if s.strip())[-1000:]
 
-    def failed(short, code, text):
+    def failed(short: Optional[str], code: Optional[int], text: str) -> BackgroundNote:
         return {"event": "stop-background-failed", "session": session, "id": short, "code": code, "text": text}
 
     code, out, text = run("agents", "--json")
@@ -1802,7 +1848,7 @@ def dictate(argv: List[str], root: str) -> int:
         return 1
 
 
-def main():
+def main() -> int:
     # First, before any subcommand: the chat's files (recordings too) are its owner's alone (audit M2).
     os.umask(0o077)
     # bridge.py --dictate start|stop|cancel <dir> <id>: hold-Space dictation (see above).
@@ -1841,7 +1887,7 @@ def main():
     view = View(a.state)
     STATUS["path"] = os.path.join(a.state, "status.json")
 
-    def note(obj):
+    def note(obj: Mapping[str, Any]) -> None:
         """A line of our own, in the raw log and the view (k "bridge")."""
         events.write(json.dumps({"type": "bridge", **obj}))
         view.add({"k": "bridge", **obj})
@@ -1902,12 +1948,12 @@ def main():
     # What a rebuilt view starts with (an Antigravity conversation imported: history_replay).
     opening = [{"k": "bridge", **started}] + ([{"k": "effort", "effort": a.effort}] if a.effort else [])
     shells = Shells(view, a.cwd, env)  # the person's ! commands
-    changes: Dict[str, Any] = {}  # the chat's model / effort requests waiting for Claude Code's answer
+    changes: Dict[str, Tuple[str, Any]] = {}  # the chat's model / effort requests waiting for Claude Code's answer
     # The turn: whether Claude Code reports session states (then idle, not result, ends a turn),
     # whether one runs, and when the last one ended (for the stop watchdog).
     turn: Dict[str, Any] = {"states": False, "running": False, "ended": None}
     takebacks: Dict[str, Any] = {}  # the chat's take-back requests waiting for Claude Code's answer: {id: uuid}
-    remotes: Dict[str, Any] = {}    # the chat's Remote Control requests waiting for Claude Code's answer: {id: on}
+    remotes: Dict[str, bool] = {}   # the chat's Remote Control requests waiting for Claude Code's answer: {id: on}
     # Named after its first message, once there is one (an imported or resumed chat has it already).
     first = next((r.get("text") for r in view_records(a.state) if r.get("k") == "user" and r.get("text")), None)
     title(first or "Chat")
@@ -1917,7 +1963,7 @@ def main():
 
     lock = threading.Lock()
 
-    def to_claude(line):
+    def to_claude(line: str) -> None:
         with lock:
             try:
                 pipe(claude.stdin).write(line.rstrip("\n") + "\n")
@@ -1927,7 +1973,7 @@ def main():
 
     tasks = TaskOutput(a.state, to_claude)
 
-    def read_out():
+    def read_out() -> None:
         for line in pipe(claude.stdout):
             try:
                 ev = json.loads(line)
@@ -1992,7 +2038,7 @@ def main():
                     report("done")
                     say("herdr-chat · ready")
 
-    def read_err():
+    def read_err() -> None:
         for line in pipe(claude.stderr):
             note({"event": "stderr", "text": line.rstrip("\n")})
 
@@ -2003,7 +2049,7 @@ def main():
 
     stopping = {"now": False}
 
-    def stop(_sig, _frame):
+    def stop(_sig: int, _frame: Optional[FrameType]) -> None:
         stopping["now"] = True
 
     signal.signal(signal.SIGTERM, stop)
@@ -2050,20 +2096,20 @@ def main():
                         and turn["running"]:
                     # Stop: if Claude Code hasn't ended the turn after INTERRUPT_GRACE, end Claude
                     # Code (the chat then offers Resume) rather than leave the chat stuck.
-                    def watch(sent):
+                    def watch(sent: float) -> None:
                         time.sleep(INTERRUPT_GRACE)
                         if interrupt_overdue(sent, turn["ended"], time.time()) and claude.poll() is None:
                             note({"event": "error", "message": f"{agent} didn't stop within {INTERRUPT_GRACE:.0f} s, so it was ended. Resume to go on."})
                             claude.kill()
                     threading.Thread(target=watch, args=(time.time(),), daemon=True).start()
-                elif take_back(msg):
-                    rid, uid = take_back(msg)
+                elif back := take_back(msg):
+                    rid, uid = back
                     takebacks[rid] = uid
-                elif settings_change(msg):
-                    rid, kind, value = settings_change(msg)
+                elif change := settings_change(msg):
+                    rid, kind, value = change
                     changes[rid] = (kind, value)
-                elif remote_change(msg):
-                    rid, enabled = remote_change(msg)
+                elif toggle := remote_change(msg):
+                    rid, enabled = toggle
                     remotes[rid] = enabled
                 elif msg.get("type") == "control_response":
                     # The person answered a permission request: record it for the view.

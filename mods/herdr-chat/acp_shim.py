@@ -33,7 +33,7 @@ import subprocess  # nosec B404: argument lists only, never a shell
 import sys
 import threading
 import time
-from typing import IO, Any, Dict, Optional
+from typing import IO, Any, Callable, Dict, List, Optional, Protocol, Tuple, TypedDict
 
 KEYCHAIN_SERVICE = "gemini-api-key"
 # The chat's permission modes (Claude Code's names) and agy's.
@@ -52,14 +52,68 @@ REFUSED = re.compile(r"Error 403\b.*PERMISSION_DENIED", re.S)
 REFUSED_FILE = "antigravity-refused.json"  # beside the chats' folders: {model: unix time refused}
 REFUSED_FOR = 7 * 24 * 3600                # then tried again (access can be granted)  # the bridge's initialize request (bridge.py)
 
+# Events and messages are JSON objects: Claude Code's stream-json and ACP's JSON-RPC, arbitrary shapes.
+Event = Dict[str, Any]
+# A JSON-RPC reply's handler: (result, error), either may be None.
+OnReply = Callable[[Any, Any], None]
 
-def chat_mode(acp_mode):
+
+class AcpBlock(TypedDict, total=False):
+    """An ACP content block of a prompt: text, image or resource_link (each has some of the keys)."""
+    type: str
+    text: str
+    mimeType: Optional[str]
+    data: Optional[str]
+    uri: str
+    name: str
+
+
+class Model(TypedDict):
+    """One of agy's models, as the chat lists it."""
+    value: str
+    label: str
+    description: str
+
+
+class Command(TypedDict):
+    """One of agy's slash commands, as the chat lists it."""
+    name: str
+    description: str
+    hint: str
+
+
+class Turn(TypedDict):
+    """The prompt running: when it started, the message's content, whether it was sent again."""
+    started: float
+    content: Any
+    retried: bool
+
+
+class Block(TypedDict):
+    """A block of the message being streamed: its type ("text" or "thinking") and text so far."""
+    type: str
+    text: str
+
+
+class Live(TypedDict):
+    """The assistant message being streamed."""
+    id: str
+    blocks: List[Block]
+
+
+class Reply(Protocol):
+    """Answers one of the agent's requests: reply(id, result=None, error=None)."""
+    def __call__(self, rid: Any, result: Any = None, error: Any = None) -> None: ...
+
+
+def chat_mode(acp_mode: Optional[str]) -> str:
     return CHAT_MODES.get(acp_mode or "default", "default")
 
 
-def file_links(text, cwd):
+def file_links(text: Optional[str], cwd: str) -> List[AcpBlock]:
     """ACP resource_link blocks for the files the text names with @ (only files that exist)."""
-    links, seen = [], set()
+    links: List[AcpBlock] = []
+    seen = set()
     for m in FILE_REF.finditer(text or ""):
         # A bare @path may end a sentence ("see @a.txt,"): without the punctuation if that's the file.
         cands = [m.group(1).replace('\\"', '"')] if m.group(1) else [m.group(2), m.group(2).rstrip(".,;:!?)]}'\"")]
@@ -72,9 +126,10 @@ def file_links(text, cwd):
     return links
 
 
-def prompt_blocks(content, cwd):
+def prompt_blocks(content: Any, cwd: str) -> List[AcpBlock]:
     """A chat message's content (a string, or Claude's content blocks) as ACP content blocks."""
-    blocks, text = [], []
+    blocks: List[AcpBlock] = []
+    text: List[str] = []
     if isinstance(content, str):
         text.append(content)
     else:
@@ -87,12 +142,13 @@ def prompt_blocks(content, cwd):
                 s = b["source"]
                 blocks.append({"type": "image", "mimeType": s.get("media_type"), "data": s.get("data")})
     joined = "\n".join(t for t in text if t)
-    return ([{"type": "text", "text": joined}] if joined else []) + blocks + file_links(joined, cwd)
+    first: List[AcpBlock] = [{"type": "text", "text": joined}] if joined else []
+    return first + blocks + file_links(joined, cwd)
 
 
-def result_text(update):
+def result_text(update: Event) -> str:
     """The text of a finished tool call: its content (text, diffs as the new text), else its raw output."""
-    parts = []
+    parts: List[str] = []
     for c in update.get("content") or []:
         if not isinstance(c, dict):
             continue
@@ -107,10 +163,10 @@ def result_text(update):
     return text if len(text) <= RESULT_TEXT else text[:RESULT_TEXT]
 
 
-def tool_use(update):
+def tool_use(update: Event) -> Tuple[str, Event]:
     """(name, input) for a tool call, named as the chat names Claude Code's tools where the kind
     says what it is; anything else keeps agy's title (the chat shows it with a wrench)."""
-    raw = update.get("rawInput") if isinstance(update.get("rawInput"), dict) else {}
+    raw: Event = update["rawInput"] if isinstance(update.get("rawInput"), dict) else {}
     locs = [x.get("path") for x in update.get("locations") or [] if isinstance(x, dict) and x.get("path")]
     kind, title = update.get("kind"), update.get("title") or update.get("name") or "Tool"
     if kind == "read" and locs:
@@ -132,36 +188,37 @@ class Translator:
     to the bridge; `request(method, params, on_reply)` and `notify(method, params)` and
     `reply(id, result=None, error=None)` speak to the agent. Thread-safe: calls hold `lock`."""
 
-    def __init__(self, session, cwd, state, emit, request, notify, reply):
+    def __init__(self, session: str, cwd: str, state: Optional[str], emit: Callable[[Event], None],
+                 request: Callable[[str, Event, OnReply], None], notify: Callable[[str, Event], None], reply: Reply) -> None:
         self.session, self.cwd, self.state = session, cwd, state
         self.emit, self.request, self.notify, self.reply = emit, request, notify, reply
         self.lock = threading.RLock()
-        self.acp = None           # the agent's session id
+        self.acp: Optional[str] = None  # the agent's session id
         self.ready = False        # the session is open (messages wait until then)
         self.loading = False      # session/load replays the history: not shown again,
         self.importing = False    # unless it is new to the chat (a conversation of agy's terminal app)
         self.said = ""            # a replayed user message, in chunks
         self.replaying = False    # the import began (the chat's view was told to start over)
-        self.waiting = []         # chat messages that came before the session was ready
-        self.queue = []           # user messages waiting for the turn to end
-        self.turn: Optional[Dict[str, Any]] = None  # {"started": time} while a prompt runs
-        self.live: Optional[Dict[str, Any]] = None  # the assistant message being streamed: {"id", "blocks"}
+        self.waiting: List[Event] = []  # chat messages that came before the session was ready
+        self.queue: List[Event] = []    # user messages waiting for the turn to end
+        self.turn: Optional[Turn] = None  # while a prompt runs
+        self.live: Optional[Live] = None  # the assistant message being streamed
         self.n = 0                # message counter, for ids
-        self.tools = {}           # toolCallId -> True once its result went out
-        self.permissions = {}     # chat request id -> (agent request id, options)
+        self.tools: Dict[str, bool] = {}  # toolCallId -> True once its result went out
+        self.permissions: Dict[str, Tuple[Any, List[Event]]] = {}  # chat request id -> (agent request id, options)
         self.mode = "default"     # agy's mode id
-        self.model = None         # agy's model value
-        self.effort = None        # agy's thinking level
-        self.models = []          # [{value, label, description}]
-        self.efforts = []         # agy's thinking levels
-        self.commands = []        # [{name, description, hint}]
-        self.init_request = None  # the bridge's initialize request id, answered once ready
-        self.default_model = None # agy's own model for the key (session/new's), the fallback
+        self.model: Optional[str] = None   # agy's model value
+        self.effort: Optional[str] = None  # agy's thinking level
+        self.models: List[Model] = []
+        self.efforts: List[str] = []       # agy's thinking levels
+        self.commands: List[Command] = []
+        self.init_request: Any = None      # the bridge's initialize request id, answered once ready
+        self.default_model: Optional[str] = None  # agy's own model for the key (session/new's), the fallback
         self.refused = self.load_refused()  # models Google refused for the key: {model: time}
 
     # ---- the session ---------------------------------------------------------------------------
 
-    def opened(self, result, loaded=False, announce=True):
+    def opened(self, result: Event, loaded: bool = False, announce: bool = True) -> None:
         """The agent's answer to session/new or session/load: its id, modes, models and levels.
         Then the chat hears of the session (announce), unless start settings come first."""
         with self.lock:
@@ -188,7 +245,7 @@ class Translator:
             if announce:
                 self.announce()
 
-    def announce(self):
+    def announce(self) -> None:
         """The session is ready: init (with the mode and model in use), idle, the commands and
         models, and the messages that waited."""
         with self.lock:
@@ -206,10 +263,10 @@ class Translator:
 
     # ---- models Google refuses for the key ----------------------------------------------------------
 
-    def refused_path(self):
+    def refused_path(self) -> Optional[str]:
         return os.path.join(os.path.dirname(os.path.abspath(self.state)), REFUSED_FILE) if self.state else None
 
-    def load_refused(self):
+    def load_refused(self) -> Dict[str, float]:
         try:
             with open(self.refused_path() or "", encoding="utf-8") as f:
                 data = json.load(f)
@@ -219,7 +276,7 @@ class Translator:
         return {m: t for m, t in data.items() if isinstance(t, (int, float)) and now - t < REFUSED_FOR} \
             if isinstance(data, dict) else {}
 
-    def save_refused(self):
+    def save_refused(self) -> None:
         path = self.refused_path()
         if not path:
             return
@@ -231,7 +288,7 @@ class Translator:
         except OSError as e:
             sys.stderr.write(f"acp_shim: couldn't save {path}: {e}\n")
 
-    def usable(self, model):
+    def usable(self, model: Optional[str]) -> Optional[str]:
         """`model` unless Google refused it for the key; then agy's own, else the first not refused."""
         offered = [m["value"] for m in self.models]
         if model and model not in self.refused:
@@ -241,10 +298,10 @@ class Translator:
                 return cand
         return None
 
-    def label(self, model):
+    def label(self, model: Optional[str]) -> Optional[str]:
         return next((m["label"] for m in self.models if m["value"] == model), model)
 
-    def save(self):
+    def save(self) -> None:
         if not self.state or not self.acp:
             return
         tmp = os.path.join(self.state, "acp.json.tmp")
@@ -253,7 +310,7 @@ class Translator:
             json.dump({"sessionId": self.acp, "model": self.model, "mode": self.mode}, f)
         os.replace(tmp, os.path.join(self.state, "acp.json"))
 
-    def answer_init(self):
+    def answer_init(self) -> None:
         """The bridge's initialize: the commands and models (with thinking levels), as Claude Code
         answers it (bridge.py's save_commands and save_models read this)."""
         efforts = [e for e in ("low", "medium", "high", "xhigh") if e in self.efforts]
@@ -264,7 +321,7 @@ class Translator:
 
     # ---- from the chat ---------------------------------------------------------------------------
 
-    def from_chat(self, msg):
+    def from_chat(self, msg: Event) -> None:
         with self.lock:
             if not self.ready:
                 if msg.get("type") == "control_request" and (msg.get("request") or {}).get("subtype") == "initialize":
@@ -282,7 +339,7 @@ class Translator:
             elif t == "control_request":
                 self.control(msg.get("request_id"), msg.get("request") or {})
 
-    def control(self, rid, req):
+    def control(self, rid: Any, req: Event) -> None:
         sub = req.get("subtype")
         if sub == "initialize":
             self.init_request = rid
@@ -294,9 +351,9 @@ class Translator:
                     self.withdraw(chat_id)
             self.ok(rid)
         elif sub == "set_permission_mode":
-            mode = MODES.get(req.get("mode"), "default")
+            mode = MODES.get(req.get("mode") or "", "default")
 
-            def done(result, error):
+            def done(result: Any, error: Any) -> None:
                 if error:
                     return self.refuse(rid, error)
                 self.mode = mode
@@ -320,12 +377,13 @@ class Translator:
         else:
             self.refuse(rid, {"message": f"Not available with Antigravity: {sub}"})
 
-    def start_settings(self, mode, model, effort, done=None):
+    def start_settings(self, mode: Optional[str], model: Optional[str], effort: Optional[str],
+                       done: Optional[Callable[[], None]] = None) -> None:
         """A new chat's mode, model and level (the chat's last choices), then `done` (announce:
         the chat's init then shows what is in use). One that agy refuses is skipped quietly (agy
         1.5.21 refuses "auto" where its terminal sandbox isn't rolled out, 2026-12-02); only a
         change the person makes reports a refusal."""
-        steps = []
+        steps: List[Tuple[str, Event, str, str]] = []
         acp_mode = MODES.get(mode or "default", "default")
         if acp_mode != self.mode:
             steps.append(("session/set_mode", {"sessionId": self.acp, "modeId": acp_mode}, "mode", acp_mode))
@@ -337,7 +395,7 @@ class Translator:
                 steps.append(("session/set_config_option", {"sessionId": self.acp, "configId": config, "value": value}, config, value))
         left = {"n": len(steps)}
 
-        def settled(result, error, what, value):
+        def settled(result: Any, error: Any, what: str, value: str) -> None:
             if error:
                 sys.stderr.write(f"acp_shim: start {what} {value} refused: {error}\n")
             elif what == "mode":
@@ -349,13 +407,16 @@ class Translator:
             left["n"] -= 1
             if left["n"] == 0 and done:
                 done()
+
+        def settled_as(what: str, value: str) -> OnReply:  # binds the step's values (a lambda's defaults can't be typed)
+            return lambda r, e: settled(r, e, what, value)
         for method, params, what, value in steps:
-            self.request(method, params, lambda r, e, what=what, value=value: settled(r, e, what, value))
+            self.request(method, params, settled_as(what, value))
         if not steps and done:
             done()
 
-    def set_option(self, rid, config, value, response):
-        def done(result, error):
+    def set_option(self, rid: Any, config: str, value: Optional[str], response: Event) -> None:
+        def done(result: Any, error: Any) -> None:
             if error:
                 return self.refuse(rid, error)
             if config == "model":
@@ -366,14 +427,14 @@ class Translator:
             self.ok(rid, response)
         self.request("session/set_config_option", {"sessionId": self.acp, "configId": config, "value": value}, done)
 
-    def ok(self, rid, response=None):
+    def ok(self, rid: Any, response: Optional[Event] = None) -> None:
         self.emit({"type": "control_response", "response": {"subtype": "success", "request_id": rid, "response": response or {}}})
 
-    def refuse(self, rid, error):
+    def refuse(self, rid: Any, error: Any) -> None:
         message = error.get("message") if isinstance(error, dict) else str(error)
         self.emit({"type": "control_response", "response": {"subtype": "error", "request_id": rid, "error": message or "Antigravity refused"}})
 
-    def next_prompt(self):
+    def next_prompt(self) -> None:
         """Sends the next waiting message as a prompt (a /clear starts a new session instead)."""
         if not self.queue:
             return
@@ -387,15 +448,15 @@ class Translator:
         self.emit({"type": "system", "subtype": "session_state_changed", "state": "running"})
         self.send_prompt()
 
-    def send_prompt(self):
+    def send_prompt(self) -> None:
         if self.turn is None:  # only ever called with a turn running
             return
         self.request("session/prompt", {"sessionId": self.acp, "prompt": prompt_blocks(self.turn["content"], self.cwd)},
                      self.prompt_done)
 
-    def prompt_done(self, result, error):
+    def prompt_done(self, result: Any, error: Any) -> None:
         with self.lock:
-            said = "".join(b["text"] for b in (self.live or {}).get("blocks", []) if b["type"] == "text")
+            said = "".join(b["text"] for b in (self.live["blocks"] if self.live else []) if b["type"] == "text")
             self.flush()
             if not error and self.turn and self.model and (result or {}).get("stopReason") == "end_turn":
                 if REFUSED.search(said):
@@ -403,7 +464,7 @@ class Translator:
                         return  # sent again on another model: the turn goes on
                 elif self.refused.pop(self.model, None):
                     self.save_refused()  # it answers now: no longer marked
-            started = (self.turn or {}).get("started", time.time())
+            started = self.turn["started"] if self.turn else time.time()
             self.turn = None
             for chat_id in list(self.permissions):
                 self.withdraw(chat_id)
@@ -419,12 +480,12 @@ class Translator:
             self.emit({"type": "system", "subtype": "session_state_changed", "state": "idle"})
             self.next_prompt()
 
-    def model_refused(self):
+    def model_refused(self) -> bool:
         """Google refused the turn's model for the key: marked (for this and later chats), and the
         message sent again once on a model not refused. Returns whether it was."""
-        if self.turn is None:  # no turn: nothing to send again
-            return False
         refused = self.model
+        if self.turn is None or refused is None:  # no turn (or no model): nothing to send again
+            return False
         self.refused[refused] = time.time()
         self.save_refused()
         alt = self.usable(None)
@@ -438,7 +499,7 @@ class Translator:
                    f"Google refused {self.label(refused)} for your Gemini API key (403), though Antigravity lists "
                    f"it. Switched to {self.label(alt)} and sent your message again."}})
 
-        def switched(_result, error):
+        def switched(_result: Any, error: Any) -> None:
             with self.lock:
                 if error:
                     self.refuse("acp-model", error)
@@ -450,9 +511,9 @@ class Translator:
         self.request("session/set_config_option", {"sessionId": self.acp, "configId": "model", "value": alt}, switched)
         return True
 
-    def clear(self):
+    def clear(self) -> None:
         """/clear: a new agy session in the same folder; the chat starts its view over."""
-        def done(result, error):
+        def done(result: Any, error: Any) -> None:
             if error:
                 return self.refuse("acp-clear", error)
             self.emit({"type": "conversation_reset", "trigger": "clear"})
@@ -463,7 +524,7 @@ class Translator:
         self.ready = False
         self.request("session/new", {"cwd": self.cwd, "mcpServers": []}, done)
 
-    def restore(self):
+    def restore(self) -> None:
         """After a /clear: the mode, model and level the chat had (a new session starts with agy's)."""
         mode, model, effort = self.mode, self.model, self.effort
         if mode and mode != "default":
@@ -472,7 +533,7 @@ class Translator:
             if value:
                 self.request("session/set_config_option", {"sessionId": self.acp, "configId": config, "value": value}, lambda r, e: None)
 
-    def answered(self, resp):
+    def answered(self, resp: Event) -> None:
         """The person answered a permission card: the chosen option goes back to the agent."""
         chat_id = resp.get("request_id")
         if chat_id not in self.permissions:
@@ -490,7 +551,7 @@ class Translator:
         else:
             self.reply(agent_id, {"outcome": {"outcome": "selected", "optionId": option.get("optionId")}})
 
-    def withdraw(self, chat_id):
+    def withdraw(self, chat_id: str) -> None:
         """A permission card the turn no longer waits for (a stop, or the turn ended)."""
         agent_id, _ = self.permissions.pop(chat_id)
         self.reply(agent_id, {"outcome": {"outcome": "cancelled"}})
@@ -498,7 +559,7 @@ class Translator:
 
     # ---- from the agent ------------------------------------------------------------------------
 
-    def from_agent_request(self, agent_id, method, params):
+    def from_agent_request(self, agent_id: Any, method: str, params: Event) -> None:
         with self.lock:
             if method == "session/request_permission":
                 call = params.get("toolCall") or {}
@@ -513,7 +574,7 @@ class Translator:
             else:
                 self.reply(agent_id, None, {"code": -32601, "message": f"Method not supported: {method}"})
 
-    def from_agent_update(self, update):
+    def from_agent_update(self, update: Event) -> None:
         with self.lock:
             if self.loading and not self.importing:
                 return  # the history of a loaded session: the chat already shows it
@@ -554,7 +615,7 @@ class Translator:
                 self.save()
                 self.emit({"type": "system", "subtype": "status", "permissionMode": chat_mode(self.mode)})
 
-    def tool_update(self, update):
+    def tool_update(self, update: Event) -> None:
         cid = update.get("toolCallId")
         if update.get("status") not in ("completed", "failed") or not cid or self.tools.get(cid):
             return
@@ -564,13 +625,13 @@ class Translator:
             {"type": "tool_result", "tool_use_id": cid, "content": result_text(update),
              "is_error": update.get("status") == "failed"}]}, "parent_tool_use_id": None})
 
-    def replayed_user(self):
+    def replayed_user(self) -> None:
         """A replayed user message, whole, once something else follows it."""
         if self.said:
             self.emit({"type": "user", "message": {"role": "user", "content": self.said}})
             self.said = ""
 
-    def stream(self, block_type, text):
+    def stream(self, block_type: str, text: str) -> None:
         """A chunk of text or thinking: streamed to the chat's live message as Claude Code does
         (replayed history is only gathered: it shows whole, see flush)."""
         quiet = self.loading
@@ -591,7 +652,7 @@ class Translator:
         delta = {"type": "text_delta", "text": text} if block_type == "text" else {"type": "thinking_delta", "thinking": text}
         self.emit({"type": "stream_event", "event": {"type": "content_block_delta", "index": len(blocks) - 1, "delta": delta}})
 
-    def flush(self):
+    def flush(self) -> None:
         """The streamed message, whole, as an assistant message (it replaces the live one)."""
         if not self.live:
             return
@@ -604,7 +665,7 @@ class Translator:
 
 # ---- the process ---------------------------------------------------------------------------------
 
-def api_key(env, security="/usr/bin/security"):
+def api_key(env: Dict[str, str], security: str = "/usr/bin/security") -> Optional[str]:
     """The Gemini API key: $GEMINI_API_KEY, else the Keychain item (macOS), else None."""
     if env.get("GEMINI_API_KEY"):
         return env["GEMINI_API_KEY"]
@@ -619,7 +680,7 @@ def api_key(env, security="/usr/bin/security"):
     return key if r.returncode == 0 and key else None
 
 
-def find_agy(path, home):
+def find_agy(path: Optional[str], home: str) -> Optional[str]:
     for d in [p for p in (path or "").split(os.pathsep) if p] + [os.path.join(home, ".local", "bin")]:
         cand = os.path.join(d, "agy")
         if os.path.isfile(cand) and os.access(cand, os.X_OK):
@@ -627,15 +688,16 @@ def find_agy(path, home):
     return shutil.which("agy")
 
 
-def saved_session(state):
+def saved_session(state: str) -> Optional[str]:
     try:
         with open(os.path.join(state, "acp.json"), encoding="utf-8") as f:
-            return json.load(f).get("sessionId")
+            sid: Optional[str] = json.load(f).get("sessionId")
+            return sid
     except (OSError, ValueError, AttributeError):
         return None
 
 
-def session_to_load(state, resume, conversation):
+def session_to_load(state: str, resume: bool, conversation: Optional[str]) -> Optional[str]:
     """The session to reopen: a conversation of agy's terminal app the chat takes over, else on
     --resume the chat's own (acp.json), else none (a new one)."""
     return conversation or (saved_session(state) if resume else None)
@@ -652,15 +714,15 @@ def pipe(stream: Optional[IO[str]]) -> IO[str]:
 class Agent:
     """The ACP agent process and its JSON-RPC: requests with replies, notifications, its requests."""
 
-    def __init__(self, argv, cwd, env):
+    def __init__(self, argv: List[str], cwd: str, env: Dict[str, str]) -> None:
         self.proc = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                      stderr=subprocess.PIPE, text=True, bufsize=1, encoding="utf-8")
         self.lock = threading.Lock()
-        self.pending = {}
+        self.pending: Dict[int, OnReply] = {}
         self.next_id = 0
         self.translator: Any = None  # the Translator, set once it exists (it needs this Agent's methods)
 
-    def write(self, obj):
+    def write(self, obj: Event) -> None:
         with self.lock:
             try:
                 pipe(self.proc.stdin).write(json.dumps(obj) + "\n")
@@ -668,25 +730,25 @@ class Agent:
             except (BrokenPipeError, ValueError):
                 pass
 
-    def request(self, method, params, on_reply):
+    def request(self, method: str, params: Event, on_reply: OnReply) -> None:
         with self.lock:
             self.next_id += 1
             rid = self.next_id
             self.pending[rid] = on_reply
         self.write({"jsonrpc": "2.0", "id": rid, "method": method, "params": params})
 
-    def notify(self, method, params):
+    def notify(self, method: str, params: Event) -> None:
         self.write({"jsonrpc": "2.0", "method": method, "params": params})
 
-    def reply(self, rid, result=None, error=None):
-        msg = {"jsonrpc": "2.0", "id": rid}
+    def reply(self, rid: Any, result: Any = None, error: Any = None) -> None:
+        msg: Event = {"jsonrpc": "2.0", "id": rid}
         if error is not None:
             msg["error"] = error
         else:
             msg["result"] = result
         self.write(msg)
 
-    def read(self):
+    def read(self) -> None:
         for line in pipe(self.proc.stdout):
             try:
                 msg = json.loads(line)
@@ -707,7 +769,7 @@ class Agent:
                         sys.stderr.write(f"acp_shim: {e}\n")
 
 
-def main():
+def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--state", required=True)
     ap.add_argument("--session", required=True)
@@ -723,12 +785,12 @@ def main():
 
     out_lock = threading.Lock()
 
-    def emit(ev):
+    def emit(ev: Event) -> None:
         with out_lock:
             sys.stdout.write(json.dumps(ev, ensure_ascii=False) + "\n")
             sys.stdout.flush()
 
-    def fail(message):
+    def fail(message: str) -> int:
         emit({"type": "control_response", "response": {"subtype": "error", "request_id": "acp-start", "error": message}})
         return 1
 
@@ -748,13 +810,13 @@ def main():
     agent.translator = t
     threading.Thread(target=agent.read, daemon=True).start()
 
-    def errors():
+    def errors() -> None:
         for line in pipe(agent.proc.stderr):
             sys.stderr.write(line)
             sys.stderr.flush()
     threading.Thread(target=errors, daemon=True).start()
 
-    def after_open(result, error, loaded=False):
+    def after_open(result: Any, error: Any, loaded: bool = False) -> None:
         if error:
             message = error.get("message") if isinstance(error, dict) else str(error)
             if loaded:  # the saved session is gone: a new one, and the chat says so
@@ -768,7 +830,7 @@ def main():
         t.opened(result, loaded=loaded, announce=False)
         t.start_settings(a.mode, a.model, a.effort, done=t.announce)
 
-    def authenticated(_result, error):
+    def authenticated(_result: Any, error: Any) -> None:
         if error:
             fail(f"Antigravity refused the Gemini API key: {error.get('message') if isinstance(error, dict) else error}")
             agent.proc.terminate()
@@ -781,7 +843,7 @@ def main():
         else:
             agent.request("session/new", {"cwd": a.cwd, "mcpServers": []}, after_open)
 
-    def initialized(_result, error):
+    def initialized(_result: Any, error: Any) -> None:
         if error:
             fail(f"Antigravity didn't start: {error.get('message') if isinstance(error, dict) else error}")
             agent.proc.terminate()

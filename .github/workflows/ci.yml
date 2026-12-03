@@ -51,8 +51,10 @@ jobs:
           python-version: "3.12"
       - run: python -m pip install --require-hashes -r requirements-ci.txt
       - run: ruff check mods tests
-      # --check-untyped-defs: without it mypy skips the body of every function that has no
-      # annotations, most of the bridge's and all of the shim's (audit 2026-12-03, M2).
+      # The bridge and the shim are fully annotated: --strict keeps them so. The tests aren't, so
+      # --check-untyped-defs there: without it mypy skips the body of every function that has no
+      # annotations (audit 2026-12-03, M2).
+      - run: mypy --strict mods/herdr-chat/bridge.py mods/herdr-chat/acp_shim.py
       - run: mypy --check-untyped-defs mods/herdr-chat/bridge.py mods/herdr-chat/acp_shim.py tests/test_bridge.py tests/test_acp_shim.py tests/test_install.py
       - run: shellcheck scripts/install.sh
   workflows:
