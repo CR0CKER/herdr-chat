@@ -1,6 +1,6 @@
 # Claude Chat View
 
-Last updated: 2026-12-02 05:22 PM CET
+Last updated: 2026-12-03 11:59 AM CET
 
 [![CI](https://github.com/CR0CKER/herdr-chat/actions/workflows/ci.yml/badge.svg)](https://github.com/CR0CKER/herdr-chat/actions/workflows/ci.yml)
 [![License: Apache-2.0](https://img.shields.io/github/license/CR0CKER/herdr-chat)](LICENSE)
@@ -26,7 +26,8 @@ Claude Chat View is unofficial. It is not affiliated with Anthropic or Herdr.
   fold into one line ("Used 15 tools · thought twice"; the last three stay open while Claude
   works); each opens down to every call. A chat's tab keeps the conversation's name. Any part of a reply, a code box, a
   tool's input and output or Claude's thinking can be selected and copied (one box at a time;
-  table cells and diffs can't be selected yet). A command that runs for more than a few seconds
+  table cells and diffs can't be selected yet). In a table, a cell under the pointer shows a Copy
+  button in its corner, and Copy table over the table's top right corner copies all of it (tab-separated, so it pastes into a spreadsheet as a grid). A command that runs for more than a few seconds
   shows its last lines under its row while it runs.
 - **Cards for what needs you.** A permission request shows what Claude wants to do, with Allow,
   Allow for this chat and Decline. A question with options (AskUserQuestion) shows one question at
