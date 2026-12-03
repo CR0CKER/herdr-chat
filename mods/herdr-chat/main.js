@@ -669,6 +669,8 @@ function keyBindings(platform) {
     : [{ keystroke: "alt-enter", action: "herdr-chat-queue", context: `${ctx} > ${c}` }];
   return [
   { keystroke: "shift-tab", action: "herdr-chat-cycle-mode", context: "HerdrChat" },
+  // Esc closes the "/" menu even when the keyboard is elsewhere in the chat (after a command, say).
+  { keystroke: "escape", action: "herdr-chat-slash-close", context: "HerdrChat" },
   ...["Input", "TextArea", "Textarea", "Editor"].flatMap((c) => [
     { keystroke: "shift-tab", action: "herdr-chat-cycle-mode", context: `HerdrChatComposer > ${c}` },
     ...enter(c, "HerdrChatComposer"),
@@ -1577,6 +1579,10 @@ export default class Chat extends View {
   slashList() {
     // /resume's picker: earlier conversations in place of commands, until one is chosen or Esc.
     if (this.picker) return this.picker.items.length ? this.picker.items : null;
+    // The field's own text wins: set_value from code fires no "change", and a stale slashText kept
+    // the menu open over an empty composer.
+    const now = this.input?.value?.();
+    if (typeof now === "string" && now !== this.slashText) { this.slashText = now; this.slashSel = 0; this.slashTop = 0; }
     const v = this.slashText;
     // Names only from the session's start (system/init) until the bridge has asked for descriptions
     // (a bridge started by an older version of this mod never does).
@@ -1598,6 +1604,7 @@ export default class Chat extends View {
     if (command.session) { this.openSession(command, cx); return; }
     const v = `/${command.name} `;
     this.input.set_value(v);
+    this.slashText = v;
     this.input.set_selected_range({ start: v.length, end: v.length });
     this.input.focus();
     cx.notify();
@@ -1744,6 +1751,9 @@ export default class Chat extends View {
     }
     if (!chosen && text.startsWith("!")) { this.runShell(text.slice(1).trim(), cx); return; }
     this.input.set_value("");
+    // set_value doesn't fire "change": without this the "/" menu stayed open over the emptied
+    // composer after a command was sent (/clear, 2026-12-03).
+    this.slashText = ""; this.picker = null;
     this.stick = this.follow = true;
     this.since = null;
     // Shown at once, as Claude's apps do, until Claude Code echoes it back (then it's in the records).
@@ -2102,6 +2112,7 @@ export default class Chat extends View {
       .on_mouse_down("left", () => { this.pressedAt = Date.now(); this.focus.focus(); })
       .on_mouse_up("left", (_e, cx) => this.takePanelDrop(cx))
       .on_action("herdr-chat-cycle-mode", (_e, cx) => this.cycleMode(cx))
+      .on_action("herdr-chat-slash-close", (_e, cx) => { if (this.slashList()) this.slashClose(cx); else cx.propagate(); })
       .on_drop((e, cx) => this.dropFiles(e.paths, cx))
       .child(div().relative().flex_1().min_h(0)
         .child(div().id("chat-scroll").size_full().overflow_y_scroll().track_scroll(this.scroll)

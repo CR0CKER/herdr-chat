@@ -3,6 +3,14 @@
 All notable changes to herdr-chat. Dated sections (the mod has no version numbers); newest first.
 Items carry the finding ID of the 2026-12-01 audit where they fix one.
 
+## 2026-12-03
+
+### Fixed
+- The "/" menu closes once a command is sent (Enter) or filled in (Tab, click). The composer
+  emptied from code fires no "change", so the menu kept matching the text typed before (`/cl`)
+  and stayed open over an empty composer after `/clear`. The menu now follows the field's own text.
+- Esc closes the "/" menu from anywhere in the chat, not only while the composer has the cursor.
+
 ## 2026-12-02
 
 ### Added
