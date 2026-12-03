@@ -1,6 +1,6 @@
 # Claude Chat View
 
-Last updated: 2026-12-03 02:07 PM CET
+Last updated: 2026-12-03 02:18 PM CET
 
 [![CI](https://github.com/CR0CKER/herdr-chat/actions/workflows/ci.yml/badge.svg)](https://github.com/CR0CKER/herdr-chat/actions/workflows/ci.yml)
 [![License: Apache-2.0](https://img.shields.io/github/license/CR0CKER/herdr-chat)](LICENSE)
@@ -15,6 +15,20 @@ Built with Claude Code 2.1.332 and Herdr 0.1.18 (herdr-core 0.1.22) on Linux. Th
 `herdr-chat`.
 
 Claude Chat View is unofficial. It is not affiliated with Anthropic or Herdr.
+
+## Contents
+
+- [What you get](#what-you-get)
+- [Requirements](#requirements)
+- [Install](#install)
+  - [Gemini chats](#gemini-chats)
+  - [Dictation](#dictation)
+  - [With a layout](#with-a-layout)
+- [How it works](#how-it-works)
+- [Limits](#limits)
+- [Troubleshooting](#troubleshooting)
+- [Tests](#tests)
+- [License](#license)
 
 ## What you get
 
@@ -84,6 +98,8 @@ Claude Chat View is unofficial. It is not affiliated with Anthropic or Herdr.
   in the same tab; switching back resumes it as a chat, with its history. Switching a plain Claude
   Code tab to a chat continues the session that tab runs (empty if nothing was sent yet).
 
+<sub>[↑ Back to contents](#contents)</sub>
+
 ## Requirements
 
 - Herdr with herdr-core (`hc`) on this computer.
@@ -96,6 +112,8 @@ Claude Chat View is unofficial. It is not affiliated with Anthropic or Herdr.
 - Local spaces only for now (not spaces on other machines).
 - For dictation only: `ffmpeg`, and a model downloaded with `/voice` (Whisper also needs
   whisper.cpp's `whisper-cli`; see "Dictation").
+
+<sub>[↑ Back to contents](#contents)</sub>
 
 ## Install
 
@@ -223,6 +241,8 @@ Herdr's own layouts show a chat as an ordinary tab. Two layouts do more:
 or `agy` tab between chat and terminal (`agy` from the macOS theme's 2026-12-02 version), and chats in the Agents list and on the rail, with what a waiting
 chat waits for.
 
+<sub>[↑ Back to contents](#contents)</sub>
+
 ## How it works
 
 A chat tab holds this mod as its only pane. A small bridge (`bridge.py`) runs Claude Code headless
@@ -236,6 +256,8 @@ Everything the chat sends and receives is in [docs/protocol.md](docs/protocol.md
 The chats' folders are readable by you alone (`0700`), since they hold whole conversations. Each
 chat keeps a raw log for debugging (`events.jsonl`), capped at 10 MB plus one older file, and
 deleted 14 days after the chat ended; the chat's own history stays.
+
+<sub>[↑ Back to contents](#contents)</sub>
 
 ## Limits
 
@@ -258,6 +280,8 @@ deleted 14 days after the chat ended; the chat's own history stays.
   untested so far: whether Herdr reports a held Space there (Wayland, X11) isn't known yet.
 - macOS: written for it, not yet tried on a Mac (pasting files and images, and starting Claude Code
   when Herdr was opened from the Dock).
+
+<sub>[↑ Back to contents](#contents)</sub>
 
 ## Troubleshooting
 
@@ -307,6 +331,8 @@ deleted 14 days after the chat ended; the chat's own history stays.
   saving it unchanged brings them back (or restart Herdr). What else rebuilds the keymap isn't
   known yet (2026-12-01). If binding fails outright, a "Chat keys not bound" notice says why.
 
+<sub>[↑ Back to contents](#contents)</sub>
+
 ## Tests
 
 ```sh
@@ -323,6 +349,10 @@ history. GitHub's CodeQL scans the JavaScript and Python. The CI tools' versions
 `requirements-ci.in`, hash-locked in `requirements-ci.txt`; actionlint and gitleaks are release
 downloads checked against a pinned SHA-256.
 
+<sub>[↑ Back to contents](#contents)</sub>
+
 ## License
 
 Apache-2.0. See NOTICE.
+
+<sub>[↑ Back to contents](#contents)</sub>

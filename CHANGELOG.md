@@ -16,6 +16,8 @@ Items carry the finding ID of the audit they fix (2026-12-01's, or 2026-12-03's 
   them (audit 2026-12-03, M2): every function's arguments and result are typed, and the shapes
   they hand on (tasks.json's entries, /resume's list, usage windows, session holders, the
   Antigravity models, commands and turn) are named types. No change in what they do.
+- The README has a Contents list, and each section ends with a link back to it (audit
+  2026-12-03, L4).
 
 ### Added
 - Tables can be copied, though their cells still can't be selected (they are plain text, which
