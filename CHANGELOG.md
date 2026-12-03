@@ -23,6 +23,10 @@ Items carry the finding ID of the 2026-12-01 audit where they fix one.
   (PulseAudio/PipeWire or ALSA; Linux not yet tried on a desktop).
 
 ### Fixed
+- Reinstalling no longer leaves the "/" menu without its keys (↑↓, Tab, Enter, Esc): `install.sh`
+  rewrote `keys.json` even unchanged, which makes Herdr rebuild its keymap and drop the chat's
+  bindings, and a reloaded chat didn't bind them again. It now writes the file only when it
+  changes, and freshly loaded chat code binds the keys once.
 - The bridge sets its owner-only umask before any one-shot subcommand runs (it was set only after
   `--sessions` had returned), so files a subcommand makes, dictation's recordings included, are
   private from the start.

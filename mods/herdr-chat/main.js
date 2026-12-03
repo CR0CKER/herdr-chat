@@ -726,6 +726,8 @@ const MAC_CLIPBOARD = String.raw`function run(argv) {
   return JSON.stringify({});
 }`;
 
+// This copy of the module: its first chat binds the keys (init), even after a hot reload.
+const MODULE_LOAD = {};
 // The chat's own keys (bound with cx.bind_keys; see bindKeys). Shift+Tab cycles the permission
 // mode, in the chat and in its text fields: a focused field (gpui-component's Input) binds Shift+Tab
 // itself, and only a binding in an enclosing context ("Parent > Child"; a space doesn't parse)
@@ -1120,7 +1122,14 @@ export default class Chat extends View {
     // keys are bound when the first chat opens and again after each change of keys.json's text,
     // by whichever chat sees the change first (module state is shared by every chat).
     if (!checking()) {
-      if (globalThis.__herdrChatKeysText5 === undefined) { globalThis.__herdrChatKeysText5 = null; this.bindKeys(cx); }
+      // A freshly loaded copy of this code (first chat, or a reinstall's hot reload, after which
+      // globalThis may still hold the old copy's state) binds once: the keymap it finds may be
+      // one Herdr rebuilt meanwhile.
+      if (globalThis.__herdrChatKeysModule !== MODULE_LOAD) {
+        globalThis.__herdrChatKeysModule = MODULE_LOAD;
+        if (globalThis.__herdrChatKeysText5 === undefined) globalThis.__herdrChatKeysText5 = null;
+        this.bindKeys(cx);
+      }
       cx.spawn(async (cx) => {
         const file = `${appHome()}/keys.json`;
         // A write of the same text may rebuild the keymap too: its modification time counts as well

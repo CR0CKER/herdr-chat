@@ -2130,3 +2130,15 @@ test("a failed download says why", async () => {
     assert.equal(c.voiceDownload, null);
   } finally { end(); }
 });
+
+test("↑↓ move through /voice's rows", async () => {
+  const { c, vcx, done, end } = voiceChat(STATUS);
+  try {
+    c.slashText = "/voice"; c.submit(vcx); await done();
+    const start = c.slashSel;
+    c.slashMove(1, vcx);
+    assert.equal(c.slashSel, (start + 1) % 3);
+    c.slashMove(-1, vcx);
+    assert.equal(c.slashSel, start);
+  } finally { end(); }
+});

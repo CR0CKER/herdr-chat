@@ -29,8 +29,11 @@ ours, path = json.load(open(sys.argv[1])), sys.argv[2]
 keys = json.load(open(path)) if os.path.exists(path) else {}
 for section, bindings in ours.items():
     keys.setdefault(section, {}).update(bindings)
-json.dump(keys, open(path, "w"), indent=2, ensure_ascii=False)
-open(path, "a").write("\n")
+text = json.dumps(keys, indent=2, ensure_ascii=False) + "\n"
+# Written only when it changes: Herdr rebuilds its keymap on every write of keys.json, which drops
+# the chat's own keys (the "/" menu's arrows, Tab, Esc) until a chat binds them again.
+if not os.path.exists(path) or open(path).read() != text:
+    open(path, "w").write(text)
 PY
 if command -v herdr-app >/dev/null; then
   for m in herdr-chat herdr-chat-gemini; do herdr-app check "$HOME_DIR/mods/$m" 2>&1 | grep -v '^ *WARN' | tail -1 || true; done
