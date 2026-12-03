@@ -188,7 +188,7 @@ transcribes it, and the recording is deleted as soon as it's done, cancelled, or
 macOS: `brew install ffmpeg` (and `whisper-cpp` for Whisper). The first dictation asks macOS for
 microphone access for Herdr: allow it.
 
-Linux (implemented and unit-tested, not yet tried on a Linux desktop):
+Linux (tried on Fedora Asahi Remix 43, ARM64, with PipeWire and Parakeet v3; Whisper not yet tried on Linux):
 
 - ffmpeg with PulseAudio or ALSA input (`ffmpeg -hide_banner -devices` lists `pulse` or `alsa`).
   PulseAudio is used when there (PipeWire provides it too), else ALSA, each with its default
