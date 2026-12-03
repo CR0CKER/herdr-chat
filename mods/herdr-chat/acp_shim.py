@@ -33,6 +33,7 @@ import subprocess  # nosec B404: argument lists only, never a shell
 import sys
 import threading
 import time
+from typing import IO, Any, Dict, Optional
 
 KEYCHAIN_SERVICE = "gemini-api-key"
 # The chat's permission modes (Claude Code's names) and agy's.
@@ -143,8 +144,8 @@ class Translator:
         self.replaying = False    # the import began (the chat's view was told to start over)
         self.waiting = []         # chat messages that came before the session was ready
         self.queue = []           # user messages waiting for the turn to end
-        self.turn = None          # {"started": time} while a prompt runs
-        self.live = None          # the assistant message being streamed: {"id", "blocks"}
+        self.turn: Optional[Dict[str, Any]] = None  # {"started": time} while a prompt runs
+        self.live: Optional[Dict[str, Any]] = None  # the assistant message being streamed: {"id", "blocks"}
         self.n = 0                # message counter, for ids
         self.tools = {}           # toolCallId -> True once its result went out
         self.permissions = {}     # chat request id -> (agent request id, options)
@@ -387,6 +388,8 @@ class Translator:
         self.send_prompt()
 
     def send_prompt(self):
+        if self.turn is None:  # only ever called with a turn running
+            return
         self.request("session/prompt", {"sessionId": self.acp, "prompt": prompt_blocks(self.turn["content"], self.cwd)},
                      self.prompt_done)
 
@@ -419,6 +422,8 @@ class Translator:
     def model_refused(self):
         """Google refused the turn's model for the key: marked (for this and later chats), and the
         message sent again once on a model not refused. Returns whether it was."""
+        if self.turn is None:  # no turn: nothing to send again
+            return False
         refused = self.model
         self.refused[refused] = time.time()
         self.save_refused()
@@ -636,6 +641,14 @@ def session_to_load(state, resume, conversation):
     return conversation or (saved_session(state) if resume else None)
 
 
+def pipe(stream: Optional[IO[str]]) -> IO[str]:
+    """One of a process's pipes, started with stdin/stdout/stderr=PIPE: never None then, but typed
+    as maybe None, so this says it (and fails clearly if a change ever breaks that)."""
+    if stream is None:
+        raise RuntimeError("the process was started without this pipe")
+    return stream
+
+
 class Agent:
     """The ACP agent process and its JSON-RPC: requests with replies, notifications, its requests."""
 
@@ -645,13 +658,13 @@ class Agent:
         self.lock = threading.Lock()
         self.pending = {}
         self.next_id = 0
-        self.translator = None
+        self.translator: Any = None  # the Translator, set once it exists (it needs this Agent's methods)
 
     def write(self, obj):
         with self.lock:
             try:
-                self.proc.stdin.write(json.dumps(obj) + "\n")
-                self.proc.stdin.flush()
+                pipe(self.proc.stdin).write(json.dumps(obj) + "\n")
+                pipe(self.proc.stdin).flush()
             except (BrokenPipeError, ValueError):
                 pass
 
@@ -674,7 +687,7 @@ class Agent:
         self.write(msg)
 
     def read(self):
-        for line in self.proc.stdout:
+        for line in pipe(self.proc.stdout):
             try:
                 msg = json.loads(line)
             except ValueError:
@@ -736,7 +749,7 @@ def main():
     threading.Thread(target=agent.read, daemon=True).start()
 
     def errors():
-        for line in agent.proc.stderr:
+        for line in pipe(agent.proc.stderr):
             sys.stderr.write(line)
             sys.stderr.flush()
     threading.Thread(target=errors, daemon=True).start()
@@ -793,7 +806,7 @@ def main():
             break
     # The bridge closed our input: end the agent (it saves its session).
     try:
-        agent.proc.stdin.close()
+        pipe(agent.proc.stdin).close()
     except OSError:
         pass
     try:

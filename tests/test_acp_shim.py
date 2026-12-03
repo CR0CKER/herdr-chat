@@ -8,6 +8,7 @@ import tempfile
 import textwrap
 import time
 import unittest
+from typing import Any, List
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 MOD = os.path.join(HERE, "..", "mods", "herdr-chat")
@@ -15,6 +16,8 @@ MOD = os.path.join(HERE, "..", "mods", "herdr-chat")
 
 def load(name):
     spec = importlib.util.spec_from_file_location(name, os.path.join(MOD, f"{name}.py"))
+    if spec is None or spec.loader is None:
+        raise ImportError(f"{name}.py not found")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -48,7 +51,10 @@ class Harness:
     """A Translator wired to lists: what it emits to the bridge and what it sends the agent."""
 
     def __init__(self, state=None, cwd="/w"):
-        self.out, self.sent, self.notes, self.replies = [], [], [], []
+        self.out: List[Any] = []
+        self.sent: List[Any] = []
+        self.notes: List[Any] = []
+        self.replies: List[Any] = []
         self.t = shim.Translator("chat-1", cwd, state, self.out.append, self.request, self.notify, self.reply)
 
     def request(self, method, params, on_reply):
@@ -583,12 +589,15 @@ class EndToEnd(unittest.TestCase):
             p = subprocess.Popen([sys.executable, os.path.join(MOD, "acp_shim.py"), "--state", d, "--session", "chat-1",
                                   "--cwd", d, "--agy", agy], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                  stderr=subprocess.PIPE, text=True, env=env)
+            if p.stdin is None or p.stdout is None or p.stderr is None:
+                raise RuntimeError("the shim was started without its pipes")
+            stdin, stdout, stderr = p.stdin, p.stdout, p.stderr
             events = []
 
             def read_until(pred, timeout=10):
                 end = time.time() + timeout
                 while time.time() < end:
-                    line = p.stdout.readline()
+                    line = stdout.readline()
                     if not line:
                         break
                     events.append(json.loads(line))
@@ -597,8 +606,8 @@ class EndToEnd(unittest.TestCase):
                 self.fail(f"no matching event; got {events}")
 
             def send(o):
-                p.stdin.write(json.dumps(o) + "\n")
-                p.stdin.flush()
+                stdin.write(json.dumps(o) + "\n")
+                stdin.flush()
 
             try:
                 read_until(lambda e: e.get("subtype") == "init")
@@ -608,10 +617,10 @@ class EndToEnd(unittest.TestCase):
                                                                "response": {"behavior": "allow"}}})
                 read_until(lambda e: e["type"] == "result")
             finally:
-                p.stdin.close()
+                stdin.close()
                 p.wait(timeout=10)
-                p.stdout.close()
-                p.stderr.close()
+                stdout.close()
+                stderr.close()
             reply = [e for e in events if e["type"] == "assistant"][-1]["message"]["content"]
             self.assertEqual(reply, [{"type": "text", "text": "wrote it"}])
             with open(log) as f:
