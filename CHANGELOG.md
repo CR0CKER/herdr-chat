@@ -7,8 +7,8 @@ Items carry the finding ID of the 2026-12-01 audit where they fix one.
 
 ### Added
 - Tables can be copied, though their cells still can't be selected (they are plain text, which
-  wraps in its column): a click on a cell copies its text, and the cell flashes in the accent
-  colour; Copy table, over the table's top right corner, copies the whole table as tab-separated
+  wraps in its column): a cell under the pointer shows a Copy button in its top right corner,
+  the same icon as Copy table, without a tooltip over the text; Copy table, over the table's top right corner, copies the whole table as tab-separated
   plain text, which pastes into a spreadsheet as a grid.
 
 ### Fixed

@@ -2357,10 +2357,11 @@ export default class Chat extends View {
     cx.timer.after(1500, (cx) => { if (this.copied === key) { this.copied = null; cx.notify(); } });
   }
 
+  // `tip` null: no tooltip (a cell's button, whose tooltip came up over the cell's text).
   copyButton(t, key, tip, text) {
     return div().id(key).size(24).flex_none().flex().items_center().justify_center().rounded(6).cursor_pointer()
       .text_color(this.copied === key ? t.accent : t.dim).hover((s) => s.bg(tint(t.foreground, 0.08)).text_color(t.foreground))
-      .tooltip(tip).on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .when(Boolean(tip), (el) => el.tooltip(tip)).on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .on_click((_e, cx) => this.copy(key, text, cx))
       .child(svg(this.copied === key ? `${ICONS}/check.svg` : `${OWN_ICONS}/copy.svg`).size(14));
   }
@@ -2407,8 +2408,9 @@ export default class Chat extends View {
       // side: a table that scrolled sideways showed no sign of it.
       this.tableWidths ??= new Map();
       const widths = fitColumns(natural, (this.tableWidths.get(key) ?? 0) - 2);
-      // Cells are plain text, which can't be selected: a click on a cell copies it (the cell
-      // flashes in the accent), and Copy table (over the table's top right) copies the whole table.
+      // Cells are plain text, which can't be selected: a cell under the pointer shows a Copy button
+      // in its top right corner (kept while it shows its check), and Copy table (over the table's
+      // top right) copies the whole table. Its own hover slot: `hovered` is the message's.
       return v_flex().w_full().gap(2)
         .child(h_flex().w_full().justify_end().child(this.copyButton(t, `${key}-copy`, "Copy table", tableText(b.rows))))
         .child(div().id(`${key}-scroll`).w_full().overflow_x_scroll()
@@ -2420,12 +2422,16 @@ export default class Chat extends View {
             .when(ri === 0, (el) => el.bg(tint(t.foreground, 0.06)))
             .when(ri > 0, (el) => el.border_t_1().border_color(t.border))
             // Aligned columns (from the separator row): the cell aligns its text and its content.
-            .children(widths.map((w, ci) => ((c, id) => h_flex().id(id).w(w).flex_none().self_stretch().px(10).py(6)
-              .when(Boolean(c.text), (el) => el.cursor_pointer().tooltip("Copy")
-                .hover((s) => s.bg(tint(t.foreground, 0.05)))
-                .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-                .on_click((_e, cx) => this.copy(id, c.text, cx)))
-              .when(this.copied === id, (el) => el.bg(tint(t.accent, 0.16)))
+            .children(widths.map((w, ci) => ((c, id) => h_flex().id(id).relative().w(w).flex_none().self_stretch().px(10).py(6)
+              .when(Boolean(c.text), (el) => el.on_hover((h, cx) => {
+                const next = h ? id : this.hoveredCell === id ? null : this.hoveredCell;
+                if (next !== this.hoveredCell) { this.hoveredCell = next; cx.notify(); }
+              }))
+              // Over the text's corner: a background of the row's own colour keeps the icon legible.
+              .when(Boolean(c.text) && (this.hoveredCell === id || this.copied === `${id}-copy`), (el) => el.child(
+                div().absolute().top(4).right(4).rounded(6).bg(t.background)
+                  .child(div().rounded(6).when(ri === 0, (d) => d.bg(tint(t.foreground, 0.06)))
+                    .child(this.copyButton(t, `${id}-copy`, null, c.text)))))
               .when(b.align?.[ci] === "right", (el) => el.justify_end().text_right())
               .when(b.align?.[ci] === "center", (el) => el.justify_center().text_center())
               .child(div().id(`${id}-text`).w_full().min_w(0).text_size(15)
