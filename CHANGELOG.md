@@ -12,6 +12,8 @@ Items carry the finding ID of the audit they fix (2026-12-01's, or 2026-12-03's 
   job runs gitleaks over the whole history; the macOS job treats an unclosed file as an error, as
   the Linux one does. Dependabot waits a week before proposing a new release. The CI tools are
   listed in `requirements-ci.in`.
+- The README has a Contents list, and each section ends with a link back to it (audit
+  2026-12-03, L4).
 
 ### Added
 - Tables can be copied, though their cells still can't be selected (they are plain text, which
