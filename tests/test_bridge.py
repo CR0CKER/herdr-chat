@@ -503,6 +503,76 @@ class Launch(unittest.TestCase):
             os.environ.pop("ANTHROPIC_API_KEY", None)  # the one running the tests may have one
             self.assertEqual(bridge.login_env(), ("/from/profile", "sk-rc"))
 
+class SubscriptionBeforeKey(unittest.TestCase):
+    """A chat's Claude Code signs in as the terminal app does: with the subscription unless the
+    person said yes to the API key. Headless Claude Code takes ANTHROPIC_API_KEY without asking,
+    so chats billed a key the person had refused in the terminal and lost the 5h / 7d usage line
+    (no rate_limit_event with a key, 2026-12-04)."""
+
+    KEY = "sk-ant-api03-" + "x" * 60 + "LAST20CHARSOFTHEKEY!"
+
+    def config(self, approved=(), rejected=()):
+        d = tempfile.mkdtemp()
+        self.addCleanup(lambda: subprocess.run(["rm", "-rf", d]))
+        path = os.path.join(d, ".claude.json")
+        with open(path, "w") as f:
+            json.dump({"customApiKeyResponses": {"approved": list(approved), "rejected": list(rejected)}}, f)
+        return path
+
+    def test_the_terminals_answer_is_read_by_the_keys_last_20_characters(self):
+        self.assertEqual(bridge.key_choice(self.KEY, self.config(rejected=[self.KEY[-20:]])), "rejected")
+        self.assertEqual(bridge.key_choice(self.KEY, self.config(approved=[self.KEY[-20:]])), "approved")
+        self.assertIsNone(bridge.key_choice(self.KEY, self.config(rejected=["another-key-20-chars"])))
+        self.assertIsNone(bridge.key_choice(self.KEY, "/nonexistent/.claude.json"))
+        self.assertIsNone(bridge.key_choice(None, self.config(rejected=[self.KEY[-20:]])))
+
+    def test_a_rejected_key_is_never_used(self):
+        asked: List[int] = []
+
+        def subscribed() -> bool:
+            asked.append(1)
+            return False
+        env = bridge.with_api_key({"ANTHROPIC_API_KEY": self.KEY, "PATH": "/x"}, "rejected", subscribed)
+        self.assertNotIn("ANTHROPIC_API_KEY", env)
+        self.assertEqual(env["PATH"], "/x")
+        self.assertEqual(asked, [])  # no need to ask about the subscription
+
+    def test_an_approved_key_is_used(self):
+        env = bridge.with_api_key({"ANTHROPIC_API_KEY": self.KEY}, "approved", lambda: True)
+        self.assertEqual(env["ANTHROPIC_API_KEY"], self.KEY)
+
+    def test_without_an_answer_the_subscription_comes_first(self):
+        self.assertNotIn("ANTHROPIC_API_KEY", bridge.with_api_key({"ANTHROPIC_API_KEY": self.KEY}, None, lambda: True))
+        # No working subscription login (it lapsed): the key, as before.
+        self.assertEqual(bridge.with_api_key({"ANTHROPIC_API_KEY": self.KEY}, None, lambda: False)["ANTHROPIC_API_KEY"], self.KEY)
+
+    def test_no_key_is_left_alone(self):
+        self.assertEqual(bridge.with_api_key({"PATH": "/x"}, None, lambda: True), {"PATH": "/x"})
+
+    def fake_claude(self, out, code=0):
+        d = tempfile.mkdtemp()
+        self.addCleanup(lambda: subprocess.run(["rm", "-rf", d]))
+        exe = os.path.join(d, "claude")
+        with open(exe, "w") as f:
+            # Records whether it got a key, then answers as `claude auth status` does.
+            f.write(f'#!/bin/sh\n[ "$1 $2" = "auth status" ] || exit 9\necho "${{ANTHROPIC_API_KEY-none}}" > "{d}/key"\n'
+                    f"cat <<'J'\n{out}\nJ\nexit {code}\n")
+        os.chmod(exe, 0o755)
+        return exe, os.path.join(d, "key")
+
+    def test_a_subscription_login_is_asked_of_claude_without_the_key(self):
+        exe, seen = self.fake_claude('{"loggedIn": true, "authMethod": "claude.ai"}')
+        self.assertTrue(bridge.subscription_login(exe, {"ANTHROPIC_API_KEY": self.KEY, "PATH": "/usr/bin:/bin"}))
+        with open(seen) as f:
+            self.assertEqual(f.read().strip(), "none")
+
+    def test_no_subscription_login_when_claude_says_so_or_cant_say(self):
+        for out, code in (('{"loggedIn": false}', 1), ('{"loggedIn": true, "authMethod": "api_key"}', 0), ("not json", 0)):
+            exe, _ = self.fake_claude(out, code)
+            self.assertFalse(bridge.subscription_login(exe, {"PATH": "/usr/bin:/bin"}), out)
+        self.assertFalse(bridge.subscription_login("/nonexistent/claude", {"PATH": "/usr/bin:/bin"}))
+
+
 class AntigravityLaunch(unittest.TestCase):
     """A Gemini chat: the bridge runs acp_shim.py (the Antigravity translator) in Claude Code's place."""
 

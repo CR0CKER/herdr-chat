@@ -610,7 +610,7 @@ def find_claude(name: str, path: Optional[str], home: str) -> str:
 
 def claude_env(base: Mapping[str, str], login: Optional[str], api_key: Optional[str] = None) -> Dict[str, str]:
     """Claude Code's environment: the login shell's PATH first and its ANTHROPIC_API_KEY when Herdr
-    has none (see login_env: the chat signs in as the terminal app does); session state events on
+    has none (see login_env; with_api_key then keeps it only where the terminal app would use it); session state events on
     (system/session_state_changed: running / idle, the real end of a turn); NODE_OPTIONS left out
     (it breaks the CLI when it runs on Node). The last two from ChmaraX/herdr-chat."""
     env = dict(base)
@@ -620,6 +620,55 @@ def claude_env(base: Mapping[str, str], login: Optional[str], api_key: Optional[
     env["CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS"] = "1"
     env.pop("NODE_OPTIONS", None)
     return env
+
+
+def claude_config_path() -> str:
+    """Claude Code's settings file (.claude.json): in $CLAUDE_CONFIG_DIR when set, else in home."""
+    folder = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~")
+    return os.path.join(folder, ".claude.json")
+
+
+def key_choice(key: Optional[str], config: str) -> Optional[str]:
+    """What the person answered when the terminal app asked about this API key: "approved",
+    "rejected", or None (never asked, or unreadable). Claude Code keeps the key's last 20
+    characters in customApiKeyResponses (checked 2026-12-04, 2.1.335)."""
+    if not key:
+        return None
+    try:
+        with open(config, encoding="utf-8") as f:
+            answers = json.load(f).get("customApiKeyResponses") or {}
+    except (OSError, ValueError, AttributeError):
+        return None
+    for choice in ("rejected", "approved"):
+        seen = answers.get(choice) if isinstance(answers, dict) else None
+        if isinstance(seen, list) and key[-20:] in seen:
+            return choice
+    return None
+
+
+def subscription_login(claude: str, env: Mapping[str, str], timeout: float = 10) -> bool:
+    """Whether Claude Code has a working login of its own (claude.ai), asked without the API key
+    (`claude auth status`, 0.1 s). False when it says no or can't answer: the key is then used."""
+    bare = {k: v for k, v in env.items() if k != "ANTHROPIC_API_KEY"}
+    try:
+        r = subprocess.run([claude, "auth", "status"], capture_output=True, text=True, env=bare,
+                           timeout=timeout, stdin=subprocess.DEVNULL)
+        status = json.loads(r.stdout)
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        return False
+    return (r.returncode == 0 and isinstance(status, dict) and status.get("loggedIn") is True
+            and status.get("authMethod") not in (None, "api_key"))
+
+
+def with_api_key(env: Mapping[str, str], choice: Optional[str], subscribed: Callable[[], bool]) -> Dict[str, str]:
+    """Claude Code's environment with ANTHROPIC_API_KEY only where the terminal app would use it:
+    the person approved it, or (never asked) there is no subscription login to use instead. Run
+    headless, Claude Code takes the key without asking, so a chat billed a key refused in the
+    terminal and got no 5h / 7d usage windows (2026-12-04)."""
+    out = dict(env)
+    if out.get("ANTHROPIC_API_KEY") and (choice == "rejected" or (choice != "approved" and subscribed())):
+        out.pop("ANTHROPIC_API_KEY")
+    return out
 
 
 def is_notice(text: Any) -> bool:
@@ -1929,9 +1978,13 @@ def main() -> int:
         events.write(json.dumps({"type": "bridge", **obj}))
         view.add({"k": "bridge", **obj})
 
-    # Claude Code and the commands it runs get the login shell's PATH and API key (see login_env).
+    # Claude Code and the commands it runs get the login shell's PATH and API key (see login_env),
+    # the key only where the terminal app would use it (see with_api_key).
     env = claude_env(os.environ, *login_env())
     claude_bin = find_claude(a.claude, env["PATH"], os.path.expanduser("~"))
+    if claude_only:
+        env = with_api_key(env, key_choice(env.get("ANTHROPIC_API_KEY"), claude_config_path()),
+                           lambda: subscription_login(claude_bin, env))
     stopped = stop_background(claude_bin, a.session, a.cwd, env) if a.resume and claude_only else None
     # One writer per session: another Claude Code with it open (the terminal app in another tab)
     # would write the same transcript. A closing one gets a few seconds; one that stays, keeps it.
