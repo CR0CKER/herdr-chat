@@ -457,6 +457,52 @@ class Launch(unittest.TestCase):
         self.assertEqual(env["PATH"], "/x/bin:/usr/bin")
 
 
+    # A chat's Claude Code signs in with the API key the person's shell profile sets, as their
+    # terminal app does: Herdr started from the Dock doesn't see it ("Not logged in", 2026-12-04).
+    def test_the_login_shells_api_key_reaches_claude_code(self):
+        env = bridge.claude_env({"PATH": "/usr/bin"}, "/x/bin", "sk-test")
+        self.assertEqual(env["ANTHROPIC_API_KEY"], "sk-test")
+
+    def test_a_key_herdr_already_has_stays(self):
+        env = bridge.claude_env({"PATH": "/usr/bin", "ANTHROPIC_API_KEY": "sk-herdr"}, "/x/bin", "sk-shell")
+        self.assertEqual(env["ANTHROPIC_API_KEY"], "sk-herdr")
+
+    def test_no_key_in_the_profile_leaves_the_stored_login(self):
+        for key in (None, ""):
+            self.assertNotIn("ANTHROPIC_API_KEY", bridge.claude_env({"PATH": "/usr/bin"}, "/x/bin", key))
+
+    def test_the_login_shells_output_after_a_greeting(self):
+        out = "Welcome!\n" + bridge.LOGIN_MARK + "/opt/homebrew/bin:/usr/bin\0sk-test\0"
+        self.assertEqual(bridge.parse_login_env(out), ("/opt/homebrew/bin:/usr/bin", "sk-test"))
+        self.assertEqual(bridge.parse_login_env(bridge.LOGIN_MARK + "/usr/bin\0\0"), ("/usr/bin", None))
+        self.assertEqual(bridge.parse_login_env("no mark here"), (None, None))
+
+    def test_the_login_shell_is_asked_for_both_at_once(self):
+        home = tempfile.mkdtemp()
+        self.addCleanup(lambda: subprocess.run(["rm", "-rf", home]))
+        sh = os.path.join(home, "fake-shell")
+        with open(sh, "w") as f:
+            # A greeting, then as a login shell (-lc) would run the command with the profile's variables.
+            f.write("#!/bin/sh\necho hello\nshift\nPATH=/from/profile ANTHROPIC_API_KEY=sk-profile exec /bin/sh -c \"$@\"\n")
+        os.chmod(sh, 0o755)
+        with unittest.mock.patch.dict(os.environ, {"SHELL": sh}):
+            os.environ.pop("ANTHROPIC_API_KEY", None)  # the one running the tests may have one
+            self.assertEqual(bridge.login_env(), ("/from/profile", "sk-profile"))
+            self.assertEqual(bridge.login_path(), "/from/profile")
+
+    def test_a_key_only_an_interactive_shell_sets_is_found_too(self):
+        # zsh reads ~/.zshrc, where people usually export the key, only when interactive (-i).
+        home = tempfile.mkdtemp()
+        self.addCleanup(lambda: subprocess.run(["rm", "-rf", home]))
+        sh = os.path.join(home, "fake-shell")
+        with open(sh, "w") as f:
+            f.write('#!/bin/sh\nif [ "$1" = -ilc ]; then export ANTHROPIC_API_KEY=sk-rc; fi\n'
+                    'shift\nPATH=/from/profile exec /bin/sh -c "$@"\n')
+        os.chmod(sh, 0o755)
+        with unittest.mock.patch.dict(os.environ, {"SHELL": sh}):
+            os.environ.pop("ANTHROPIC_API_KEY", None)  # the one running the tests may have one
+            self.assertEqual(bridge.login_env(), ("/from/profile", "sk-rc"))
+
 class AntigravityLaunch(unittest.TestCase):
     """A Gemini chat: the bridge runs acp_shim.py (the Antigravity translator) in Claude Code's place."""
 

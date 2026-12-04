@@ -3,6 +3,22 @@
 All notable changes to herdr-chat. Dated sections (the mod has no version numbers); newest first.
 Items carry the finding ID of the audit they fix (2026-12-01's, or 2026-12-03's where marked).
 
+## 2026-12-04
+
+### Fixed
+- A chat's Claude Code signs in with the `ANTHROPIC_API_KEY` your shell profile sets, as the
+  terminal app does. Herdr opened from the Dock doesn't see the profile's variables, so a chat had
+  no key and, once the stored login had lapsed, answered every message with "Not logged in ·
+  Please run /login". The bridge already asked the login shell for its PATH; it now asks for the
+  key in the same call, and an interactive shell when the key is only in `~/.zshrc`. A key Herdr
+  already has stays. The key goes into Claude Code's environment only.
+- A chat switched to the terminal before its first message opened a shell with "No conversation
+  found with session ID": Claude Code saves a session only once something is sent, and the switch
+  ran `claude --resume` on it. It now starts the session there (`claude --session-id`).
+- A turn that failed before reaching the model said "The turn ended with an error (success)":
+  Claude Code reports such a turn as a success with an error flag. The banner now names the
+  reason (`api_error`).
+
 ## 2026-12-03
 
 ### Fixed

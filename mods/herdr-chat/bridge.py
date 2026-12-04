@@ -543,17 +543,51 @@ def save_commands(ev: Event, state: str) -> bool:
     return True
 
 
-def login_path(timeout: float = 5) -> Optional[str]:
-    """The PATH the person's login shell sets up (None if it can't be had). Herdr started from
-    macOS's Dock passes on a minimal PATH, without Homebrew or ~/.local/bin."""
+# Marks where the login shell's answer starts: a profile may print a greeting before it.
+LOGIN_MARK = "\n<herdr-chat-login>\n"
+
+
+def parse_login_env(out: str) -> Tuple[Optional[str], Optional[str]]:
+    """(PATH, ANTHROPIC_API_KEY) from the login shell's answer (see login_env); None for either
+    that is empty or missing."""
+    at = out.rfind(LOGIN_MARK)
+    if at < 0:
+        return None, None
+    parts = out[at + len(LOGIN_MARK):].split("\0")
+    path = parts[0].strip() if parts else ""
+    key = parts[1].strip() if len(parts) > 1 else ""
+    return path or None, key or None
+
+
+def ask_login_shell(flags: str, timeout: float) -> Tuple[Optional[str], Optional[str]]:
+    """(PATH, ANTHROPIC_API_KEY) as the person's shell started with `flags` sets them."""
     shell = os.environ.get("SHELL") or "/bin/sh"
+    script = 'printf "%s%s\\0%s\\0" "$1" "$PATH" "${ANTHROPIC_API_KEY-}"'
     try:
-        r = subprocess.run([shell, "-lc", 'printf "%s" "$PATH"'], capture_output=True, text=True,
+        r = subprocess.run([shell, flags, script, "sh", LOGIN_MARK], capture_output=True, text=True,
                            timeout=timeout, stdin=subprocess.DEVNULL)
     except (OSError, subprocess.TimeoutExpired):
-        return None
-    lines = r.stdout.strip().splitlines()  # a login shell may print a greeting first
-    return lines[-1] if r.returncode == 0 and lines else None
+        return None, None
+    return parse_login_env(r.stdout) if r.returncode == 0 else (None, None)
+
+
+def login_env(timeout: float = 5) -> Tuple[Optional[str], Optional[str]]:
+    """The PATH and ANTHROPIC_API_KEY the person's login shell sets up (None for either it can't
+    give). Herdr started from macOS's Dock passes on a minimal PATH, without Homebrew or
+    ~/.local/bin, and none of the profile's variables: a chat's Claude Code had no API key and no
+    stored login either ("Not logged in", 2026-12-04), while the terminal app signed in with the
+    key. zsh reads ~/.zshrc, where the key is usually exported, only when interactive: without a
+    key from the login shell (0.03 s), an interactive one is asked for it (0.6 s, 2026-12-04). The
+    key comes back on a pipe, never in argv, and is not written anywhere."""
+    path, key = ask_login_shell("-lc", timeout)
+    if not key:
+        key = ask_login_shell("-ilc", timeout)[1]
+    return path, key
+
+
+def login_path(timeout: float = 5) -> Optional[str]:
+    """The PATH the person's login shell sets up (None if it can't be had); see login_env."""
+    return login_env(timeout)[0]
 
 
 def merged_path(old: Optional[str], new: Optional[str]) -> str:
@@ -574,12 +608,15 @@ def find_claude(name: str, path: Optional[str], home: str) -> str:
     return name
 
 
-def claude_env(base: Mapping[str, str], login: Optional[str]) -> Dict[str, str]:
-    """Claude Code's environment: the login shell's PATH first (see login_path); session state
-    events on (system/session_state_changed: running / idle, the real end of a turn); NODE_OPTIONS
-    left out (it breaks the CLI when it runs on Node). The last two from ChmaraX/herdr-chat."""
+def claude_env(base: Mapping[str, str], login: Optional[str], api_key: Optional[str] = None) -> Dict[str, str]:
+    """Claude Code's environment: the login shell's PATH first and its ANTHROPIC_API_KEY when Herdr
+    has none (see login_env: the chat signs in as the terminal app does); session state events on
+    (system/session_state_changed: running / idle, the real end of a turn); NODE_OPTIONS left out
+    (it breaks the CLI when it runs on Node). The last two from ChmaraX/herdr-chat."""
     env = dict(base)
     env["PATH"] = merged_path(env.get("PATH", ""), login)
+    if api_key and not env.get("ANTHROPIC_API_KEY"):
+        env["ANTHROPIC_API_KEY"] = api_key
     env["CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS"] = "1"
     env.pop("NODE_OPTIONS", None)
     return env
@@ -1892,8 +1929,8 @@ def main() -> int:
         events.write(json.dumps({"type": "bridge", **obj}))
         view.add({"k": "bridge", **obj})
 
-    # Claude Code and the commands it runs get the login shell's PATH (see login_path).
-    env = claude_env(os.environ, login_path())
+    # Claude Code and the commands it runs get the login shell's PATH and API key (see login_env).
+    env = claude_env(os.environ, *login_env())
     claude_bin = find_claude(a.claude, env["PATH"], os.path.expanduser("~"))
     stopped = stop_background(claude_bin, a.session, a.cwd, env) if a.resume and claude_only else None
     # One writer per session: another Claude Code with it open (the terminal app in another tab)
