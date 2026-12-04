@@ -6,6 +6,12 @@ Items carry the finding ID of the audit they fix (2026-12-01's, or 2026-12-03's 
 ## 2026-12-04
 
 ### Fixed
+- Approving a plan left Claude in Ask first, so it stopped to ask before each step of the plan it
+  had just been allowed to carry out. Approve (or 1) now switches the chat to Auto; Approve, accept
+  edits (2) still switches it to Accept edits. The mode button shows the new mode at once. A
+  Gemini chat's plans still go to Ask first: Antigravity refuses Auto. The mode new chats start in
+  is unchanged. (Made on 2026-12-03 but left on an unmerged branch, so later installs
+  from main had put Approve back to Ask first.)
 - Chats signed in with the shell's `ANTHROPIC_API_KEY` even when a claude.ai subscription login
   worked and the key had been refused in the terminal app: headless Claude Code takes the key
   without asking. Such chats were billed to the key and lost the 5h / 7d usage line (an API key
