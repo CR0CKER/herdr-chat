@@ -18,7 +18,22 @@ const stubs = `
 const files = globalThis.__files;
 class View {}
 const inert = () => {};
-const div = inert, svg = inert, v_flex = inert, h_flex = inert, TextView = {}, Textarea = {}, TextareaState = {}, Popover = {};
+// Element builders record what a draw asked for: el.calls holds the style calls, el.kids the children.
+const el = (kind) => (...args) => {
+  const node = { kind, args, calls: [], kids: [] };
+  const proxy = new Proxy(node, { get(target, key) {
+    if (key in target || key === "then") return target[key];
+    return (...a) => {
+      if (key === "child") target.kids.push(a[0]);
+      else if (key === "children") target.kids.push(...a[0]);
+      else if (key === "when") { if (a[0]) a[1](proxy); }
+      else target.calls.push([key, ...a]);
+      return proxy;
+    };
+  } });
+  return proxy;
+};
+const div = el("div"), svg = el("svg"), v_flex = el("v_flex"), h_flex = el("h_flex"), TextView = {}, Textarea = {}, TextareaState = {}, Popover = {};
 const ScrollHandle = { new: () => ({}) };
 const theme = () => ({}), props = () => ({}), panes = () => [], spaces = () => [], terminals = () => [];
 const run = inert, home = () => "/home/test", appHome = () => "/app";
@@ -380,6 +395,25 @@ test("on a question card, digits pick and Enter sends the answers", () => {
   assert.equal(out.length, 1);
   assert.deepEqual(out[0].response.response, { behavior: "allow", updatedInput: { questions: [COLOUR, FRUIT], answers: { "Which colour?": "Blue", "Which fruits?": "Apple, Plum" } } });
   assert.equal(out[0].response.request_id, "r1");
+});
+
+// A text child of an h_flex keeps its one-line width and runs off the row (seen 2026-12-04 with a
+// long answer): the text must sit in a box that may shrink (flex_1 + min_w(0)), where it wraps.
+const LONG = "remove the updated indicator in both themes, not needed. only show an exclamation mark warning icon on the section that needs it ".repeat(2);
+function wrapsText(row, text) {
+  const box = row.kids.find((k) => typeof k === "object" && k.kids?.includes(text));
+  assert.ok(box, "the text sits in its own box, not straight in the row");
+  assert.ok(box.calls.some(([k]) => k === "flex_1"), "the box takes the row's free width");
+  assert.ok(box.calls.some(([k, v]) => k === "min_w" && v === 0), "the box may shrink below the text's width");
+}
+
+test("a long answer on an answered question card wraps", () => {
+  const it = { kind: "permission", tool: "AskUserQuestion", request: "r1", input: { questions: [COLOUR] }, answer: "allow", answers: { "Which colour?": LONG } };
+  wrapsText(chat().questionCard(it, "q", {}), `Answered: ${LONG}`);
+});
+
+test("a long label on a finished card (plan, permission) wraps", () => {
+  wrapsText(chat().done({}, "d", true, `Allowed: ${LONG}`), `Allowed: ${LONG}`);
 });
 
 test("Enter doesn't send a question card with an unanswered question", () => {
