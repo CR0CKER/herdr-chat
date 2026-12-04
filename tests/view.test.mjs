@@ -39,7 +39,7 @@ const extra = missing.map((name) => `const ${name} = () => {};`).join("\n");
 const dir = mkdtempSync(join(tmpdir(), "herdr-chat-view-"));
 const modPath = join(dir, "main.mjs");
 writeFileSync(modPath, `${stubs}\n${extra}\n${body}`);
-const { default: Chat, mcpLabel, inputDiffs, foldRows, runSummary, groupLine, liveTitle, namedByPerson, firstTitle, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine, sessionFor, chatRules, ruleText, editLines, mentionAt, fileMatches, mentionText, blockOutline, plainText, chipMarkdown, fitLabel, fitColumns, keyBindings, tableCell, tableText, codeFence, bridgeToStop, panelDrop, bridgeArgs, agentNames, settingKey, switchPlan, agyTerminal, conversationInLog, runsAgy, takeInsert, liveOutput, toolLine, chatCommand, withOwnCommands, resumeItems, terminalArgv, turnErrorText, remoteCards, elsewhere, slashMatches, composerBorder, isDictationKey, insertDictation, dictationOn, voiceItems } = await import(modPath);
+const { default: Chat, mcpLabel, inputDiffs, foldRows, runSummary, groupLine, liveTitle, namedByPerson, firstTitle, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine, sessionFor, chatRules, ruleText, editLines, mentionAt, fileMatches, mentionText, blockOutline, plainText, chipMarkdown, fitLabel, fitColumns, keyBindings, tableCell, tableText, cellWords, codeFence, bridgeToStop, panelDrop, bridgeArgs, agentNames, settingKey, switchPlan, agyTerminal, conversationInLog, runsAgy, takeInsert, liveOutput, toolLine, chatCommand, withOwnCommands, resumeItems, terminalArgv, turnErrorText, remoteCards, elsewhere, slashMatches, composerBorder, isDictationKey, insertDictation, dictationOn, voiceItems } = await import(modPath);
 rmSync(dir, { recursive: true });
 
 const DIR = "/state/s1";
@@ -1243,10 +1243,56 @@ test("Shift+Enter is left to the field; plain Enter sends", () => {
 // the next one (2026-11-30). Cells are plain text now, which wraps: a cell that is all bold stays
 // bold, other Markdown gives its words.
 test("a table cell's Markdown becomes plain text, bold when the whole cell is", () => {
-  assert.deepEqual(tableCell("**−33,220**"), { text: "−33,220", bold: true });
-  assert.deepEqual(tableCell("23 impressions, 2 clicks (8.7% CTR), $6.73"), { text: "23 impressions, 2 clicks (8.7% CTR), $6.73", bold: false });
-  assert.deepEqual(tableCell("`main.js` and [docs](https://x.y)"), { text: "main.js and docs", bold: false });
-  assert.deepEqual(tableCell(""), { text: "", bold: false });
+  assert.deepEqual(tableCell("**−33,220**"), { text: "−33,220", bold: true, parts: [{ text: "−33,220" }] });
+  assert.deepEqual(tableCell("23 impressions, 2 clicks (8.7% CTR), $6.73"),
+    { text: "23 impressions, 2 clicks (8.7% CTR), $6.73", bold: false, parts: [{ text: "23 impressions, 2 clicks (8.7% CTR), $6.73" }] });
+  assert.deepEqual(tableCell("`main.js` and [docs](https://x.y)"),
+    { text: "main.js and docs", bold: false, parts: [{ text: "main.js and " }, { text: "docs", url: "https://x.y" }] });
+  assert.deepEqual(tableCell(""), { text: "", bold: false, parts: [] });
+});
+
+// URLs in table cells weren't clickable (2026-12-04): the cell was plain text and its links were
+// dropped. A cell's http(s) links ([label](url), <url>, a bare URL, a URL in `code`) are parts with
+// their url, which the table draws as links; the rest of the cell stays plain text.
+test("a table cell's http(s) links are parts with their url", () => {
+  assert.deepEqual(tableCell("https://www.occrp.org/en/news").parts, [{ text: "https://www.occrp.org/en/news", url: "https://www.occrp.org/en/news" }]);
+  assert.deepEqual(tableCell("<https://x.y/a>").parts, [{ text: "https://x.y/a", url: "https://x.y/a" }]);
+  assert.deepEqual(tableCell("`https://x.y/a`").parts, [{ text: "https://x.y/a", url: "https://x.y/a" }]);
+  assert.deepEqual(tableCell("**[Report](https://x.y/r)**"), { text: "Report", bold: true, parts: [{ text: "Report", url: "https://x.y/r" }] });
+  assert.deepEqual(tableCell("[**Bold** label](https://x.y/b) and [two](http://x.y/2)").parts,
+    [{ text: "Bold label", url: "https://x.y/b" }, { text: " and " }, { text: "two", url: "http://x.y/2" }]);
+});
+
+// Markup-stripping took underscores and asterisks out of URLs (…/a_b_c became …/abc): a URL is
+// kept whole, and punctuation after a bare URL (or a closing parenthesis it didn't open) is text.
+test("a URL in a table cell keeps its underscores, and trailing punctuation stays text", () => {
+  const u = "https://x.y/utm_source=a_b&c=*d*e";
+  assert.deepEqual(tableCell(u).parts, [{ text: u, url: u }]);
+  assert.deepEqual(tableCell("see https://x.y/a_b_c.").parts, [{ text: "see " }, { text: "https://x.y/a_b_c", url: "https://x.y/a_b_c" }, { text: "." }]);
+  assert.deepEqual(tableCell("(https://x.y/a), https://en.wikipedia.org/wiki/A_(b)").parts,
+    [{ text: "(" }, { text: "https://x.y/a", url: "https://x.y/a" }, { text: "), " },
+      { text: "https://en.wikipedia.org/wiki/A_(b)", url: "https://en.wikipedia.org/wiki/A_(b)" }]);
+  assert.deepEqual(tableCell("_see https://x.y/q_").parts, [{ text: "see " }, { text: "https://x.y/q", url: "https://x.y/q" }]);
+});
+
+// A cell with a link is drawn as words that wrap (a TextView in a cell ran on over the next
+// column): a word is its pieces, so punctuation stays against the link it follows.
+test("a linked cell splits into words, a word keeping its link and its punctuation", () => {
+  assert.deepEqual(cellWords(tableCell("see [the report](https://x.y/r), then https://x.y/a.").parts), [
+    [{ text: "see" }],
+    [{ text: "the", url: "https://x.y/r" }],
+    [{ text: "report", url: "https://x.y/r" }, { text: "," }],
+    [{ text: "then" }],
+    [{ text: "https://x.y/a", url: "https://x.y/a" }, { text: "." }],
+  ]);
+  assert.deepEqual(cellWords([]), []);
+});
+
+// Only http(s) opens in the browser (Herdr's open_url refuses anything else): other links keep
+// their label as plain text.
+test("a table cell's non-http links stay plain text", () => {
+  assert.deepEqual(tableCell("[notes](./notes.md) and [mail](mailto:a@b.c)"),
+    { text: "notes and mail", bold: false, parts: [{ text: "notes and mail" }] });
 });
 
 // Plain-text cells can't be selected (2026-12-03), so a click copies a cell and "Copy table" copies
