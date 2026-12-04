@@ -623,10 +623,61 @@ export function codeFence(text) {
   return `${fence}\n${body}\n${fence}`;
 }
 
+// A table cell's links: [label](href), <url>, a URL in `code`, a bare URL.
+const CELL_LINK = /\[([^\]]*)\]\(\s*<?([^)\s>]*)>?(?:\s+"[^"]*")?\s*\)|<(https?:\/\/[^>\s]+)>|`(https?:\/\/[^`\s]+)`|(https?:\/\/[^\s<>`]+)/g;
+
+// A bare URL and what follows it: punctuation, emphasis marks and a closing parenthesis it didn't
+// open end a sentence, not the URL (https://x.y/a). → "https://x.y/a" and ").").
+/** @param {string} text @returns {[string, string]} */
+function bareUrl(text) {
+  let end = text.length;
+  for (;;) {
+    const head = text.slice(0, end), ch = head[end - 1];
+    if (/[.,;:!?'"*_~=]/.test(ch ?? "")) end--;
+    else if (ch === ")" && head.split(")").length > head.split("(").length) end--;
+    else break;
+  }
+  return [text.slice(0, end), text.slice(end)];
+}
+
+// A table cell as plain text, and as parts: text, and http(s) links with their url, which the
+// table draws as links (only http(s): Herdr's open_url takes nothing else; another link keeps its
+// label). Links are held out while markup is stripped, so a URL keeps its _ and *.
+/** @typedef {{ text: string, url?: string }} CellPart */
+/** @param {unknown} md @returns {{ text: string, bold: boolean, parts: CellPart[] }} */
 function tableCell(md) {
   const raw = String(md ?? "").trim();
   const whole = /^\*\*(.+)\*\*$/.exec(raw);
-  return { text: plainText(whole ? whole[1] : raw), bold: Boolean(whole) };
+  /** @type {CellPart[]} */
+  const links = [];
+  const held = (whole ? whole[1] : raw).replace(CELL_LINK, (/** @type {string} */ m, /** @type {string | undefined} */ label, /** @type {string} */ href, /** @type {string | undefined} */ auto, /** @type {string | undefined} */ code, /** @type {string | undefined} */ bare) => {
+    if (label !== undefined && !/^https?:\/\/\S+$/i.test(href)) return label;
+    const [url, after] = bare !== undefined ? bareUrl(bare) : [auto ?? code ?? href, ""];
+    links.push({ text: (label !== undefined && plainText(label)) || url, url });
+    return `\u0000${links.length - 1}\u0000${after}`;
+  });
+  const parts = plainText(held).split(/\u0000(\d+)\u0000/)
+    .map((s, i) => (i % 2 ? links[Number(s)] : { text: s })).filter((p) => p?.text);
+  return { text: parts.map((p) => p.text).join(""), bold: Boolean(whole), parts };
+}
+
+// A linked cell's parts as words, each its pieces (text, or text with its url), split at spaces:
+// the table draws a word's pieces side by side and lets the words wrap, so "report," keeps its
+// comma against the link.
+/** @param {CellPart[]} parts @returns {CellPart[][]} */
+function cellWords(parts) {
+  /** @type {CellPart[][]} */
+  const words = [];
+  /** @type {CellPart[]} */
+  let word = [];
+  for (const part of parts) {
+    part.text.split(/(\s+)/).forEach((piece, i) => {
+      if (i % 2) { if (word.length) words.push(word); word = []; }
+      else if (piece) word.push(part.url ? { text: piece, url: part.url } : { text: piece });
+    });
+  }
+  if (word.length) words.push(word);
+  return words;
 }
 
 // A table as tab-separated plain text, one line a row, for Copy table: it pastes into a spreadsheet
@@ -1049,7 +1100,7 @@ function runSummary(run) {
     run.failed ? `${run.failed} failed` : null].filter(Boolean).join(" · ");
 }
 
-export { turnErrorText, mentionText, composerBorder, dictationOn, isDictationKey, insertDictation, voiceItems, slashMatches, remoteCards, elsewhere, chatCommand, withOwnCommands, resumeItems, terminalArgv, toolLine, liveOutput, mcpLabel, inputDiffs, foldRows, runSummary, groupLine, liveTitle, namedByPerson, firstTitle, panelDrop, mentionAt, fileMatches, editLines, chatRules, ruleText, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine, sessionFor, blockOutline, plainText, chipMarkdown, fitLabel, fitColumns, keyBindings, tableCell, tableText };
+export { turnErrorText, mentionText, composerBorder, dictationOn, isDictationKey, insertDictation, voiceItems, slashMatches, remoteCards, elsewhere, chatCommand, withOwnCommands, resumeItems, terminalArgv, toolLine, liveOutput, mcpLabel, inputDiffs, foldRows, runSummary, groupLine, liveTitle, namedByPerson, firstTitle, panelDrop, mentionAt, fileMatches, editLines, chatRules, ruleText, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine, sessionFor, blockOutline, plainText, chipMarkdown, fitLabel, fitColumns, keyBindings, tableCell, tableText, cellWords };
 export default class Chat extends View {
   init(_props, cx) {
     const p = props() ?? {};
@@ -2780,9 +2831,26 @@ export default class Chat extends View {
               .when(b.align?.[ci] === "right", (el) => el.justify_end().text_right())
               .when(b.align?.[ci] === "center", (el) => el.justify_center().text_center())
               .child(div().id(`${id}-text`).w_full().min_w(0).text_size(15)
-                .when(ri === 0 || c.bold, (el) => el.font_bold()).child(c.text)))(tableCell(r[ci]), `${key}-${ri}-${ci}`)))))));
+                .when(ri === 0 || c.bold, (el) => el.font_bold()).child(this.cellText(c, id, t, b.align?.[ci]))))(tableCell(r[ci]), `${key}-${ri}-${ci}`)))))));
     }
     return TextView.markdown(key, b.text).selectable(true);
+  }
+
+  // A table cell's content: its plain text, or, when it has links, its words wrapping in the
+  // column, a link's words in the accent colour, underlined, opening the link in the default
+  // browser on a click (cx.open_url: http(s) only). Hovering shows the address.
+  /** @param {{ text: string, parts: CellPart[] }} c @param {string} id @param {any} t @param {string | null | undefined} align */
+  cellText(c, id, t, align) {
+    if (!c.parts.some((p) => p.url)) return c.text;
+    return h_flex().w_full().min_w(0).flex_wrap().gap_x(4)
+      .when(align === "right", (el) => el.justify_end())
+      .when(align === "center", (el) => el.justify_center())
+      .children(cellWords(c.parts).map((word, wi) => h_flex().max_w_full().min_w(0)
+        .children(word.map((piece, pi) => (piece.url
+          ? div().id(`${id}-a${wi}-${pi}`).min_w(0).text_color(t.accent).underline().cursor_pointer().tooltip(piece.url)
+            .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+            .on_click((_e, cx) => cx.open_url(piece.url)).child(piece.text)
+          : div().child(piece.text))))));
   }
 
   // A Logseq block, fetched once per chat (with its children and its page's name) and kept:

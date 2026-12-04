@@ -6,6 +6,13 @@ Items carry the finding ID of the audit they fix (2026-12-01's, or 2026-12-03's 
 ## 2026-12-04
 
 ### Fixed
+- Links in a table weren't clickable: a cell was drawn as plain text, its `[label](url)` reduced to
+  the label. A cell's http(s) links (`[label](url)`, `<url>`, a bare URL, a URL in backticks) now
+  show in the accent colour, underlined, and open in the default browser on a click; the pointer
+  over one shows the address. Other links (files, `mailto:`) keep their label as text.
+- A URL in a table lost its underscores and asterisks (`…/utm_source=a_b` showed as
+  `…/utmsource=ab`): stripping emphasis marks ran over it. A URL is now kept whole, and punctuation
+  after a bare URL stays outside it.
 - A chat's Claude Code signs in with the `ANTHROPIC_API_KEY` your shell profile sets, as the
   terminal app does. Herdr opened from the Dock doesn't see the profile's variables, so a chat had
   no key and, once the stored login had lapsed, answered every message with "Not logged in ·
