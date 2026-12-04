@@ -446,11 +446,24 @@ async function transcriptExists(session, cwd) {
   try { return (await exec("test", ["-e", path])).code === 0; } catch { return false; }
 }
 
-// The terminal app's command line for a chat: a fork not yet written starts there as a copy too.
-function terminalArgv(meta, copied) {
-  return meta.forkFrom && !copied
+// The banner under a turn that ended with an error. Claude Code calls a turn that failed before
+// reaching the model (not logged in, an API error) a "success" with is_error set, so its reason
+// says more than its subtype ("The turn ended with an error (success)", 2026-12-04).
+/** @param {{ subtype?: string | null, reason?: string | null } | null | undefined} r */
+function turnErrorText(r) {
+  const why = r?.subtype && r.subtype !== "success" ? r.subtype : r?.reason;
+  return why ? `The turn ended with an error (${why}).` : "The turn ended with an error.";
+}
+
+// The terminal app's command line for a chat, given whether Claude Code has saved its transcript
+// (only once something is sent). A fork not yet written starts there as a copy too; any other chat
+// not yet written starts its session there, as `--resume` on it fails ("No conversation found with
+// session ID", 2026-12-04).
+function terminalArgv(meta, saved) {
+  if (saved) return ["claude", "--resume", meta.session];
+  return meta.forkFrom
     ? ["claude", "--resume", meta.forkFrom, "--fork-session", "--session-id", meta.session]
-    : ["claude", "--resume", meta.session];
+    : ["claude", "--session-id", meta.session];
 }
 
 const SLASH_ROWS = 8; // rows the menu shows at once; the list slides to keep the choice in view
@@ -1036,7 +1049,7 @@ function runSummary(run) {
     run.failed ? `${run.failed} failed` : null].filter(Boolean).join(" · ");
 }
 
-export { mentionText, composerBorder, dictationOn, isDictationKey, insertDictation, voiceItems, slashMatches, remoteCards, elsewhere, chatCommand, withOwnCommands, resumeItems, terminalArgv, toolLine, liveOutput, mcpLabel, inputDiffs, foldRows, runSummary, groupLine, liveTitle, namedByPerson, firstTitle, panelDrop, mentionAt, fileMatches, editLines, chatRules, ruleText, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine, sessionFor, blockOutline, plainText, chipMarkdown, fitLabel, fitColumns, keyBindings, tableCell, tableText };
+export { turnErrorText, mentionText, composerBorder, dictationOn, isDictationKey, insertDictation, voiceItems, slashMatches, remoteCards, elsewhere, chatCommand, withOwnCommands, resumeItems, terminalArgv, toolLine, liveOutput, mcpLabel, inputDiffs, foldRows, runSummary, groupLine, liveTitle, namedByPerson, firstTitle, panelDrop, mentionAt, fileMatches, editLines, chatRules, ruleText, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine, sessionFor, blockOutline, plainText, chipMarkdown, fitLabel, fitColumns, keyBindings, tableCell, tableText };
 export default class Chat extends View {
   init(_props, cx) {
     const p = props() ?? {};
@@ -1546,7 +1559,7 @@ export default class Chat extends View {
       if (r.k === "state") { states = true; if (r.state === "running") working = true; if (r.state === "idle") working = false; }
       if (r.k === "result") {
         if (!states) working = false;
-        if (r.error && r.reason !== "aborted_streaming") items.push({ kind: "error", text: `The turn ended with an error (${r.subtype}).` });
+        if (r.error && r.reason !== "aborted_streaming") items.push({ kind: "error", text: turnErrorText(r) });
         if (r.reason === "aborted_streaming") items.push({ kind: "note", text: "Stopped" });
       }
     }

@@ -39,7 +39,7 @@ const extra = missing.map((name) => `const ${name} = () => {};`).join("\n");
 const dir = mkdtempSync(join(tmpdir(), "herdr-chat-view-"));
 const modPath = join(dir, "main.mjs");
 writeFileSync(modPath, `${stubs}\n${extra}\n${body}`);
-const { default: Chat, mcpLabel, inputDiffs, foldRows, runSummary, groupLine, liveTitle, namedByPerson, firstTitle, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine, sessionFor, chatRules, ruleText, editLines, mentionAt, fileMatches, mentionText, blockOutline, plainText, chipMarkdown, fitLabel, fitColumns, keyBindings, tableCell, tableText, codeFence, bridgeToStop, panelDrop, bridgeArgs, agentNames, settingKey, switchPlan, agyTerminal, conversationInLog, runsAgy, takeInsert, liveOutput, toolLine, chatCommand, withOwnCommands, resumeItems, terminalArgv, remoteCards, elsewhere, slashMatches, composerBorder, isDictationKey, insertDictation, dictationOn, voiceItems } = await import(modPath);
+const { default: Chat, mcpLabel, inputDiffs, foldRows, runSummary, groupLine, liveTitle, namedByPerson, firstTitle, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine, sessionFor, chatRules, ruleText, editLines, mentionAt, fileMatches, mentionText, blockOutline, plainText, chipMarkdown, fitLabel, fitColumns, keyBindings, tableCell, tableText, codeFence, bridgeToStop, panelDrop, bridgeArgs, agentNames, settingKey, switchPlan, agyTerminal, conversationInLog, runsAgy, takeInsert, liveOutput, toolLine, chatCommand, withOwnCommands, resumeItems, terminalArgv, turnErrorText, remoteCards, elsewhere, slashMatches, composerBorder, isDictationKey, insertDictation, dictationOn, voiceItems } = await import(modPath);
 rmSync(dir, { recursive: true });
 
 const DIR = "/state/s1";
@@ -1643,7 +1643,19 @@ test("/resume's rows: the first message and how long ago", () => {
 test("a fork switched to the terminal before its first message starts there as a copy too", () => {
   assert.deepEqual(terminalArgv({ session: "new", forkFrom: "old" }, false), ["claude", "--resume", "old", "--fork-session", "--session-id", "new"]);
   assert.deepEqual(terminalArgv({ session: "new", forkFrom: "old" }, true), ["claude", "--resume", "new"]);
-  assert.deepEqual(terminalArgv({ session: "s" }, false), ["claude", "--resume", "s"]);
+  assert.deepEqual(terminalArgv({ session: "s" }, true), ["claude", "--resume", "s"]);
+});
+
+// A chat switched to the terminal before its first message has no transcript yet: `claude --resume`
+// on it fails ("No conversation found with session ID", 2026-12-04). It starts the session instead.
+test("a chat switched to the terminal before its first message starts its session there", () => {
+  assert.deepEqual(terminalArgv({ session: "s" }, false), ["claude", "--session-id", "s"]);
+});
+
+test("a failed turn's banner names why it failed, not \"success\"", () => {
+  assert.equal(turnErrorText({ subtype: "success", error: true, reason: "api_error" }), "The turn ended with an error (api_error).");
+  assert.equal(turnErrorText({ subtype: "error_max_turns", error: true, reason: null }), "The turn ended with an error (error_max_turns).");
+  assert.equal(turnErrorText({ subtype: "success", error: true, reason: null }), "The turn ended with an error.");
 });
 
 test("a fork's bridge is told what it copies", () => {
