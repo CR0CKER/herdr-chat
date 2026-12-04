@@ -1,6 +1,6 @@
 # Claude Chat View
 
-Last updated: 2026-12-04 02:26 PM CET
+Last updated: 2026-12-04 05:09 PM CET
 
 [![CI](https://github.com/CR0CKER/herdr-chat/actions/workflows/ci.yml/badge.svg)](https://github.com/CR0CKER/herdr-chat/actions/workflows/ci.yml)
 [![License: Apache-2.0](https://img.shields.io/github/license/CR0CKER/herdr-chat)](LICENSE)
@@ -105,9 +105,12 @@ Claude Chat View is unofficial. It is not affiliated with Anthropic or Herdr.
 
 - Herdr with herdr-core (`hc`) on this computer.
 - Claude Code (`claude`), logged in: with `/login`, or with `ANTHROPIC_API_KEY` set in your shell
-  profile (`~/.zshrc` and the like). A chat's Claude Code gets that key from your shell, as your
-  terminal does, even when Herdr was opened from the Dock; the key goes into its environment only,
-  never onto a command line or into the chat's files.
+  profile (`~/.zshrc` and the like). A chat signs in as your terminal does: with your claude.ai
+  subscription (which shows the 5h / 7d usage line) unless you said yes to the key when the
+  terminal app asked; a key you said no to is never used. With no subscription login (it lapsed,
+  or you never had one) the chat uses the key from your shell, even when Herdr was opened from
+  the Dock. The key goes into Claude Code's environment only, never onto a command line or into
+  the chat's files.
 - For Gemini chats only: Google's Antigravity CLI (`agy`) and a Gemini API key (see "Gemini chats").
 - `python3` (the bridge uses the standard library only). On macOS it comes with the Xcode Command
   Line Tools (`xcode-select --install`).
@@ -298,6 +301,10 @@ deleted 14 days after the chat ended; the chat's own history stays.
   an API key. Run `claude /login`, or export `ANTHROPIC_API_KEY` in your shell profile, then press
   Resume in the chat (a chat reads the key when its Claude Code starts). A key exported in
   `~/.zprofile` or `~/.zshenv` is found faster than one in `~/.zshrc` (0.03 s against about 0.6 s).
+- **No 5h / 7d usage line in the composer**: the chat signed in with an API key, which has no
+  usage windows. It uses the key only when you approved it in the terminal app or have no
+  subscription login (check with `env -u ANTHROPIC_API_KEY claude auth status`); after `/login`,
+  press Resume in the chat.
 - **"Claude Code didn't stop within 8 s, so it was ended"**: Stop got no answer; Resume goes on
   with the conversation.
 - **"Antigravity's CLI (agy) isn't installed"**: install it (see "Gemini chats"); the chat looks on

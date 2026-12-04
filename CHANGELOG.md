@@ -6,6 +6,13 @@ Items carry the finding ID of the audit they fix (2026-12-01's, or 2026-12-03's 
 ## 2026-12-04
 
 ### Fixed
+- Chats signed in with the shell's `ANTHROPIC_API_KEY` even when a claude.ai subscription login
+  worked and the key had been refused in the terminal app: headless Claude Code takes the key
+  without asking. Such chats were billed to the key and lost the 5h / 7d usage line (an API key
+  has no usage windows). A chat now signs in as the terminal app does: the key only when it was
+  approved there, or, never asked about, when there is no subscription login (`claude auth
+  status`, asked without the key); a refused key is never used. This corrects the entry below,
+  which said the key was used "as the terminal app does".
 - Links in a table weren't clickable: a cell was drawn as plain text, its `[label](url)` reduced to
   the label. A cell's http(s) links (`[label](url)`, `<url>`, a bare URL, a URL in backticks) now
   show in the accent colour, underlined, and open in the default browser on a click; the pointer
