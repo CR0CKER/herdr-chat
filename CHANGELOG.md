@@ -6,6 +6,9 @@ Items carry the finding ID of the audit they fix (2026-12-01's, or 2026-12-03's 
 ## 2026-12-04
 
 ### Fixed
+- A long answer on an answered question card ran off the right edge on one line instead of
+  wrapping; so did long finished plan and permission rows ("Allowed: …"). Their text now wraps,
+  with the tick or cross beside its first line.
 - A turn of short replies between folded steps had a tall gap under each reply: every reply kept
   room for its Copy row (24 px plus spacing) even while the row was empty. Only a turn's last reply
   keeps the row now; a reply between steps shows Copy over its top right corner while the pointer

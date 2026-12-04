@@ -3123,9 +3123,12 @@ export default class Chat extends View {
       .child(Textarea.new(this.reasonInput).w_full().text_size(14));
   }
 
+  // The label sits in a box that may shrink, so a long one wraps (a bare text child keeps its
+  // one-line width); the icon stays on the first line (a 13px line is 1.618 x 13 = 21px tall).
   done(t, id, ok, label) {
-    return h_flex().id(id).gap(8).items_center().text_size(13).text_color(t.dim)
-      .child(svg(`${ICONS}/${ok ? "check" : "x"}.svg`).size(13)).child(label);
+    return h_flex().id(id).gap(8).items_start().text_size(13).text_color(t.dim)
+      .child(svg(`${ICONS}/${ok ? "check" : "x"}.svg`).size(13).flex_none().mt(4))
+      .child(div().flex_1().min_w(0).child(label));
   }
 
   planCard(it, id, t) {
@@ -3146,9 +3149,8 @@ export default class Chat extends View {
   // several when multiSelect), an own answer, Back / Next / Send. Sent as the tool's answers.
   questionCard(it, id, t) {
     const questions = it.input?.questions ?? [];
-    if (it.answer) return h_flex().id(id).gap(8).items_center().text_size(13).text_color(t.dim)
-      .child(svg(`${ICONS}/${it.answer === "allow" ? "check" : "x"}.svg`).size(13))
-      .child(it.answer === "allow" ? `Answered: ${Object.values(it.answers ?? {}).join(" · ") || "sent"}` : it.answer === "elsewhere" ? "Answered on another device" : "Declined to answer");
+    if (it.answer) return this.done(t, id, it.answer === "allow",
+      it.answer === "allow" ? `Answered: ${Object.values(it.answers ?? {}).join(" · ") || "sent"}` : it.answer === "elsewhere" ? "Answered on another device" : "Declined to answer");
     const st = this.questionState(it);
     const q = questions[st.step] ?? {};
     const p = st.picks[st.step] ?? { chosen: [], other: "" };
