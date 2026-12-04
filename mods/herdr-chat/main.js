@@ -1055,6 +1055,22 @@ function foldRows(items, working, keep = 3) {
   return rows;
 }
 
+// The drawn rows with each turn's last reply marked (turnEnd): no step or reply of Claude's follows
+// it before the next message, and, as the last row, Claude has stopped. Only that reply keeps a
+// Copy row under it; the others show Copy over their corner, so short replies between folded
+// steps don't each carry an empty row (2026-12-04).
+/** @param {any[]} rows @param {boolean} working @returns {any[]} */
+function markTurnEnds(rows, working) {
+  const claude = (/** @type {any} */ x) => ["text", "tool", "tools", "thinking", "run"].includes(x?.kind);
+  return rows.map((row, i) => {
+    if (row.kind !== "text") return row;
+    let j = i + 1;
+    while (j < rows.length && rows[j].kind !== "user" && !claude(rows[j])) j++;
+    const end = j < rows.length ? rows[j].kind === "user" : !working;
+    return end ? { ...row, turnEnd: true } : row;
+  });
+}
+
 // A terminal's title as a tab name, the way the tab bar reads it (Adwaita's tabs mod: label):
 // without the status glyph Claude Code puts first; null when it says nothing about the
 // conversation (empty, the program's own name, a path, user@host).
@@ -1102,7 +1118,7 @@ function runSummary(run) {
     run.failed ? `${run.failed} failed` : null].filter(Boolean).join(" · ");
 }
 
-export { turnErrorText, mentionText, composerBorder, dictationOn, isDictationKey, insertDictation, voiceItems, slashMatches, remoteCards, elsewhere, chatCommand, withOwnCommands, resumeItems, terminalArgv, toolLine, liveOutput, mcpLabel, inputDiffs, foldRows, runSummary, groupLine, liveTitle, namedByPerson, firstTitle, panelDrop, mentionAt, fileMatches, editLines, chatRules, ruleText, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine, sessionFor, blockOutline, plainText, chipMarkdown, fitLabel, fitColumns, keyBindings, tableCell, tableText, cellWords };
+export { turnErrorText, mentionText, composerBorder, dictationOn, isDictationKey, insertDictation, voiceItems, slashMatches, remoteCards, elsewhere, chatCommand, withOwnCommands, resumeItems, terminalArgv, toolLine, liveOutput, mcpLabel, inputDiffs, foldRows, runSummary, groupLine, liveTitle, namedByPerson, firstTitle, panelDrop, mentionAt, fileMatches, editLines, chatRules, ruleText, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine, sessionFor, blockOutline, plainText, chipMarkdown, fitLabel, fitColumns, keyBindings, tableCell, tableText, cellWords, markTurnEnds };
 export default class Chat extends View {
   init(_props, cx) {
     const p = props() ?? {};
@@ -2500,7 +2516,7 @@ export default class Chat extends View {
     this.waitingItem = [...items].reverse().find((x) => x.kind === "permission" && !x.answer) ?? null;
     this.waiting = this.waitingItem?.request ?? null;
     if (!this.waiting) this.asking = null;
-    const folded = foldRows(items, working);
+    const folded = markTurnEnds(foldRows(items, working), working);
     const from = Math.max(0, folded.length - this.shown);
     const rows = folded.slice(from).map((it, i) => this.item(it, from + i, t));
     if (from > 0) rows.unshift(h_flex().id("chat-earlier").justify_center()
@@ -2787,11 +2803,17 @@ export default class Chat extends View {
     };
   }
 
+  // A reply: a turn's last one has the Copy row under it; one between steps shows Copy over its
+  // top right corner while the pointer is over it, taking no room (see markTurnEnds).
   reply(it, id, t) {
     const blocks = splitBlocks(it.text);
-    return v_flex().id(id).w_full().gap(10).on_hover(this.hoverOf(id))
+    const corner = !it.live && !it.turnEnd && (this.hovered === id || this.copied === `${id}-copy`);
+    return v_flex().id(id).relative().w_full().gap(10).on_hover(this.hoverOf(id))
       .children(blocks.map((b, i) => this.block(b, `${id}-b${i}`, t)))
-      .when(!it.live, (el) => el.child(this.copyRow(t, id, it.text)));
+      .when(!it.live && Boolean(it.turnEnd), (el) => el.child(this.copyRow(t, id, it.text)))
+      // Over the text's corner: the background's own colour keeps the icon legible.
+      .when(corner, (el) => el.child(div().absolute().top(0).right(0).rounded(6).bg(t.background)
+        .child(this.copyButton(t, `${id}-copy`, "Copy message", it.text))));
   }
 
   block(b, key, t) {

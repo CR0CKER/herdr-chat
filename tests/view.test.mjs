@@ -39,7 +39,7 @@ const extra = missing.map((name) => `const ${name} = () => {};`).join("\n");
 const dir = mkdtempSync(join(tmpdir(), "herdr-chat-view-"));
 const modPath = join(dir, "main.mjs");
 writeFileSync(modPath, `${stubs}\n${extra}\n${body}`);
-const { default: Chat, mcpLabel, inputDiffs, foldRows, runSummary, groupLine, liveTitle, namedByPerson, firstTitle, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine, sessionFor, chatRules, ruleText, editLines, mentionAt, fileMatches, mentionText, blockOutline, plainText, chipMarkdown, fitLabel, fitColumns, keyBindings, tableCell, tableText, cellWords, codeFence, bridgeToStop, panelDrop, bridgeArgs, agentNames, settingKey, switchPlan, agyTerminal, conversationInLog, runsAgy, takeInsert, liveOutput, toolLine, chatCommand, withOwnCommands, resumeItems, terminalArgv, turnErrorText, remoteCards, elsewhere, slashMatches, composerBorder, isDictationKey, insertDictation, dictationOn, voiceItems } = await import(modPath);
+const { default: Chat, mcpLabel, inputDiffs, foldRows, runSummary, groupLine, liveTitle, namedByPerson, firstTitle, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine, sessionFor, chatRules, ruleText, editLines, mentionAt, fileMatches, mentionText, blockOutline, plainText, chipMarkdown, fitLabel, fitColumns, keyBindings, tableCell, tableText, cellWords, markTurnEnds, codeFence, bridgeToStop, panelDrop, bridgeArgs, agentNames, settingKey, switchPlan, agyTerminal, conversationInLog, runsAgy, takeInsert, liveOutput, toolLine, chatCommand, withOwnCommands, resumeItems, terminalArgv, turnErrorText, remoteCards, elsewhere, slashMatches, composerBorder, isDictationKey, insertDictation, dictationOn, voiceItems } = await import(modPath);
 rmSync(dir, { recursive: true });
 
 const DIR = "/state/s1";
@@ -1316,6 +1316,26 @@ test("a linked cell splits into words, a word keeping its link and its punctuati
     [{ text: "https://x.y/a", url: "https://x.y/a" }, { text: "." }],
   ]);
   assert.deepEqual(cellWords([]), []);
+});
+
+// Every reply kept an empty Copy row under it (2026-12-04): a turn of short replies between
+// folded steps showed a 48 px gap under each. Only a turn's last reply keeps the row; the others
+// show Copy over their corner. A turn's last reply: no step or reply follows it before the next
+// message, and Claude has stopped if it is the last row.
+test("only the last reply of a turn is marked as the turn's end", () => {
+  const user = (x) => ({ kind: "user", text: x }), reply = (x) => ({ kind: "text", text: x, id: x });
+  const run = { kind: "run", rows: [] }, tool = { kind: "tool", name: "Bash" };
+  const rows = [user("go"), reply("a"), run, reply("b"), tool, reply("c"), user("next"), reply("d"), { kind: "permission" }];
+  const ends = (r, working) => markTurnEnds(r, working).flatMap((x) => (x.kind === "text" && x.turnEnd ? [x.text] : []));
+  assert.deepEqual(ends(rows, false), ["c", "d"]);
+  // Still working: the last reply may yet be followed by more steps.
+  assert.deepEqual(ends(rows, true), ["c"]);
+  assert.deepEqual(ends([reply("a"), reply("b")], false), ["b"]);
+  assert.deepEqual(ends([], false), []);
+  // Rows are copied, not changed.
+  const r = [reply("x")];
+  markTurnEnds(r, false);
+  assert.equal(r[0].turnEnd, undefined);
 });
 
 // Only http(s) opens in the browser (Herdr's open_url refuses anything else): other links keep
