@@ -6,6 +6,10 @@ Items carry the finding ID of the audit they fix (2026-12-01's, or 2026-12-03's 
 ## 2026-12-04
 
 ### Fixed
+- A turn of short replies between folded steps had a tall gap under each reply: every reply kept
+  room for its Copy row (24 px plus spacing) even while the row was empty. Only a turn's last reply
+  keeps the row now; a reply between steps shows Copy over its top right corner while the pointer
+  is over it, taking no room.
 - Approving a plan left Claude in Ask first, so it stopped to ask before each step of the plan it
   had just been allowed to carry out. Approve (or 1) now switches the chat to Auto; Approve, accept
   edits (2) still switches it to Accept edits. The mode button shows the new mode at once. A
