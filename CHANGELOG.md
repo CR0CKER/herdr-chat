@@ -3,6 +3,15 @@
 All notable changes to herdr-chat. Dated sections (the mod has no version numbers); newest first.
 Items carry the finding ID of the audit they fix (2026-12-01's, or 2026-12-03's where marked).
 
+## 2026-12-05
+
+### Fixed
+- A chat with tables flashed a yellow bar over its conversation now and then: "This view could
+  not be re-rendered; showing the last version that worked · interrupted". Herdr cuts off a redraw
+  that takes more than about 50 ms, and each redraw parsed every visible reply's Markdown and every
+  table cell again (each cell twice, for the cell and for Copy table): 20 to 53 ms in a chat with
+  a few tables. A reply's blocks and each cell are now parsed once and reused.
+
 ## 2026-12-04
 
 ### Fixed

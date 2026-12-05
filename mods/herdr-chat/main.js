@@ -596,6 +596,26 @@ function fitColumns(natural, width) {
   return out;
 }
 
+// A text parser that keeps its results by text. Herdr cuts off a redraw that takes more than about
+// 50 ms ("This view could not be re-rendered · interrupted"), and a chat with tables spent most of
+// that parsing each visible reply's Markdown and every table cell again (2026-12-05: a cell's text
+// was parsed twice per redraw, for the cell and for Copy table). The results are shared, so callers
+// must not change them. Past `max` texts the cache starts over, keeping memory bounded.
+/** @template T @param {(text: string) => T} parse @param {number} [max] @returns {(text: unknown) => T} */
+function memo(parse, max = 4000) {
+  const cache = new Map();
+  return (text) => {
+    const key = String(text ?? "");
+    let value = cache.get(key);
+    if (value === undefined) {
+      if (cache.size >= max) cache.clear();
+      value = parse(key);
+      cache.set(key, value);
+    }
+    return value;
+  };
+}
+
 // A table cell as plain text, which wraps in its column (a TextView there ran on over the next
 // column; 2026-11-30): a cell that is all bold stays bold, other Markdown gives its words.
 // Text as a Markdown code fence, for a selectable TextView: plain text can't be selected (only a
@@ -647,8 +667,9 @@ function bareUrl(text) {
 // label). Links are held out while markup is stripped, so a URL keeps its _ and *.
 /** @typedef {{ text: string, url?: string }} CellPart */
 /** @param {unknown} md @returns {{ text: string, bold: boolean, parts: CellPart[] }} */
-function tableCell(md) {
-  const raw = String(md ?? "").trim();
+// Parsed once per cell text (see memo): a redraw draws every visible table again.
+const tableCell = memo(function tableCellText(md) {
+  const raw = md.trim();
   const whole = /^\*\*(.+)\*\*$/.exec(raw);
   /** @type {CellPart[]} */
   const links = [];
@@ -661,7 +682,7 @@ function tableCell(md) {
   const parts = plainText(held).split(/\u0000(\d+)\u0000/)
     .map((s, i) => (i % 2 ? links[Number(s)] : { text: s })).filter((p) => p?.text);
   return { text: parts.map((p) => p.text).join(""), bold: Boolean(whole), parts };
-}
+});
 
 // A linked cell's parts as words, each its pieces (text, or text with its url), split at spaces:
 // the table draws a word's pieces side by side and lets the words wrap, so "report," keeps its
@@ -749,8 +770,9 @@ function tableCells(line) {
 function tableAlign(rule) {
   return tableCells(rule).map((c) => (c.startsWith(":") && c.endsWith(":") ? "center" : c.endsWith(":") ? "right" : c.startsWith(":") ? "left" : null));
 }
-function splitBlocks(text) {
-  const lines = String(text ?? "").split("\n");
+// Parsed once per text (see memo): a redraw draws the visible replies again.
+const splitBlocks = memo(function splitBlocksText(text) {
+  const lines = text.split("\n");
   const blocks = [];
   let prose = [];
   const flush = () => { if (prose.join("\n").trim()) blocks.push({ type: "md", text: prose.join("\n") }); prose = []; };
@@ -780,7 +802,7 @@ function splitBlocks(text) {
   }
   flush();
   return blocks;
-}
+});
 
 // macOS's clipboard, read with JavaScript for Automation (osascript ships with macOS): copied files
 // (Finder) as paths; otherwise an image (PNG, or TIFF converted to PNG) saved to argv[0]. Prints
@@ -1118,7 +1140,7 @@ function runSummary(run) {
     run.failed ? `${run.failed} failed` : null].filter(Boolean).join(" · ");
 }
 
-export { turnErrorText, mentionText, composerBorder, dictationOn, isDictationKey, insertDictation, voiceItems, slashMatches, remoteCards, elsewhere, chatCommand, withOwnCommands, resumeItems, terminalArgv, toolLine, liveOutput, mcpLabel, inputDiffs, foldRows, runSummary, groupLine, liveTitle, namedByPerson, firstTitle, panelDrop, mentionAt, fileMatches, editLines, chatRules, ruleText, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine, sessionFor, blockOutline, plainText, chipMarkdown, fitLabel, fitColumns, keyBindings, tableCell, tableText, cellWords, markTurnEnds };
+export { turnErrorText, mentionText, composerBorder, dictationOn, isDictationKey, insertDictation, voiceItems, slashMatches, remoteCards, elsewhere, chatCommand, withOwnCommands, resumeItems, terminalArgv, toolLine, liveOutput, mcpLabel, inputDiffs, foldRows, runSummary, groupLine, liveTitle, namedByPerson, firstTitle, panelDrop, mentionAt, fileMatches, editLines, chatRules, ruleText, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine, sessionFor, blockOutline, plainText, chipMarkdown, fitLabel, fitColumns, keyBindings, tableCell, tableText, cellWords, markTurnEnds, memo };
 export default class Chat extends View {
   init(_props, cx) {
     const p = props() ?? {};

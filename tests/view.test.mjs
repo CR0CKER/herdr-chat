@@ -54,7 +54,7 @@ const extra = missing.map((name) => `const ${name} = () => {};`).join("\n");
 const dir = mkdtempSync(join(tmpdir(), "herdr-chat-view-"));
 const modPath = join(dir, "main.mjs");
 writeFileSync(modPath, `${stubs}\n${extra}\n${body}`);
-const { default: Chat, mcpLabel, inputDiffs, foldRows, runSummary, groupLine, liveTitle, namedByPerson, firstTitle, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine, sessionFor, chatRules, ruleText, editLines, mentionAt, fileMatches, mentionText, blockOutline, plainText, chipMarkdown, fitLabel, fitColumns, keyBindings, tableCell, tableText, cellWords, markTurnEnds, codeFence, bridgeToStop, panelDrop, bridgeArgs, agentNames, settingKey, switchPlan, agyTerminal, conversationInLog, runsAgy, takeInsert, liveOutput, toolLine, chatCommand, withOwnCommands, resumeItems, terminalArgv, turnErrorText, remoteCards, elsewhere, slashMatches, composerBorder, isDictationKey, insertDictation, dictationOn, voiceItems } = await import(modPath);
+const { default: Chat, mcpLabel, inputDiffs, foldRows, runSummary, groupLine, liveTitle, namedByPerson, firstTitle, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine, sessionFor, chatRules, ruleText, editLines, mentionAt, fileMatches, mentionText, blockOutline, plainText, chipMarkdown, fitLabel, fitColumns, keyBindings, tableCell, tableText, cellWords, markTurnEnds, memo, codeFence, bridgeToStop, panelDrop, bridgeArgs, agentNames, settingKey, switchPlan, agyTerminal, conversationInLog, runsAgy, takeInsert, liveOutput, toolLine, chatCommand, withOwnCommands, resumeItems, terminalArgv, turnErrorText, remoteCards, elsewhere, slashMatches, composerBorder, isDictationKey, insertDictation, dictationOn, voiceItems } = await import(modPath);
 rmSync(dir, { recursive: true });
 
 const DIR = "/state/s1";
@@ -2334,4 +2334,27 @@ test("↑↓ move through /voice's rows", async () => {
     c.slashMove(-1, vcx);
     assert.equal(c.slashSel, start);
   } finally { end(); }
+});
+
+// A chat with tables spent most of Herdr's ~50 ms redraw budget parsing them again on every redraw
+// (2026-12-05: "This view could not be re-rendered · interrupted"): a reply's blocks and each table
+// cell are parsed once per text.
+test("a reply's blocks and its table cells are parsed once, then reused on the next redraw", () => {
+  const text = "Names:\n\n| Name | Note |\n|---|---|\n| **Readback** | [repo](https://github.com/a/b), taken |\n";
+  const first = splitBlocks(text);
+  assert.equal(splitBlocks(text), first, "the same blocks object again");
+  const cell = first[1].rows[1][1];
+  assert.equal(tableCell(cell), tableCell(cell), "the same cell object again");
+  assert.deepEqual(tableCell(cell).parts.map((p) => p.url ?? null), ["https://github.com/a/b", null]);
+});
+
+test("the parse caches stay bounded: past their size they start over", () => {
+  let calls = 0;
+  const parse = memo((s) => { calls++; return { s }; }, 2);
+  parse("a"); parse("a"); parse("b");
+  assert.equal(calls, 2);
+  parse("c"); // full: starts over with "c"
+  parse("a");
+  assert.equal(calls, 4);
+  assert.equal(parse(undefined).s, "", "undefined parses as empty text, as before");
 });
