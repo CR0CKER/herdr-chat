@@ -299,6 +299,15 @@ herdr-core notes a blocked terminal to the terminal that started it (`<hc>t1g is
   like Orca's older-history row. Herdr's measured `list()` would draw only what's on screen, but it
   keeps its own scroll position (no jump to the end) and allows no click handlers in rows.
   (1.7 MB, 1,944 records: re-parsing took 6.5 ms per frame in Node before; 0.002 ms after.)
+  The limit is about 50 ms (Herdr 0.1.20, measured with a throwaway mod under `herdr-app check`:
+  a render that busy-waits 50 ms passes, 60 ms is "interrupted"), and `check` applies it to
+  `init` as well. Tables were the next cost (2026-12-05): every redraw parsed each visible reply's
+  Markdown (`splitBlocks`) and every table cell (`tableCell`, twice: for the cell and for Copy
+  table) again, 20 to 53 ms in a real chat with a few tables, and the chat redraws about once a
+  second even when idle. Both now keep their results by text (`memo`, bounded); building the
+  cells' elements was cheap (a table of plain cells cost no more than an empty box). Measured in
+  Herdr's QuickJS by rendering the view from a throwaway mod under `herdr-app check`: 11 ms per
+  redraw of a synthetic table-heavy chat before, 3 to 4 ms after.
 - **Dropped files**: `on_drop` on the chat gives absolute paths; they go into the composer at the
   cursor as `@path`, or `@"path"` when it has whitespace, relative to the chat's folder inside it.
   Claude Code reads the quoted form up to the next quote, with no escapes (`@"([^"]+)"`, checked
