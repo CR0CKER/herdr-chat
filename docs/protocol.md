@@ -379,6 +379,11 @@ herdr-core notes a blocked terminal to the terminal that started it (`<hc>t1g is
   back to `system/init`'s names when it's missing (a bridge started by an older version). Up,
   Down, Tab and Esc reach the menu the way Shift+Tab does: the composer's key context is
   `HerdrChatSlash` while it is open, with bindings `HerdrChatSlash > <Input context>`.
+- **Esc stops Claude** (2026-12-06), as in the terminal app: `herdr-chat-escape`, bound in
+  `HerdrChat` and in `HerdrChatComposer > <Input context>` / `HerdrChatRecall > <Input context>`
+  (a bare `HerdrChat` binding never reached the focused text field, which keeps Esc). It closes an
+  open "/" menu or dictation first, else sends the Stop button's `interrupt` while Claude works,
+  else propagates. The "/" menu and the @ picker keep their own Esc bindings.
 - **Bridge → mod**: `<state>/view-NNNN.jsonl` (compact records, 256 KB chunks: `readTextFile`
   reads at most 1 MiB) and `<state>/live.json` (the reply being streamed), followed with
   `watchFolder`; `<state>/events.jsonl` is the raw log for debugging: every line Claude Code

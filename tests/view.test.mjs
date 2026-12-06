@@ -1962,11 +1962,53 @@ test("the / menu closes after a command is sent, filled in, or Esc", () => {
   assert.equal(esc.slashList(), null, "Esc closes it");
 });
 
-test("Esc closes the / menu from anywhere in the chat", () => {
+// Esc stopped nothing in the chat (2026-12-06): it only closed the "/" menu, and in the composer the
+// text field kept it. As in Claude Code's terminal app, Esc now interrupts Claude while it works,
+// from the composer (typing or recalling) and from anywhere else in the chat; the "/" menu and the
+// @ picker keep their own Esc (close).
+test("Esc reaches the chat's escape action from the chat and the composer; the menus keep theirs", () => {
   for (const platform of ["linux", "macos"]) {
-    const b = keyBindings(platform).find((x) => x.keystroke === "escape" && x.context === "HerdrChat");
-    assert.equal(b?.action, "herdr-chat-slash-close", platform);
+    const esc = (ctx) => keyBindings(platform).filter((x) => x.keystroke === "escape" && ctx(x.context)).map((x) => x.action);
+    assert.deepEqual(esc((c) => c === "HerdrChat"), ["herdr-chat-escape"], platform);
+    for (const field of ["Input", "TextArea", "Textarea", "Editor"]) {
+      assert.deepEqual(esc((c) => c === `HerdrChatComposer > ${field}`), ["herdr-chat-escape"], `${platform} composer ${field}`);
+      assert.deepEqual(esc((c) => c === `HerdrChatRecall > ${field}`), ["herdr-chat-escape"], `${platform} recall ${field}`);
+      assert.deepEqual(esc((c) => c === `HerdrChatSlash > ${field}`), ["herdr-chat-slash-close"], `${platform} menu ${field}`);
+      assert.deepEqual(esc((c) => c === `HerdrChatFiles > ${field}`), ["herdr-chat-file-close"], `${platform} picker ${field}`);
+    }
   }
+});
+
+test("Esc interrupts Claude while it works, closes an open menu first, and passes on when idle", () => {
+  const escChat = (text, working) => {
+    const c = chat();
+    const out = [];
+    c.commands = [{ name: "clear", description: "Start a new session" }];
+    c.input = composer(text);
+    c.input.focus = () => {};
+    c.slashText = text; c.slashSel = 0; c.slashTop = 0;
+    c.meta = {}; c.send = (obj) => { out.push(obj); return Promise.resolve(); };
+    c.model = () => ({ working });
+    return { c, out };
+  };
+  const passed = (f) => { let p = false; f({ notify() {}, propagate() { p = true; } }); return p; };
+
+  const busy = escChat("half a thought", true);
+  assert.equal(passed((ecx) => busy.c.escape(ecx)), false);
+  assert.deepEqual(busy.out.map((m) => m.request?.subtype), ["interrupt"], "the Stop button's interrupt");
+  assert.equal(busy.c.input.value(), "half a thought", "what was typed stays");
+
+  const menu = escChat("/cl", true);
+  assert.ok(menu.c.slashList(), "menu open");
+  assert.equal(passed((ecx) => menu.c.escape(ecx)), false);
+  assert.equal(menu.c.slashList(), null, "the first Esc closes the menu");
+  assert.deepEqual(menu.out, [], "and stops nothing");
+  menu.c.escape(cx);
+  assert.deepEqual(menu.out.map((m) => m.request?.subtype), ["interrupt"], "the next Esc interrupts");
+
+  const idle = escChat("", false);
+  assert.equal(passed((ecx) => idle.c.escape(ecx)), true, "nothing to stop: Esc goes on to Herdr");
+  assert.deepEqual(idle.out, []);
 });
 
 // Hold-Space dictation (bridge.py --dictate).

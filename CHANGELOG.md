@@ -3,6 +3,15 @@
 All notable changes to herdr-chat. Dated sections (the mod has no version numbers); newest first.
 Items carry the finding ID of the audit they fix (2026-12-01's, or 2026-12-03's where marked).
 
+## 2026-12-06
+
+### Fixed
+- Esc didn't stop Claude in a chat, as it does in Claude Code's terminal app: only the Stop button
+  did. In the composer the text field kept Esc, and elsewhere in the chat Esc only closed the "/"
+  menu. Esc now stops Claude while it works, from the composer and from anywhere else in the
+  chat; an open "/" menu, @ picker or dictation closes first, and what you typed stays. With
+  nothing to stop, Esc goes on to Herdr as before.
+
 ## 2026-12-05
 
 ### Fixed
