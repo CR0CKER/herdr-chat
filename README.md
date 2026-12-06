@@ -52,7 +52,8 @@ Claude Chat View is unofficial. It is not affiliated with Anthropic or Herdr.
   while the composer is empty and the chat has the keyboard (never from another chat, or while
   you dictate): digits pick or answer, Enter goes on or sends.
 - **The composer.** Enter sends, Shift+Enter starts a new line (on macOS, Option+Enter too), the
-  square button stops Claude. While Claude works, Enter adds your message to the running turn
+  square button or Esc stops Claude (as in the terminal app; Esc closes an open menu first, and
+  what you typed stays). While Claude works, Enter adds your message to the running turn
   (at Claude's next step) and Alt+Enter (Cmd+Enter on macOS) queues it for after the turn;
   either can be taken back until Claude takes it in.
   Up and Down in an empty composer bring back the messages you sent. Type `@` for a picker of

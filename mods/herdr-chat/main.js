@@ -842,11 +842,15 @@ function keyBindings(platform) {
     : [{ keystroke: "alt-enter", action: "herdr-chat-queue", context: `${ctx} > ${c}` }];
   return [
   { keystroke: "shift-tab", action: "herdr-chat-cycle-mode", context: "HerdrChat" },
-  // Esc closes the "/" menu even when the keyboard is elsewhere in the chat (after a command, say).
-  { keystroke: "escape", action: "herdr-chat-slash-close", context: "HerdrChat" },
+  // Esc, as in Claude Code's terminal app: closes the "/" menu (even with the keyboard elsewhere in
+  // the chat, after a command, say), else interrupts Claude while it works (see escape). Bound in
+  // the composer too: there the text field would keep Esc for itself.
+  { keystroke: "escape", action: "herdr-chat-escape", context: "HerdrChat" },
   ...["Input", "TextArea", "Textarea", "Editor"].flatMap((c) => [
     { keystroke: "shift-tab", action: "herdr-chat-cycle-mode", context: `HerdrChatComposer > ${c}` },
     ...enter(c, "HerdrChatComposer"),
+    { keystroke: "escape", action: "herdr-chat-escape", context: `HerdrChatComposer > ${c}` },
+    { keystroke: "escape", action: "herdr-chat-escape", context: `HerdrChatRecall > ${c}` },
     { keystroke: "shift-tab", action: "herdr-chat-cycle-mode", context: `HerdrChatSlash > ${c}` },
     { keystroke: "shift-tab", action: "herdr-chat-cycle-mode", context: `HerdrChatRecall > ${c}` },
     { keystroke: "shift-tab", action: "herdr-chat-cycle-mode", context: `HerdrChatFiles > ${c}` },
@@ -2269,6 +2273,16 @@ export default class Chat extends View {
 
   stop() { this.send({ type: "control_request", request_id: `stop-${Date.now()}`, request: { subtype: "interrupt" } }); }
 
+  // Esc, as in Claude Code's terminal app: an open "/" menu or a dictation closes first; else, while
+  // Claude works, it stops the turn as the Stop button does (what was typed stays); else Esc goes on
+  // to Herdr.
+  /** @param {{ notify(): void, propagate(): void }} cx */
+  escape(cx) {
+    if (this.dictation || this.slashList()) { this.slashClose(cx); return; }
+    if (this.model().working) { this.stop(); cx.notify(); return; }
+    cx.propagate();
+  }
+
   // Allow (with the given permission changes, or for this chat the session rules) or decline (with
   // a message Claude reads word for word).
   answer(item, behavior, always, message, permissions) {
@@ -2561,7 +2575,7 @@ export default class Chat extends View {
       .on_mouse_down("left", () => { this.pressedAt = Date.now(); this.focus.focus(); })
       .on_mouse_up("left", (_e, cx) => this.takePanelDrop(cx))
       .on_action("herdr-chat-cycle-mode", (_e, cx) => this.cycleMode(cx))
-      .on_action("herdr-chat-slash-close", (_e, cx) => { if (this.dictation || this.slashList()) this.slashClose(cx); else cx.propagate(); })
+      .on_action("herdr-chat-escape", (_e, cx) => this.escape(cx))
       .on_drop((e, cx) => this.dropFiles(e.paths, cx))
       .child(div().relative().flex_1().min_h(0)
         .child(div().id("chat-scroll").size_full().overflow_y_scroll().track_scroll(this.scroll)
