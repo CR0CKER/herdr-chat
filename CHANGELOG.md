@@ -3,6 +3,14 @@
 All notable changes to herdr-chat. Dated sections (the mod has no version numbers); newest first.
 Items carry the finding ID of the audit they fix (2026-12-01's, or 2026-12-03's where marked).
 
+## 2026-12-09
+
+### Added
+- When a turn ends, `status.json`'s `msg` says how Claude's reply opens (its first line with words,
+  without markdown, at most 140 characters), so a layout's "has finished" notification can say
+  what happened. The macOS theme used the chat's title instead, its first message, which is often
+  a command such as `/clear`. Herdr's own status line is unchanged.
+
 ## 2026-12-06
 
 ### Fixed
