@@ -1032,6 +1032,39 @@ def compact(ev: Event, view: View) -> None:
                   "reason": ev.get("terminal_reason"), "ms": ev.get("duration_ms"), "cost": ev.get("total_cost_usd")})
 
 
+SUMMARY_CHARS = 140  # characters of a finished turn's reply kept for its notification
+MD_LINK = re.compile(r"\[([^\]]*)\]\([^)]*\)")
+MD_LEAD = re.compile(r"^(?:#{1,6}\s+|>\s*|[-*+]\s+|\d+[.)]\s+)+")
+MD_RULE = re.compile(r"^(?:[-*_]\s*){3,}$|^```")
+
+
+def turn_reply(ev: Dict[str, Any]) -> Optional[str]:
+    """The text of Claude's own reply in an assistant event (not a sub-agent's), else None."""
+    if ev.get("type") != "assistant" or ev.get("parent_tool_use_id"):
+        return None
+    texts = [b.get("text", "") for b in ev.get("message", {}).get("content", []) if b.get("type") == "text"]
+    joined = "\n".join(t for t in texts if t.strip())
+    return joined or None
+
+
+def reply_summary(text: Optional[str]) -> Optional[str]:
+    """A finished turn's notification text: the reply's first line with words, without markdown
+    (heading marks, quotes, list bullets, links, emphasis, code ticks), cut at a word to
+    SUMMARY_CHARS with an ellipsis. None when there is nothing to say."""
+    for raw in (text or "").splitlines():
+        line = raw.strip()
+        if not line or MD_RULE.match(line):
+            continue
+        line = MD_LINK.sub(r"\1", MD_LEAD.sub("", line))
+        line = " ".join(line.replace("**", "").replace("__", "").replace("`", "").split())
+        if not any(c.isalnum() for c in line):
+            continue
+        if len(line) > SUMMARY_CHARS:
+            line = line[:SUMMARY_CHARS - 1].rsplit(" ", 1)[0].rstrip(" ,;:") + "…"
+        return line
+    return None
+
+
 def report(state: str, kind: Optional[str] = None, msg: Optional[str] = None) -> None:
     """Herdr agent status: ESC ] 7501 ; state=… [:kind=…] :app=… [:msg=…] BEL."""
     fields = [f"state={state}"]
@@ -1045,6 +1078,15 @@ def report(state: str, kind: Optional[str] = None, msg: Optional[str] = None) ->
     sys.stdout.flush()
     # status.json also says what a waiting chat waits for (layouts show it under the chat's row).
     write_status(state=state, kind=kind, msg=(msg or "")[:200] or None)
+
+
+def finish_turn(turn: Dict[str, Any]) -> None:
+    """A turn ended: "done" for Herdr, and status.json's msg says how the reply opens, for the
+    layouts' "has finished" notification (Herdr's status line stays without it)."""
+    report("done")
+    summary = reply_summary(turn.get("reply"))
+    if summary:
+        write_status(msg=summary)
 
 
 def title(text: str) -> None:
@@ -2041,7 +2083,8 @@ def main() -> int:
     changes: Dict[str, Tuple[str, Any]] = {}  # the chat's model / effort requests waiting for Claude Code's answer
     # The turn: whether Claude Code reports session states (then idle, not result, ends a turn),
     # whether one runs, and when the last one ended (for the stop watchdog).
-    turn: Dict[str, Any] = {"states": False, "running": False, "ended": None}
+    # "reply": Claude's last top-level reply text this turn, for the finished turn's notification.
+    turn: Dict[str, Any] = {"states": False, "running": False, "ended": None, "reply": None}
     takebacks: Dict[str, Any] = {}  # the chat's take-back requests waiting for Claude Code's answer: {id: uuid}
     remotes: Dict[str, bool] = {}   # the chat's Remote Control requests waiting for Claude Code's answer: {id: on}
     # Named after its first message, once there is one (an imported or resumed chat has it already).
@@ -2077,6 +2120,9 @@ def main() -> int:
                 except Exception as e:  # the view must never stop the relay
                     note({"event": "error", "message": f"view: {e}"})
                 continue
+            reply = turn_reply(ev)
+            if reply:
+                turn["reply"] = reply
             try:
                 compact(ev, view)
                 tasks.event(ev)
@@ -2119,13 +2165,13 @@ def main() -> int:
                     turn["running"] = True
                 elif ev.get("state") == "idle":
                     turn["running"], turn["ended"] = False, time.time()
-                    report("done")
+                    finish_turn(turn)
                     say("herdr-chat · ready")
             elif t == "result":
                 turn["ended"] = time.time()
                 if not turn["states"]:  # an older Claude Code: the result ends the turn
                     turn["running"] = False
-                    report("done")
+                    finish_turn(turn)
                     say("herdr-chat · ready")
 
     def read_err() -> None:
@@ -2173,6 +2219,7 @@ def main() -> int:
                     shells.stop(str(msg.get("id")))
                     continue
                 if msg.get("type") == "user":
+                    turn["reply"] = None  # a new turn: its reply is still to come
                     report("working")
                     content = msg.get("message", {}).get("content")
                     if not named["done"] and isinstance(content, str):

@@ -231,8 +231,11 @@ herdr-core notes a blocked terminal to the terminal that started it (`<hc>t1g is
   and **no** `herdr.space` / `herdr.tab` labels: those adopt a terminal into a tab as a pane, and
   even parking it right after showed the tab split for a moment. Outside Herdr's spaces it is in
   neither `agents()` nor `terminals()`, so liveness is asked of herdr-core (`hc get <t> --json`).
-- **Status for layouts**: the bridge writes `<state>/status.json` `{state, kind, title, pid, at}`
-  on every change (state `ended` when it exits). Herdr's lists never see a pane-less terminal, so
+- **Status for layouts**: the bridge writes `<state>/status.json` `{state, kind, title, msg, pid, at}`
+  on every change (state `ended` when it exits). `title` is the chat's first message; `msg` is
+  what a `blocked` chat waits for, and, when a turn ends (`done`), how Claude's reply opens: its
+  first line with words, without markdown, at most 140 characters (none when the reply has no
+  text). That summary is in `status.json` only, not in the OSC 7501 status Herdr reads. Herdr's lists never see a pane-less terminal, so
   layouts that want chats in their agent lists read these files (Adwaita for Herdr's tab bar polls
   them once a second, checks the pid, and shares the result as shared `herdr-chat.chats`).
 - **Dictation** (hold Space in the composer, or the mic button): the mod runs the bridge one-shot,

@@ -1,6 +1,6 @@
 # Claude Chat View
 
-Last updated: 2026-12-04 05:36 PM CET
+Last updated: 2026-12-09 07:13 PM CET
 
 [![CI](https://github.com/CR0CKER/herdr-chat/actions/workflows/ci.yml/badge.svg)](https://github.com/CR0CKER/herdr-chat/actions/workflows/ci.yml)
 [![License: Apache-2.0](https://img.shields.io/github/license/CR0CKER/herdr-chat)](LICENSE)
@@ -261,7 +261,8 @@ in its stream-json mode, the mode Anthropic's Agent SDK uses, as a herdr-core te
 pane. In a Gemini chat it runs `acp_shim.py` instead, which speaks the same stream-json to the
 bridge and the Agent Client Protocol (ACP) to `agy acp`, so the bridge and the chat work the same. It writes what the chat shows to `~/.local/state/herdr-chat/<session>/` and reads your
 messages from an inbox folder there. Since its terminal has no pane, Herdr's own agent lists don't
-see it, so it also writes the chat's status to `status.json` there, for layouts to show.
+see it, so it also writes the chat's status to `status.json` there, for layouts to show: when a
+turn ends, how Claude's reply opens, for a layout's "has finished" notification.
 Everything the chat sends and receives is in [docs/protocol.md](docs/protocol.md).
 
 The chats' folders are readable by you alone (`0700`), since they hold whole conversations. Each

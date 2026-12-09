@@ -1809,3 +1809,49 @@ class VoiceCommand(unittest.TestCase):
             self.assertIn("no voice model", r.stderr)
             self.assertEqual(run("explode").returncode, 2)
             self.assertEqual(os.stat(bridge.voice_settings_path(home)).st_mode & 0o777, 0o600)
+
+
+class ReplySummary(unittest.TestCase):
+    """A finished turn's notification text: the opening of Claude's reply, one plain line
+    (2026-12-09: notifications showed the chat's first message, e.g. "/clear", instead)."""
+
+    def test_first_line_of_the_reply_without_markdown(self) -> None:
+        text = "**Pushed and merged:** [PR #20](https://x/pull/20), squashed onto `main`.\n\nMore below."
+        self.assertEqual(bridge.reply_summary(text), "Pushed and merged: PR #20, squashed onto main.")
+
+    def test_strips_heading_marks_and_skips_rules_and_blank_lines(self) -> None:
+        self.assertEqual(bridge.reply_summary("\n# Done\n---\n- Fixed the badge."), "Done")
+        self.assertEqual(bridge.reply_summary("\n\n---\n\n> Fixed it."), "Fixed it.")
+
+    def test_long_replies_are_cut_at_a_word_with_an_ellipsis(self) -> None:
+        out = bridge.reply_summary("word " * 80)
+        assert out is not None
+        self.assertLessEqual(len(out), 140)
+        self.assertTrue(out.endswith("…"))
+        self.assertFalse(out[:-1].endswith(" "))
+
+    def test_nothing_to_say_is_none(self) -> None:
+        for text in (None, "", "   \n\n", "---", "```\n```"):
+            self.assertIsNone(bridge.reply_summary(text))
+
+    def test_turn_reply_takes_claudes_own_text_only(self) -> None:
+        ev = {"type": "assistant", "message": {"content": [
+            {"type": "thinking", "thinking": "hmm"}, {"type": "text", "text": "Part one."},
+            {"type": "tool_use", "name": "Bash"}, {"type": "text", "text": "Part two."}]}}
+        self.assertEqual(bridge.turn_reply(ev), "Part one.\nPart two.")
+        # A sub-agent's reply, a tool-only message and other events say nothing.
+        self.assertIsNone(bridge.turn_reply({**ev, "parent_tool_use_id": "toolu_1"}))
+        self.assertIsNone(bridge.turn_reply({"type": "assistant", "message": {"content": [{"type": "tool_use"}]}}))
+        self.assertIsNone(bridge.turn_reply({"type": "result", "result": "x"}))
+
+    def test_a_finished_turn_writes_the_summary_to_status_json(self) -> None:
+        with tempfile.TemporaryDirectory() as d, unittest.mock.patch.object(sys, "stdout", io.StringIO()):
+            path = os.path.join(d, "status.json")
+            with unittest.mock.patch.dict(bridge.STATUS, {"path": path}):
+                bridge.finish_turn({"reply": "## Merged\nPR #20 is in."})
+                with open(path, encoding="utf-8") as f:
+                    status = json.load(f)
+                self.assertEqual((status["state"], status["msg"]), ("done", "Merged"))
+                bridge.finish_turn({"reply": None})  # no reply text: no message
+                with open(path, encoding="utf-8") as f:
+                    self.assertIsNone(json.load(f)["msg"])
