@@ -54,7 +54,7 @@ const extra = missing.map((name) => `const ${name} = () => {};`).join("\n");
 const dir = mkdtempSync(join(tmpdir(), "herdr-chat-view-"));
 const modPath = join(dir, "main.mjs");
 writeFileSync(modPath, `${stubs}\n${extra}\n${body}`);
-const { default: Chat, handedOver, mcpLabel, inputDiffs, foldRows, runSummary, groupLine, liveTitle, namedByPerson, firstTitle, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, sinceRow, sinceShown, awayText, usageLine, sessionFor, chatRules, ruleText, editLines, mentionAt, fileMatches, mentionText, blockOutline, plainText, chipMarkdown, fitLabel, fitColumns, keyBindings, tableCell, tableText, cellWords, markTurnEnds, memo, codeFence, bridgeToStop, panelDrop, bridgeArgs, agentNames, settingKey, switchPlan, agyTerminal, conversationInLog, runsAgy, takeInsert, liveOutput, toolLine, chatCommand, withOwnCommands, resumeItems, terminalArgv, turnErrorText, remoteCards, elsewhere, slashMatches, composerBorder, isDictationKey, insertDictation, dictationOn, voiceItems } = await import(modPath);
+const { default: Chat, thinkingShown, handedOver, mcpLabel, inputDiffs, foldRows, runSummary, groupLine, liveTitle, namedByPerson, firstTitle, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, sinceRow, sinceShown, awayText, usageLine, sessionFor, chatRules, ruleText, editLines, mentionAt, fileMatches, mentionText, blockOutline, plainText, chipMarkdown, fitLabel, fitColumns, keyBindings, tableCell, tableText, cellWords, markTurnEnds, memo, codeFence, bridgeToStop, panelDrop, bridgeArgs, agentNames, settingKey, switchPlan, agyTerminal, conversationInLog, runsAgy, takeInsert, liveOutput, toolLine, chatCommand, withOwnCommands, resumeItems, terminalArgv, turnErrorText, remoteCards, elsewhere, slashMatches, composerBorder, isDictationKey, insertDictation, dictationOn, voiceItems } = await import(modPath);
 rmSync(dir, { recursive: true });
 
 const DIR = "/state/s1";
@@ -2502,4 +2502,16 @@ test("the parse caches stay bounded: past their size they start over", () => {
   parse("a");
   assert.equal(calls, 4);
   assert.equal(parse(undefined).s, "", "undefined parses as empty text, as before");
+});
+
+// ---- "Thinking…" while a card waits for the person --------------------------------------------
+// A plan (or permission, or question) card waiting for an answer kept the "Thinking…" spinner
+// under it, though Claude was waiting for the person, not thinking (2026-12-10).
+
+test("Thinking… shows while a turn runs with nothing streaming, and not while a card waits", () => {
+  assert.equal(thinkingShown(true, 0, null), true);
+  assert.equal(thinkingShown(true, 2, null), false); // text or a tool is streaming instead
+  assert.equal(thinkingShown(false, 0, null), false); // no turn running
+  assert.equal(thinkingShown(true, 0, { kind: "permission", tool: "ExitPlanMode" }), false);
+  assert.equal(thinkingShown(true, 0, { kind: "permission", tool: "Bash" }), false);
 });

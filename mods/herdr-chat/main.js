@@ -1118,6 +1118,13 @@ function foldRows(items, working, keep = 3) {
   return rows;
 }
 
+// The "Thinking…" line under the chat: while a turn runs and nothing streams yet. Not while a card
+// (a plan, a permission, a question) waits for the person: Claude is waiting for them then.
+/** @param {boolean} working @param {number} liveCount @param {unknown} waiting @returns {boolean} */
+function thinkingShown(working, liveCount, waiting) {
+  return Boolean(working) && !liveCount && !waiting;
+}
+
 // The drawn rows with each turn's last reply marked (turnEnd): no step or reply of Claude's follows
 // it before the next message, and, as the last row, Claude has stopped. Only that reply keeps a
 // Copy row under it; the others show Copy over their corner, so short replies between folded
@@ -1181,7 +1188,7 @@ function runSummary(run) {
     run.failed ? `${run.failed} failed` : null].filter(Boolean).join(" · ");
 }
 
-export { handedOver, turnErrorText, mentionText, composerBorder, dictationOn, isDictationKey, insertDictation, voiceItems, slashMatches, remoteCards, elsewhere, chatCommand, withOwnCommands, resumeItems, terminalArgv, toolLine, liveOutput, mcpLabel, inputDiffs, foldRows, runSummary, groupLine, liveTitle, namedByPerson, firstTitle, panelDrop, mentionAt, fileMatches, editLines, chatRules, ruleText, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, sinceRow, sinceShown, awayText, usageLine, sessionFor, blockOutline, plainText, chipMarkdown, fitLabel, fitColumns, keyBindings, tableCell, tableText, cellWords, markTurnEnds, memo };
+export { thinkingShown, handedOver, turnErrorText, mentionText, composerBorder, dictationOn, isDictationKey, insertDictation, voiceItems, slashMatches, remoteCards, elsewhere, chatCommand, withOwnCommands, resumeItems, terminalArgv, toolLine, liveOutput, mcpLabel, inputDiffs, foldRows, runSummary, groupLine, liveTitle, namedByPerson, firstTitle, panelDrop, mentionAt, fileMatches, editLines, chatRules, ruleText, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, sinceRow, sinceShown, awayText, usageLine, sessionFor, blockOutline, plainText, chipMarkdown, fitLabel, fitColumns, keyBindings, tableCell, tableText, cellWords, markTurnEnds, memo };
 export default class Chat extends View {
   init(_props, cx) {
     const p = props() ?? {};
@@ -2605,7 +2612,7 @@ export default class Chat extends View {
     if (this.remoteWaiting()) rows.push(div().id("chat-remote-wait").py(6).text_color(t.dim).child(
       h_flex().gap(8).items_center().child(svg(`${ICONS}/spinner.svg`).size(14).text_color(t.working).spin(900))
         .child(this.remotePending.on ? "Starting Remote Control…" : "Turning Remote Control off…")));
-    if (working && !live.length) rows.push(div().id("chat-wait").py(6).text_color(t.dim).child(
+    if (thinkingShown(working, live.length, this.waitingItem)) rows.push(div().id("chat-wait").py(6).text_color(t.dim).child(
       h_flex().gap(8).items_center().child(svg(`${ICONS}/spinner.svg`).size(14).text_color(t.working).spin(900)).child("Thinking…")));
     const empty = !items.length && !live.length;
     return v_flex().id("chat").size_full().min_h(0).bg(t.background).text_color(t.foreground).text_size(15)
