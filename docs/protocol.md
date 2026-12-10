@@ -272,7 +272,10 @@ herdr-core notes a blocked terminal to the terminal that started it (`<hc>t1g is
   it once (`at` newer than the last taken, at most 15 s old), clears it, and inserts it at the
   cursor, where it becomes a chip. Only a single `((uuid))` is taken: any mod can set shared state.
 - **Mod → bridge**: one JSON line per file in `<state>/inbox/`, written with `writeTextFile` (it
-  replaces an existing file only given its current text). Typing into a terminal (`hc send`)
+  replaces an existing file only given its current text). The write can hang, neither done nor
+  failed (2026-12-10, Herdr 0.1.21: one message never reached the inbox while the chat showed it as
+  sent): the chat gives a message or `!` command up after 5 s and puts it back in the composer
+  with "Message not sent". Typing into a terminal (`hc send`)
   would hit the terminal's ~4 KB line limit. Each file ends in a newline: the bridge leaves a file
   without one (possibly half-written) for up to 5 s, and the files after it wait too, so the
   order holds. Each line must be a JSON object; any other line (not JSON, or a list, string or
