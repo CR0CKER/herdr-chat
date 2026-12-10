@@ -889,6 +889,29 @@ function sinceFacts(items, from) {
   };
 }
 
+// Where "since you left" starts among the drawn rows (foldRows, then markTurnEnds, as the view
+// draws them): the first row holding a record from `from` on, or -1 when there's none. A run of
+// steps from before and after leaving is one row, so the marker goes before it. Records carry
+// their index through the fold (`sinceAt`); merged thoughts keep the first one's.
+/** @param {any[]} items @param {number} from @param {boolean} working */
+function sinceRows(items, from, working) {
+  const rows = markTurnEnds(foldRows((items ?? []).map((/** @type {any} */ it, /** @type {number} */ i) => ({ ...it, sinceAt: i })), working), working);
+  /** @type {(r: any) => number} */
+  const last = (r) => Math.max(r.sinceAt ?? -1, ...(r.calls ?? []).map(last), ...(r.rows ?? []).map(last));
+  return { count: rows.length, row: rows.findIndex((r) => last(r) >= from) };
+}
+/** @param {any[]} items @param {number} from @param {boolean} working */
+function sinceRow(items, from, working) {
+  return sinceRows(items, from, working).row;
+}
+// How many drawn rows the jump shows: the new ones and the read one just above them, for context.
+// (It showed at least 40, and counted records, not drawn rows: it went far further back, 2026-12-10.)
+/** @param {any[]} items @param {number} from @param {boolean} working */
+function sinceShown(items, from, working) {
+  const { count, row } = sinceRows(items, from, working);
+  return row < 0 ? 0 : Math.min(count, count - row + 1);
+}
+
 function awayText(ms) {
   const min = Math.round(ms / 60000);
   if (min < 60) return `${min} min`;
@@ -1144,7 +1167,7 @@ function runSummary(run) {
     run.failed ? `${run.failed} failed` : null].filter(Boolean).join(" · ");
 }
 
-export { turnErrorText, mentionText, composerBorder, dictationOn, isDictationKey, insertDictation, voiceItems, slashMatches, remoteCards, elsewhere, chatCommand, withOwnCommands, resumeItems, terminalArgv, toolLine, liveOutput, mcpLabel, inputDiffs, foldRows, runSummary, groupLine, liveTitle, namedByPerson, firstTitle, panelDrop, mentionAt, fileMatches, editLines, chatRules, ruleText, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine, sessionFor, blockOutline, plainText, chipMarkdown, fitLabel, fitColumns, keyBindings, tableCell, tableText, cellWords, markTurnEnds, memo };
+export { turnErrorText, mentionText, composerBorder, dictationOn, isDictationKey, insertDictation, voiceItems, slashMatches, remoteCards, elsewhere, chatCommand, withOwnCommands, resumeItems, terminalArgv, toolLine, liveOutput, mcpLabel, inputDiffs, foldRows, runSummary, groupLine, liveTitle, namedByPerson, firstTitle, panelDrop, mentionAt, fileMatches, editLines, chatRules, ruleText, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, sinceRow, sinceShown, awayText, usageLine, sessionFor, blockOutline, plainText, chipMarkdown, fitLabel, fitColumns, keyBindings, tableCell, tableText, cellWords, markTurnEnds, memo };
 export default class Chat extends View {
   init(_props, cx) {
     const p = props() ?? {};
@@ -2183,6 +2206,7 @@ export default class Chat extends View {
     if (chosen?.voice) { cx.spawn(async (cx) => this.voicePick(chosen, cx)); return; }
     const text = chosen ? `/${chosen.name}` : composedText(this.input).trim();
     if (!text) return;
+    this.clearSince(); // anything sent, even a command, ends "since you left"
     const own = chatCommand(text, this.meta?.backend);
     if (own) {
       this.input.set_value("");
@@ -2199,7 +2223,6 @@ export default class Chat extends View {
     // composer after a command was sent (/clear, 2026-12-03).
     this.slashText = ""; this.picker = null;
     this.stick = this.follow = true;
-    this.since = null;
     // Shown at once, as Claude's apps do, until Claude Code echoes it back (then it's in the records).
     const busy = this.model().working;
     const p = { text, at: Date.now(), ...(busy ? { uuid: uuid(), priority: mode === "queue" ? "later" : "next" } : {}) };
@@ -2555,6 +2578,9 @@ export default class Chat extends View {
     const folded = markTurnEnds(foldRows(items, working), working);
     const from = Math.max(0, folded.length - this.shown);
     const rows = folded.slice(from).map((it, i) => this.item(it, from + i, t));
+    // Since you left: the marker before the first row with something new (when it's drawn).
+    const mark = this.since ? sinceRow(items, this.since.from, working) : -1;
+    if (mark >= from) rows.splice(mark - from, 0, this.sinceMarker(t));
     if (from > 0) rows.unshift(h_flex().id("chat-earlier").justify_center()
       .child(this.button(t, "chat-earlier-button", `Show earlier messages (${from})`, false, (_e, cx) => {
         this.shown += WINDOW; this.stick = false; cx.notify();
@@ -2589,6 +2615,7 @@ export default class Chat extends View {
             : column(v_flex().id("chat-rows").px(24).pt(24).pb(32).gap(14).children(rows)
                 .on_size_change((_size, cx) => { if (this.stick) { this.toEnd(); cx.notify(); } })))
           .when(!empty, (el) => el.child(div().id("chat-end").h(1))))
+        .when(Boolean(this.since) && !this.since?.jumped, (el) => el.child(this.sincePill(t, items)))
         .when(!empty && !this.stick, (el) => el.child(h_flex().absolute().left(0).right(0).bottom(12).justify_center()
           .child(div().id("chat-to-end").size(34).flex().items_center().justify_center().rounded_full().cursor_pointer()
             .bg(t.raised).border_1().border_color(t.border).shadow_lg().text_color(t.foreground)
@@ -2600,7 +2627,6 @@ export default class Chat extends View {
         .bg(t.raised).border_1().border_color(t.border)
         .child(div().flex_1().text_color(t.muted).child(`${agentNames(this.backend).agent} isn't running for this chat.`))
         .child(this.button(t, "chat-resume", "Resume", false, (_e, cx) => this.resume(cx))))))
-      .when(Boolean(this.since), (el) => el.child(column(this.sinceCard(t, items))))
       .child(column(this.composer(t, working)));
   }
 
@@ -2772,38 +2798,62 @@ export default class Chat extends View {
       return;
     }
     if (this.visible === false && now - this.leftAt >= AWAY_MS && count > this.leftCount) {
-      this.since = { away: now - this.leftAt, from: this.leftCount };
+      this.since = { away: now - this.leftAt, from: this.leftCount, jumped: false };
     }
     this.visible = true;
   }
 
-  // Shows the conversation from the row before the first new one (the window grows to reach it).
-  jumpToSince(itemCount, cx) {
-    const from = Math.max(0, (this.since?.from ?? 0) - 1);
-    this.shown = Math.max(WINDOW, itemCount - from);
-    this.since = null;
+  // Shows the conversation from the read row just above the first new one: the window holds just
+  // those rows, so its top is there. The marker stays to show where the new part starts; the pill goes.
+  jumpToSince(cx) {
+    if (!this.since) return;
+    const { items, working } = this.model();
+    this.shown = Math.max(1, sinceShown(items, this.since.from, working));
+    this.since = { ...this.since, jumped: true };
     this.stick = false;
     this.scroll.scroll_to_item(0); // the conversation's top: now the row where you left
     cx.notify();
   }
 
-  sinceCard(t, items) {
+  // Sending anything (a message, a ! command, one of the chat's own commands), or ×, ends "since
+  // you left": the pill and the marker go. It also counts as having seen the tab, so the 2-second
+  // check doesn't bring the card back for a return it hadn't noticed yet.
+  clearSince() {
+    this.since = null;
+    this.visible = true;
+  }
+
+  // A marker line where the new part starts: hairlines either side of a small, dim label.
+  sinceMarker(t) {
+    const rule = () => div().flex_1().h(1).bg(t.border);
+    return h_flex().id("chat-since-marker").w_full().gap(10).items_center().text_size(12).text_color(t.dim)
+      .child(rule()).child(`New since you left · ${awayText(this.since.away)}`).child(rule());
+  }
+
+  // A small pill over the top of the conversation, pointing up to the marker; the latest-message
+  // button keeps the bottom. Quiet on purpose: no border or shadow, × only on hover.
+  sincePill(t, items) {
     const f = sinceFacts(items, this.since.from);
     const facts = [
-      f.messages ? `${f.messages} message${f.messages === 1 ? "" : "s"} from ${agentNames(this.backend).name}` : null,
-      f.files.length ? `edited ${f.files.length > 3 ? `${f.files.length} files` : f.files.join(", ")}` : null,
-      f.commands ? `ran ${f.commands} command${f.commands === 1 ? "" : "s"}` : null,
+      f.messages ? `${f.messages} message${f.messages === 1 ? "" : "s"}` : null,
+      f.files.length ? `${f.files.length} file${f.files.length === 1 ? "" : "s"} edited` : null,
+      f.commands ? `${f.commands} command${f.commands === 1 ? "" : "s"}` : null,
     ].filter(Boolean);
-    return h_flex().mx(24).mb(8).px(14).py(10).gap(10).items_center().rounded(12).bg(t.raised).border_1().border_color(t.border)
-      .child(v_flex().flex_1().min_w(0).gap(2)
-        .child(div().font_bold().text_size(14).child(`Since you left · ${awayText(this.since.away)}`))
-        .when(facts.length > 0, (el) => el.child(div().text_size(13).text_color(t.muted).child(facts.join(" · ")))))
-      .child(this.button(t, "chat-since-jump", "Jump to where you left", false, (_e, cx) => this.jumpToSince(items.length, cx)))
-      .child(div().id("chat-since-close").size(24).flex_none().flex().items_center().justify_center().rounded(6).cursor_pointer()
-        .text_color(t.dim).hover((s) => s.bg(tint(t.foreground, 0.08))).tooltip("Close")
+    const hover = this.hovered === "chat-since";
+    const shade = (/** @type {number} */ k) => /** @type {`#${string}`} */ (tint(t.foreground, k));
+    return h_flex().absolute().left(0).right(0).top(8).justify_center().child(
+      h_flex().id("chat-since").h(26).pl(10).pr(hover ? 4 : 10).gap(6).items_center().rounded_full().cursor_pointer()
+        .bg(shade(0.06)).text_size(12).text_color(t.muted)
+        .hover((s) => s.bg(shade(0.1)).text_color(t.foreground))
+        .on_hover(this.hoverOf("chat-since")).tooltip("Jump to where you left")
         .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-        .on_click((_e, cx) => { this.since = null; cx.notify(); })
-        .child(svg(`${ICONS}/x.svg`).size(13)));
+        .on_click((_e, cx) => this.jumpToSince(cx))
+        .child(`↑ ${[...facts, "since you left"].join(" · ").replace(" · since", " since")}`)
+        .when(hover, (el) => el.child(div().id("chat-since-close").size(18).flex_none().flex().items_center().justify_center()
+          .rounded_full().text_color(t.dim).hover((s) => s.bg(shade(0.1)).text_color(t.foreground)).tooltip("Close")
+          .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+          .on_click((_e, cx) => { cx.stop_propagation(); this.clearSince(); cx.notify(); })
+          .child(svg(`${ICONS}/x.svg`).size(11)))));
   }
 
   // ---- replies: prose, code boxes, tables, Copy -------------------------------------------------
