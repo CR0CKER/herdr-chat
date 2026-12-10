@@ -12,6 +12,8 @@ Items carry the finding ID of the audit they fix (2026-12-01's, or 2026-12-03's 
   jump there; the line stays until you send something. × appears when you point at the pill.
 
 ### Fixed
+- No "Thinking…" spinner under a card that waits for you (a plan to approve, a permission, a
+  question): Claude is waiting for your answer then, not thinking.
 - A message could look sent, with "Thinking…" for good, while it never reached Claude Code: the
   write into the bridge's inbox hung without failing. A message or `!` command that hasn't been
   handed over after 5 s now goes back into the composer, with "Message not sent".
