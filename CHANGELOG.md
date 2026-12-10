@@ -3,6 +3,22 @@
 All notable changes to herdr-chat. Dated sections (the mod has no version numbers); newest first.
 Items carry the finding ID of the audit they fix (2026-12-01's, or 2026-12-03's where marked).
 
+## 2026-12-10
+
+### Changed
+- "Since you left" is quieter. The card above the composer, which looked like a second composer,
+  is now a small pill at the top of the conversation ("↑ 2 messages · 6 commands since you
+  left"), and a thin "New since you left" line marks where the new part starts. Click the pill to
+  jump there; the line stays until you send something. × appears when you point at the pill.
+
+### Fixed
+- "Jump to where you left" went much further back than where you left: it always showed at least
+  40 rows, and counted records rather than the rows drawn (a run of tool calls is one row). It
+  now shows the new rows and the one read row above them.
+- "Since you left" now goes away when you send anything, including `!` commands and the chat's
+  own commands (`/fork`, `/resume`, `/remote`, `/voice`), and doesn't come up after a message
+  sent within 2 seconds of coming back.
+
 ## 2026-12-09
 
 ### Added

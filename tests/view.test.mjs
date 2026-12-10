@@ -54,7 +54,7 @@ const extra = missing.map((name) => `const ${name} = () => {};`).join("\n");
 const dir = mkdtempSync(join(tmpdir(), "herdr-chat-view-"));
 const modPath = join(dir, "main.mjs");
 writeFileSync(modPath, `${stubs}\n${extra}\n${body}`);
-const { default: Chat, mcpLabel, inputDiffs, foldRows, runSummary, groupLine, liveTitle, namedByPerson, firstTitle, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, awayText, usageLine, sessionFor, chatRules, ruleText, editLines, mentionAt, fileMatches, mentionText, blockOutline, plainText, chipMarkdown, fitLabel, fitColumns, keyBindings, tableCell, tableText, cellWords, markTurnEnds, memo, codeFence, bridgeToStop, panelDrop, bridgeArgs, agentNames, settingKey, switchPlan, agyTerminal, conversationInLog, runsAgy, takeInsert, liveOutput, toolLine, chatCommand, withOwnCommands, resumeItems, terminalArgv, turnErrorText, remoteCards, elsewhere, slashMatches, composerBorder, isDictationKey, insertDictation, dictationOn, voiceItems } = await import(modPath);
+const { default: Chat, mcpLabel, inputDiffs, foldRows, runSummary, groupLine, liveTitle, namedByPerson, firstTitle, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, sinceRow, sinceShown, awayText, usageLine, sessionFor, chatRules, ruleText, editLines, mentionAt, fileMatches, mentionText, blockOutline, plainText, chipMarkdown, fitLabel, fitColumns, keyBindings, tableCell, tableText, cellWords, markTurnEnds, memo, codeFence, bridgeToStop, panelDrop, bridgeArgs, agentNames, settingKey, switchPlan, agyTerminal, conversationInLog, runsAgy, takeInsert, liveOutput, toolLine, chatCommand, withOwnCommands, resumeItems, terminalArgv, turnErrorText, remoteCards, elsewhere, slashMatches, composerBorder, isDictationKey, insertDictation, dictationOn, voiceItems } = await import(modPath);
 rmSync(dir, { recursive: true });
 
 const DIR = "/state/s1";
@@ -583,7 +583,7 @@ test("coming back after 5 minutes with new rows brings the card; a short look aw
   assert.equal(c.since ?? null, null);
   c.noteShown(false, t0 + 10 * 60e3, 6);
   c.noteShown(true, t0 + 20 * 60e3, 9);                // 10 minutes, 3 new rows
-  assert.deepEqual(c.since, { away: 10 * 60e3, from: 6 });
+  assert.deepEqual(c.since, { away: 10 * 60e3, from: 6, jumped: false });
 });
 
 test("coming back to nothing new brings no card", () => {
@@ -599,7 +599,66 @@ test("time away counts from the first check that found the tab hidden", () => {
   c.noteShown(true, 0, 2);
   for (let t = 2000; t <= 10 * 60e3; t += 2000) c.noteShown(false, t, 2 + Math.floor(t / 60e3));
   c.noteShown(true, 10 * 60e3 + 2000, 12);
-  assert.deepEqual(c.since, { away: 10 * 60e3, from: 2 });
+  assert.deepEqual(c.since, { away: 10 * 60e3, from: 2, jumped: false });
+});
+
+// Since you left: where the marker goes, and how far the jump goes back.
+const talk = (n) => Array.from({ length: n }, (_, i) => (i % 2 ? { kind: "text", text: `r${i}` } : { kind: "user", text: `q${i}` }));
+const bash = (id) => ({ kind: "tool", id, name: "Bash", input: {}, result: {} });
+const read = (id) => ({ kind: "tool", id, name: "Read", input: {}, result: {} });
+
+test("the marker goes before the first drawn row with something new", () => {
+  assert.equal(sinceRow(talk(4), 2, false), 2);
+  // Steps from before and after leaving fold into one run: the marker goes before the run.
+  const items = [{ kind: "user", text: "go" }, bash("1"), read("2"), bash("3"), read("4"), { kind: "text", text: "done" }];
+  assert.equal(sinceRow(items, 3, false), 1);
+  // Only the reply is new: the marker goes after the run.
+  assert.equal(sinceRow(items, 5, false), 2);
+  assert.equal(sinceRow(items, 6, false), -1);
+});
+
+test("the jump shows the new rows and one read row above them, not 40", () => {
+  assert.equal(sinceShown([...talk(100), ...talk(3)], 100, false), 4);
+  // Counted in drawn rows: four tool calls after leaving are one run.
+  assert.equal(sinceShown([...talk(100), bash("a"), read("b"), bash("c"), read("d")], 100, false), 2);
+});
+
+test("jumping shows from the row before the marker; the marker stays, the pill goes", () => {
+  const c = chat();
+  const items = [...talk(100), ...talk(3)];
+  c.model = () => ({ items, working: false });
+  c.scroll = { scroll_to_item() {} };
+  c.since = { away: 10 * 60e3, from: 100 };
+  c.jumpToSince(cx);
+  assert.equal(c.shown, 4);
+  assert.equal(c.stick, false);
+  assert.equal(c.since?.jumped, true);
+});
+
+test("sending anything takes the pill and the marker away", () => {
+  const away = () => ({ away: 10 * 60e3, from: 2 });
+  const scx = { notify() {}, spawn() {} };
+  for (const text of ["hello", "!ls", "/fork"]) {
+    const c = chat();
+    c.meta = { backend: "claude" };
+    c.history = () => ({ shellOk: true, rows: [] });
+    c.send = async () => {};
+    c.since = away();
+    c.input = composer(text);
+    c.submit(scx);
+    assert.equal(c.since ?? null, null, text);
+  }
+});
+
+test("a message sent before the 2-second check saw the tab again brings no card after it", () => {
+  const c = chat();
+  c.send = async () => {};
+  c.noteShown(true, 0, 3);
+  c.noteShown(false, 1000, 3);
+  c.input = composer("back, and replying at once");
+  c.submit(cx);
+  c.noteShown(true, 1000 + 10 * 60e3, 6);
+  assert.equal(c.since ?? null, null);
 });
 
 test("a message that couldn't be handed over comes back into the composer", async () => {
