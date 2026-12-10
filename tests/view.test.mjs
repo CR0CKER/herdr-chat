@@ -54,7 +54,7 @@ const extra = missing.map((name) => `const ${name} = () => {};`).join("\n");
 const dir = mkdtempSync(join(tmpdir(), "herdr-chat-view-"));
 const modPath = join(dir, "main.mjs");
 writeFileSync(modPath, `${stubs}\n${extra}\n${body}`);
-const { default: Chat, mcpLabel, inputDiffs, foldRows, runSummary, groupLine, liveTitle, namedByPerson, firstTitle, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, sinceRow, sinceShown, awayText, usageLine, sessionFor, chatRules, ruleText, editLines, mentionAt, fileMatches, mentionText, blockOutline, plainText, chipMarkdown, fitLabel, fitColumns, keyBindings, tableCell, tableText, cellWords, markTurnEnds, memo, codeFence, bridgeToStop, panelDrop, bridgeArgs, agentNames, settingKey, switchPlan, agyTerminal, conversationInLog, runsAgy, takeInsert, liveOutput, toolLine, chatCommand, withOwnCommands, resumeItems, terminalArgv, turnErrorText, remoteCards, elsewhere, slashMatches, composerBorder, isDictationKey, insertDictation, dictationOn, voiceItems } = await import(modPath);
+const { default: Chat, handedOver, mcpLabel, inputDiffs, foldRows, runSummary, groupLine, liveTitle, namedByPerson, firstTitle, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, sinceRow, sinceShown, awayText, usageLine, sessionFor, chatRules, ruleText, editLines, mentionAt, fileMatches, mentionText, blockOutline, plainText, chipMarkdown, fitLabel, fitColumns, keyBindings, tableCell, tableText, cellWords, markTurnEnds, memo, codeFence, bridgeToStop, panelDrop, bridgeArgs, agentNames, settingKey, switchPlan, agyTerminal, conversationInLog, runsAgy, takeInsert, liveOutput, toolLine, chatCommand, withOwnCommands, resumeItems, terminalArgv, turnErrorText, remoteCards, elsewhere, slashMatches, composerBorder, isDictationKey, insertDictation, dictationOn, voiceItems } = await import(modPath);
 rmSync(dir, { recursive: true });
 
 const DIR = "/state/s1";
@@ -670,6 +670,50 @@ test("a message that couldn't be handed over comes back into the composer", asyn
   await new Promise((r) => setTimeout(r, 0));
   assert.equal(c.input.state.text, "please fix the tests");
   assert.deepEqual(c.pending, []);
+});
+
+test("a message whose write never ends comes back into the composer after the limit", async () => {
+  // 2026-12-10: Herdr's write hung, so the message showed as sent with "Thinking…" for good.
+  const c = chat();
+  const timers = [];
+  const tcx = { notify() {}, timer: { after: (ms, f) => timers.push([ms, f]) } };
+  const notes = [];
+  globalThis.__notify = (n) => notes.push(n);
+  try {
+    c.input = composer("what next?");
+    c.send = () => new Promise(() => {});
+    c.submit(tcx);
+    assert.equal(c.pending.length, 1);
+    assert.deepEqual(timers.map(([ms]) => ms), [5000]);
+    timers[0][1](tcx);
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(c.input.state.text, "what next?");
+    assert.deepEqual(c.pending, []);
+    assert.equal(notes[0]?.title, "Message not sent");
+  } finally { delete globalThis.__notify; }
+});
+
+test("a ! command whose write never ends comes back into the composer after the limit", async () => {
+  const c = chat();
+  const timers = [];
+  const tcx = { notify() {}, timer: { after: (ms, f) => timers.push([ms, f]) } };
+  c.history = () => ({ shellOk: true });
+  c.input = composer("");
+  c.send = () => new Promise(() => {});
+  c.input.state.text = "!ls";
+  c.runShell("ls", tcx);
+  timers[0][1](tcx);
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(c.input.state.text, "!ls");
+});
+
+test("a write that ends in time is not undone by the limit", async () => {
+  let fire;
+  const tcx = { timer: { after: (_ms, f) => { fire = f; } } };
+  const done = handedOver(Promise.resolve("ok"), tcx);
+  assert.equal(await done, "ok");
+  fire(tcx); // the limit passing afterwards changes nothing
+  assert.equal(await done, "ok");
 });
 
 test("text typed meanwhile stays after the returned message", async () => {

@@ -40,6 +40,20 @@ const chatDir = (m) => stateDir(m.chat ?? m.session);
 const CLEAR = /^\/(clear|reset|new)(\s|$)/;
 const bridgePath = () => `${appHome()}/mods/herdr-chat/bridge.py`;
 const sleep = (cx, ms) => cx.sleep(ms);
+// How long a message may take to reach the bridge's inbox before the chat gives up on it.
+const SEND_LIMIT_MS = 5000;
+
+// The write of a message, failing after `ms` if it hasn't settled: Herdr's writeTextFile can hang
+// without failing (2026-12-10: "what next?" showed as sent, with "Thinking…", but never reached the
+// inbox). A write that ends after the limit may still deliver it; the chat then shows the echo.
+/** @template T @param {T | Promise<T>} write @param {{ timer?: { after(ms: number, f: () => void): unknown } } | null | undefined} cx @returns {Promise<T>} */
+function handedOver(write, cx, ms = SEND_LIMIT_MS) {
+  if (!cx?.timer?.after) return Promise.resolve(write);
+  return new Promise((resolve, reject) => {
+    cx.timer.after(ms, () => reject(new Error(`It didn't reach Claude Code within ${ms / 1000} s.`)));
+    Promise.resolve(write).then(resolve, reject); // whichever comes first counts
+  });
+}
 
 function uuid() {
   const h = [...Array(32)].map(() => Math.floor(Math.random() * 16).toString(16));
@@ -1167,7 +1181,7 @@ function runSummary(run) {
     run.failed ? `${run.failed} failed` : null].filter(Boolean).join(" · ");
 }
 
-export { turnErrorText, mentionText, composerBorder, dictationOn, isDictationKey, insertDictation, voiceItems, slashMatches, remoteCards, elsewhere, chatCommand, withOwnCommands, resumeItems, terminalArgv, toolLine, liveOutput, mcpLabel, inputDiffs, foldRows, runSummary, groupLine, liveTitle, namedByPerson, firstTitle, panelDrop, mentionAt, fileMatches, editLines, chatRules, ruleText, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, sinceRow, sinceShown, awayText, usageLine, sessionFor, blockOutline, plainText, chipMarkdown, fitLabel, fitColumns, keyBindings, tableCell, tableText, cellWords, markTurnEnds, memo };
+export { handedOver, turnErrorText, mentionText, composerBorder, dictationOn, isDictationKey, insertDictation, voiceItems, slashMatches, remoteCards, elsewhere, chatCommand, withOwnCommands, resumeItems, terminalArgv, toolLine, liveOutput, mcpLabel, inputDiffs, foldRows, runSummary, groupLine, liveTitle, namedByPerson, firstTitle, panelDrop, mentionAt, fileMatches, editLines, chatRules, ruleText, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, sinceRow, sinceShown, awayText, usageLine, sessionFor, blockOutline, plainText, chipMarkdown, fitLabel, fitColumns, keyBindings, tableCell, tableText, cellWords, markTurnEnds, memo };
 export default class Chat extends View {
   init(_props, cx) {
     const p = props() ?? {};
@@ -2231,7 +2245,7 @@ export default class Chat extends View {
     // typed since) instead of being lost.
     const msg = { type: "user", message: { role: "user", content: text }, parent_tool_use_id: null,
       ...(p.uuid ? { uuid: p.uuid, priority: p.priority } : {}) };
-    Promise.resolve(this.send(msg)).catch((e) => {
+    handedOver(this.send(msg), cx).catch((e) => {
       const at = (this.pending ?? []).indexOf(p);
       if (at >= 0) this.pending.splice(at, 1);
       const now = this.input.value();
@@ -2254,7 +2268,7 @@ export default class Chat extends View {
     this.input.set_value("");
     this.slashText = "";
     this.stick = this.follow = true;
-    Promise.resolve(this.send({ type: "herdr_shell", id: uuid(), command })).catch((e) => {
+    handedOver(this.send({ type: "herdr_shell", id: uuid(), command }), cx).catch((e) => {
       this.input.set_value(typed); // back in the composer rather than lost
       notify({ title: "Command not run", body: String(e?.message ?? e), level: "error" });
       try { cx.notify(); } catch { /* the chat redraws on its next change */ }
