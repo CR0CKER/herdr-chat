@@ -1670,6 +1670,9 @@ export default class Chat extends View {
     }
     // Remote Control: its cards (where it was turned on) and requests answered on another device.
     const cards = remoteCards(recs), away = elsewhere(recs);
+    // Prompts of sub-agents still running: views saved before the bridge tagged a sub-agent's
+    // prompt hold it as a user record, which is not the user's message.
+    const agentPrompts = new Map();
     for (const [i, r] of recs.entries()) {
       if (cards.has(i)) items.push({ kind: "remote", id: `remote-${i}`, card: cards.get(i) });
       if (r.parent) continue; // a sub-agent's own steps: its Agent row stands for them
@@ -1684,6 +1687,8 @@ export default class Chat extends View {
       if (r.k === "init" && r.model) modelId = r.model;
       if (r.k === "model") modelId = r.model;
       if (r.k === "effort") effort = r.effort;
+      if (r.k === "tool_result") agentPrompts.delete(r.id);
+      if (r.k === "user" && [...agentPrompts.values()].includes(r.text)) continue;
       if (r.k === "user") { items.push({ kind: "user", text: r.text }); working = true; userCount++; }
       // A ! command (the bridge runs it; Claude reads it with the next message): one row, its output
       // filled in when it ends.
@@ -1693,6 +1698,7 @@ export default class Chat extends View {
         if (b.type === "text" && b.text.trim()) items.push({ kind: "text", text: b.text, id: `${r.id}-${items.length}` });
         if (b.type === "thinking" && b.text.trim()) items.push({ kind: "thinking", text: b.text, id: `${r.id}-${items.length}` });
         if (b.type === "tool_use") items.push({ kind: "tool", id: b.id, name: b.name, input: b.input, result: results.get(b.id) });
+        if (b.type === "tool_use" && (b.name === "Agent" || b.name === "Task") && typeof b.input?.prompt === "string") agentPrompts.set(b.id, b.input.prompt);
       }
       if (r.k === "permission") items.push({ kind: "permission", ...r, answer: away.has(r.request) ? "elsewhere" : answers.get(r.request)?.behavior, answers: answers.get(r.request)?.answers });
       if (r.k === "state") { states = true; if (r.state === "running") working = true; if (r.state === "idle") working = false; }

@@ -173,6 +173,24 @@ test("a /clear empties the chat, and it isn't left working", async () => {
   assert.equal(working, false);
 });
 
+test("a sub-agent's prompt saved as a user record isn't shown as the user's message", async () => {
+  reset();
+  const c = chat();
+  const prompt = "Fetch https://example.com and return its title";
+  files.set(view(1), [
+    { k: "user", text: "read example.com" },
+    { k: "assistant", id: "m1", blocks: [{ type: "tool_use", id: "toolu_a", name: "Agent", input: { description: "Fetch", prompt } }] },
+    { k: "user", text: prompt },
+    { k: "tool_result", id: "toolu_a", text: "Example Domain" },
+    { k: "user", text: prompt },
+  ].map(line).join(""));
+  await c.load(cx);
+  const { rows, userCount } = c.history();
+  // Hidden only while its agent runs: the same words sent later are the user's own.
+  assert.deepEqual(rows.filter((i) => i.kind === "user").map((i) => i.text), ["read example.com", prompt]);
+  assert.equal(userCount, 2);
+});
+
 test("messages after a /clear show as usual", async () => {
   reset();
   const c = chat();

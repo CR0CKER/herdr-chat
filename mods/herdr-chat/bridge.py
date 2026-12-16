@@ -987,6 +987,14 @@ def compact(ev: Event, view: View) -> None:
             view.clear_live()
     elif t == "user":
         content = ev.get("message", {}).get("content")
+        if ev.get("parent_tool_use_id"):
+            # A sub-agent's side of its own conversation: its prompt (which its Agent row already
+            # shows) is not the user's message; only its tool results are kept, tagged like its steps.
+            for c in content if isinstance(content, list) else []:
+                if c.get("type") == "tool_result":
+                    view.add({"k": "tool_result", "id": c.get("tool_use_id"), "text": tool_text(c.get("content")),
+                              "error": bool(c.get("is_error")), "parent": ev["parent_tool_use_id"]})
+            return
         if is_notice(content):
             return
         if isinstance(content, str):
