@@ -76,6 +76,16 @@ class Compact(unittest.TestCase):
         bridge.compact(ev, self.view)
         self.assertEqual(records(self.dir.name), [{"k": "reset", "trigger": "clear"}])
 
+    def test_a_sub_agents_prompt_is_not_a_user_message(self):
+        # Headless Claude Code sends a sub-agent's prompt as a user event with parent_tool_use_id set.
+        sub = {"type": "user", "parent_tool_use_id": "toolu_1"}
+        bridge.compact({**sub, "message": {"role": "user", "content": "Fetch https://example.com"}}, self.view)
+        bridge.compact({**sub, "message": {"role": "user", "content": [{"type": "text", "text": "Fetch it"}]}}, self.view)
+        bridge.compact({**sub, "message": {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": "toolu_2", "content": "ok"}]}}, self.view)
+        self.assertEqual(records(self.dir.name),
+                         [{"k": "tool_result", "id": "toolu_2", "text": "ok", "error": False, "parent": "toolu_1"}])
+
     def test_other_refusals_still_show(self):
         ev = {"type": "control_response", "response": {"subtype": "error", "request_id": "mode-1", "error": "no"}}
         bridge.compact(ev, self.view)

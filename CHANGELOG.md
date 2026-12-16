@@ -3,6 +3,13 @@
 All notable changes to herdr-chat. Dated sections (the mod has no version numbers); newest first.
 Items carry the finding ID of the audit they fix (2026-12-01's, or 2026-12-03's where marked).
 
+## 2026-12-16
+
+### Fixed
+- A prompt Claude gives a sub-agent (the Agent tool) no longer shows up as a message from you.
+  It used to cut the turn's steps in two and start a second "Thinking…". The Agent row still
+  shows the prompt when you open it. Chats saved before this fix lose the stray bubble too.
+
 ## 2026-12-10
 
 ### Changed
