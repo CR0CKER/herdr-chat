@@ -5,6 +5,10 @@ Items carry the finding ID of the audit they fix (2026-12-01's, or 2026-12-03's 
 
 ## 2026-12-17
 
+### Documentation
+- Troubleshooting: why an MCP server that needs a variable from your shell profile fails in a
+  chat but works in the terminal, and how to have it read its secret from the Keychain instead.
+
 ### Added
 - A Clear button beside Terminal in the composer: `/clear` in a click. The first click turns it
   into "Clear chat?", a second within 3 s clears, so a stray click can't wipe Claude's context.
