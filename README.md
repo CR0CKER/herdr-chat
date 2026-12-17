@@ -59,7 +59,8 @@ Claude Chat View is unofficial. It is not affiliated with Anthropic or Herdr.
   Up and Down in an empty composer bring back the messages you sent. Type `@` for a picker of
   the folder's files.
   Type `/` for the session's slash commands and skills, with their descriptions (↑↓ choose, Tab
-  fills one in, Enter sends it).
+  fills one in, Enter sends it). Clear, beside Terminal, starts afresh as `/clear` does (click it
+  twice within 3 s; the conversation stays in `/resume`). Claude chats only.
 - **Dictation.** Hold Space in the composer, speak, release (or click the mic beside Send, speak,
   click again): your words appear at the cursor, not sent, so you can edit them first. A short tap
   still types a space; Esc cancels. Speech is transcribed on this computer, with NVIDIA's Parakeet
