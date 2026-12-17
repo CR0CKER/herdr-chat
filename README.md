@@ -306,6 +306,14 @@ deleted 14 days after the chat ended; the chat's own history stays.
   an API key. Run `claude /login`, or export `ANTHROPIC_API_KEY` in your shell profile, then press
   Resume in the chat (a chat reads the key when its Claude Code starts). A key exported in
   `~/.zprofile` or `~/.zshenv` is found faster than one in `~/.zshrc` (0.03 s against about 0.6 s).
+- **An MCP server or tool works in the terminal but not in a chat** (401, "Missing environment
+  variables", an empty `${VAR}`): a chat's Claude Code gets only `PATH` and `ANTHROPIC_API_KEY`
+  from your shell, not the other variables your profile exports. Have the server fetch its secret
+  itself, e.g. an HTTP server's `headersHelper` in `~/.claude.json` instead of a `headers` entry
+  with `${VAR}`: `"headersHelper": "printf '{\"Authorization\":\"Bearer %s\"}'
+  \"$(/usr/bin/security find-generic-password -a \"$(/usr/bin/id -un)\" -s my-key -w)\""` reads
+  it from the macOS Keychain however Claude Code was started. Check with `claude mcp list`, then
+  press Resume in the chat.
 - **No 5h / 7d usage line in the composer**: the chat signed in with an API key, which has no
   usage windows. It uses the key only when you approved it in the terminal app or have no
   subscription login (check with `env -u ANTHROPIC_API_KEY claude auth status`); after `/login`,
