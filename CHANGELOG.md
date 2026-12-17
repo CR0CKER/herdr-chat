@@ -3,6 +3,13 @@
 All notable changes to herdr-chat. Dated sections (the mod has no version numbers); newest first.
 Items carry the finding ID of the audit they fix (2026-12-01's, or 2026-12-03's where marked).
 
+## 2026-12-17
+
+### Added
+- A Clear button beside Terminal in the composer: `/clear` in a click. The first click turns it
+  into "Clear chat?", a second within 3 s clears, so a stray click can't wipe Claude's context.
+  It's faded while Claude works, and only in Claude chats. What you typed stays in the composer.
+
 ## 2026-12-16
 
 ### Fixed

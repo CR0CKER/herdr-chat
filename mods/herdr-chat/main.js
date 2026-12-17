@@ -2249,6 +2249,13 @@ export default class Chat extends View {
     // set_value doesn't fire "change": without this the "/" menu stayed open over the emptied
     // composer after a command was sent (/clear, 2026-12-03).
     this.slashText = ""; this.picker = null;
+    this.sendText(text, cx, mode);
+  }
+
+  // Hands a message to Claude Code: shown at once as pending, back into the composer if the bridge
+  // can't take it.
+  /** @param {string} text @param {any} cx @param {string} [mode] */
+  sendText(text, cx, mode = "steer") {
     this.stick = this.follow = true;
     // Shown at once, as Claude's apps do, until Claude Code echoes it back (then it's in the records).
     const busy = this.model().working;
@@ -2267,6 +2274,25 @@ export default class Chat extends View {
       try { cx.notify(); } catch { /* the chat redraws on its next change */ }
     });
     cx.notify();
+  }
+
+  // The Clear button: /clear, as if typed, on a second click within 3 s (the first only asks), so a
+  // stray click can't wipe Claude's context. What's in the composer stays.
+  /** @param {any} cx */
+  clearChat(cx) {
+    if (this.model().working) return;
+    if (!this.clearArmed) {
+      const armed = this.clearArmed = {};
+      cx.spawn(async (/** @type {any} */ cx) => {
+        await sleep(cx, 3000);
+        if (this.clearArmed === armed) { this.clearArmed = null; try { cx.notify(); } catch { /* redrawn later */ } }
+      });
+      cx.notify();
+      return;
+    }
+    this.clearArmed = null;
+    this.clearSince();
+    this.sendText("/clear", cx);
   }
 
   // A ! command: the bridge runs it in the chat's folder and shows it as a row; Claude reads it and
@@ -2780,6 +2806,17 @@ export default class Chat extends View {
           .when(!working && Boolean(this.meta?.tab), (el) => el.on_click(() => openOverlay(SWITCHER(this.meta.tab))))
           .when(working, (el) => el.opacity(0.4))
           .child(svg(`${ICONS}/terminal.svg`).size(14)).child("Terminal")))
+        // Clear: /clear in a click, beside Terminal and away from Send (Claude chats only: Antigravity
+        // has no /clear). The first click asks, a second within 3 s clears.
+        .when(backendOf(this.backend) === "claude", (el) => el.child(div().id("chat-clear").flex_none().h(28).px(10).gap(6).flex().items_center().rounded(8).cursor_pointer()
+          .text_size(12.5).text_color(t.muted)
+          .hover((s) => s.bg(/** @type {any} */ (tint(t.foreground, 0.08))).text_color(t.foreground))
+          .when(Boolean(this.clearArmed), (el) => el.text_color(t.accent).bg(/** @type {any} */ (tint(t.accent, 0.12))).hover((s) => s.text_color(t.accent)))
+          .tooltip(this.clearArmed ? "Click again to clear" : "Start fresh: clear Claude's context (the conversation stays in /resume)")
+          .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+          .when(!working, (el) => el.on_click((_e, cx) => this.clearChat(cx)))
+          .when(working, (el) => el.opacity(0.4))
+          .child(svg(`${OWN_ICONS}/eraser.svg`).size(14)).child(this.clearArmed ? "Clear chat?" : "Clear")))
         // Remote Control on: a phone and "Remote"; a click turns it off (Nils, 2026-12-02; the card
         // has the link).
         .when(Boolean(this.model().remote?.on), (el) => el.child(h_flex().id("chat-remote").flex_none().h(28).px(8).gap(6).items_center()
