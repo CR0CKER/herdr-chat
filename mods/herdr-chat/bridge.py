@@ -1088,9 +1088,25 @@ def report(state: str, kind: Optional[str] = None, msg: Optional[str] = None) ->
     write_status(state=state, kind=kind, msg=(msg or "")[:200] or None)
 
 
+def take_quiet(msg: Event, turn: Dict[str, Any]) -> Event:
+    """A user message without its `herdr_quiet` mark (Claude Code never sees it), noting in
+    turn["quiet"] whether every message of the turn so far had it. Another program's nudge (such
+    as txtbench's) sets it, so a turn made only of those doesn't announce itself as finished."""
+    quiet = msg.pop("herdr_quiet", None) is True
+    turn["quiet"] = quiet if turn.get("quiet") is None else (turn["quiet"] and quiet)
+    return msg
+
+
 def finish_turn(turn: Dict[str, Any]) -> None:
     """A turn ended: "done" for Herdr, and status.json's msg says how the reply opens, for the
-    layouts' "has finished" notification (Herdr's status line stays without it)."""
+    layouts' "has finished" notification (Herdr's status line stays without it). A quiet turn
+    (only herdr_quiet messages) ends "idle" without a summary: Herdr then shows no "finished"
+    notification, sound or dot. The next turn starts unmarked."""
+    quiet = turn.get("quiet") is True
+    turn["quiet"] = None
+    if quiet:
+        report("idle")
+        return
     report("done")
     summary = reply_summary(turn.get("reply"))
     if summary:
@@ -2092,7 +2108,8 @@ def main() -> int:
     # The turn: whether Claude Code reports session states (then idle, not result, ends a turn),
     # whether one runs, and when the last one ended (for the stop watchdog).
     # "reply": Claude's last top-level reply text this turn, for the finished turn's notification.
-    turn: Dict[str, Any] = {"states": False, "running": False, "ended": None, "reply": None}
+    # "quiet": whether every message this turn was marked herdr_quiet (None before the first).
+    turn: Dict[str, Any] = {"states": False, "running": False, "ended": None, "reply": None, "quiet": None}
     takebacks: Dict[str, Any] = {}  # the chat's take-back requests waiting for Claude Code's answer: {id: uuid}
     remotes: Dict[str, bool] = {}   # the chat's Remote Control requests waiting for Claude Code's answer: {id: on}
     # Named after its first message, once there is one (an imported or resumed chat has it already).
@@ -2228,6 +2245,7 @@ def main() -> int:
                     continue
                 if msg.get("type") == "user":
                     turn["reply"] = None  # a new turn: its reply is still to come
+                    msg = take_quiet(msg, turn)
                     report("working")
                     content = msg.get("message", {}).get("content")
                     if not named["done"] and isinstance(content, str):

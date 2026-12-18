@@ -3,6 +3,14 @@
 All notable changes to herdr-chat. Dated sections (the mod has no version numbers); newest first.
 Items carry the finding ID of the audit they fix (2026-12-01's, or 2026-12-03's where marked).
 
+## 2026-12-18
+
+### Added
+- Quiet turns: a message another program puts in the chat's inbox with `"herdr_quiet": true`
+  (txtbench does, after a comment or an Ask to Claude) ends its turn without Herdr's "finished"
+  notification, sound or tab dot. The reply still shows in the chat; a turn that also has a
+  message of yours announces itself as before.
+
 ## 2026-12-17
 
 ### Documentation
