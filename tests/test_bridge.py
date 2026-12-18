@@ -630,6 +630,42 @@ class AntigravityLaunch(unittest.TestCase):
             self.assertEqual([r["backend"] for r in records(d)], ["antigravity", "claude"])
 
 
+class QuietTurns(unittest.TestCase):
+    """A message marked herdr_quiet (txtbench's nudges) ends its turn without Herdr's "finished"."""
+
+    def test_the_quiet_mark_is_taken_off_before_claude_code_sees_it(self) -> None:
+        turn: dict = {"quiet": None}
+        msg = {"type": "user", "message": {"role": "user", "content": "x"}, "herdr_quiet": True}
+        self.assertEqual(bridge.take_quiet(msg, turn), {"type": "user", "message": {"role": "user", "content": "x"}})
+        self.assertIs(turn["quiet"], True)
+
+    def test_a_message_of_the_persons_makes_the_turn_loud_either_way_round(self) -> None:
+        quiet = {"type": "user", "message": {"content": "x"}, "herdr_quiet": True}
+        loud = {"type": "user", "message": {"content": "y"}}
+        for first, second in ((quiet, loud), (loud, quiet)):
+            turn: dict = {"quiet": None}
+            bridge.take_quiet(dict(first), turn)
+            bridge.take_quiet(dict(second), turn)
+            self.assertIs(turn["quiet"], False)
+
+    def test_a_quiet_turn_ends_idle_without_a_summary_and_the_next_starts_fresh(self) -> None:
+        out = io.StringIO()
+        with tempfile.TemporaryDirectory() as d, unittest.mock.patch.object(sys, "stdout", out):
+            path = os.path.join(d, "status.json")
+            with unittest.mock.patch.dict(bridge.STATUS, {"path": path}):
+                turn = {"quiet": True, "reply": "Done: I suggested a shorter title."}
+                bridge.finish_turn(turn)
+                with open(path, encoding="utf-8") as f:
+                    status = json.load(f)
+                self.assertEqual((status["state"], status["msg"]), ("idle", None))
+                self.assertIn("state=idle", out.getvalue())
+                self.assertNotIn("state=done", out.getvalue())
+                self.assertIsNone(turn["quiet"])
+                bridge.finish_turn({"quiet": None, "reply": "Merged."})  # an ordinary turn
+                with open(path, encoding="utf-8") as f:
+                    self.assertEqual(json.load(f)["state"], "done")
+
+
 class TurnState(unittest.TestCase):
     def test_session_state_changes_become_records(self):
         with tempfile.TemporaryDirectory() as d:

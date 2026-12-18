@@ -280,6 +280,12 @@ herdr-core notes a blocked terminal to the terminal that started it (`<hc>t1g is
   without one (possibly half-written) for up to 5 s, and the files after it wait too, so the
   order holds. Each line must be a JSON object; any other line (not JSON, or a list, string or
   number) is dropped with an error in the chat.
+- **Another program → bridge, quietly**: a user message in the inbox may carry `"herdr_quiet": true`
+  (txtbench's nudges after a comment or an Ask do). The bridge takes the field off before Claude
+  Code sees the message. A turn whose every message had it ends as `idle` instead of `done`, with
+  no summary in `status.json`: Herdr treats `done` as "finished while you weren't looking" and
+  announces it (notification, sound, tab dot), `idle` it doesn't. A message of the person's in the
+  same turn, before or after, makes it end `done` as usual. The reply still shows in the chat.
 - **! commands**: the mod sends `{"type": "herdr_shell", "id", "command"}` and, for Stop,
   `{"type": "herdr_shell_stop", "id"}`; the bridge keeps both from Claude Code. It runs the
   command with `$SHELL -c` in the chat's folder, stdin closed, in its own process group (Stop
