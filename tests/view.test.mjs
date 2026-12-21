@@ -2533,3 +2533,41 @@ test("Thinking… shows while a turn runs with nothing streaming, and not while 
   assert.equal(thinkingShown(true, 0, { kind: "permission", tool: "ExitPlanMode" }), false);
   assert.equal(thinkingShown(true, 0, { kind: "permission", tool: "Bash" }), false);
 });
+
+// ---- Resume ---------------------------------------------------------------------------------------
+// A double-clicked Resume started two bridges on one session 130 ms apart; the chat then tracked the
+// one that ended while the other held the session ("open in another chat", 2026-12-21).
+async function resumeWith(state, clicks) {
+  const starts = [];
+  globalThis.__hc = async (args) => {
+    if (args[0] === "run") { starts.push(args); await new Promise((r) => setTimeout(r, 20)); return { code: 0, stdout: JSON.stringify({ address: `t${starts.length + 1}` }), stderr: "" }; }
+    if (args[0] === "get") return { code: 0, stdout: JSON.stringify({ state: state(args[1]) }), stderr: "" };
+    return { code: 1, stdout: "", stderr: "" };
+  };
+  const c = chat();
+  c.meta = { session: "s1", chat: "c1", cwd: "/w", bridge: "t1" };
+  try { await Promise.all(Array.from({ length: clicks }, () => c.resume(cx))); } finally { delete globalThis.__hc; }
+  return { c, starts };
+}
+
+test("a double-clicked Resume starts one bridge", async () => {
+  const { c, starts } = await resumeWith(() => "exited", 2);
+  assert.equal(starts.length, 1);
+  assert.equal(c.meta.bridge, "t2");
+});
+
+test("Resume leaves a chat whose bridge still runs alone", async () => {
+  const { c, starts } = await resumeWith((address) => (address === "t1" ? "live" : "exited"), 1);
+  assert.equal(starts.length, 0);
+  assert.equal(c.meta.bridge, "t1");
+});
+
+test("Resume works again once a start has finished", async () => {
+  const { c, starts } = await resumeWith(() => "exited", 1);
+  assert.equal(starts.length, 1);
+  globalThis.__hc = async (args) => (args[0] === "run"
+    ? { code: 0, stdout: JSON.stringify({ address: "t9" }), stderr: "" }
+    : { code: 0, stdout: JSON.stringify({ state: "exited" }), stderr: "" });
+  try { await c.resume(cx); } finally { delete globalThis.__hc; }
+  assert.equal(c.meta.bridge, "t9");
+});

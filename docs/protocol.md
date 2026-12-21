@@ -66,7 +66,10 @@ One JSON object per line in both directions.
   `sessionId`, `kind`, `entrypoint`: `cli` for the terminal app, `sdk-cli` headless; both `kind:
   "interactive"`) says who has a session open. Before resuming, the bridge waits up to 8 s for
   other live holders (pid alive and named claude) to go, then refuses with the holder's pid; the
-  chat offers Resume (checked 2026-11-30 with a headless holder).
+  chat offers Resume (checked 2026-11-30 with a headless holder). The registry can't stop two
+  bridges that start together (neither Claude Code has registered yet: a double-clicked Resume,
+  2026-12-21), so each bridge first takes an exclusive `flock` on `<state>/bridge.lock` and holds
+  it while it runs; a second bridge of the chat writes `already-running` to the raw log and exits.
 - **Messages while Claude works** (ChmaraX/herdr-chat's finding, checked 2026-11-30): a `user`
   record with `"priority": "next"` folds into the running turn at its next tool step (steering);
   `"priority": "later"` runs as its own turn afterwards (the session stays `running` between).

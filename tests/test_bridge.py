@@ -1001,6 +1001,57 @@ class OwnClaude(unittest.TestCase):
             self.assertFalse(bridge.own_claude(d, 1))
 
 
+class ChatLock(unittest.TestCase):
+    """One bridge per chat: two started at once both passed the session registry check before
+    either Claude Code registered, and both ran the session (2026-12-21)."""
+
+    def test_a_second_bridge_on_the_chat_gets_no_lock(self):
+        with tempfile.TemporaryDirectory() as d:
+            first = bridge.chat_lock(d)
+            self.assertIsNotNone(first)
+            self.assertIsNone(bridge.chat_lock(d))
+            assert first is not None
+            first.close()  # the first bridge ended: the chat is free again
+            again = bridge.chat_lock(d)
+            self.assertIsNotNone(again)
+            assert again is not None
+            again.close()
+
+    def test_another_process_is_refused_while_the_lock_is_held(self):
+        with tempfile.TemporaryDirectory() as d:
+            held = bridge.chat_lock(d)
+            self.assertIsNotNone(held)
+            probe = ("import importlib.util, sys; s = importlib.util.spec_from_file_location('b', sys.argv[1]); "
+                     "b = importlib.util.module_from_spec(s); s.loader.exec_module(b); "
+                     "sys.exit(0 if b.chat_lock(sys.argv[2]) is None else 1)")
+            r = subprocess.run([sys.executable, "-c", probe, BRIDGE, d], check=False)
+            self.assertEqual(r.returncode, 0)
+            assert held is not None
+            held.close()
+
+    def test_a_second_bridge_ends_before_touching_the_session(self):
+        with tempfile.TemporaryDirectory() as root:
+            state = os.path.join(root, "chat")
+            os.makedirs(state)
+            held = bridge.chat_lock(state)
+            assert held is not None
+            r = subprocess.run([sys.executable, BRIDGE, "--state", state, "--session", "s", "--cwd", root,
+                                "--resume", "--claude", "/nonexistent/claude"],
+                               capture_output=True, text=True, timeout=30, check=False)
+            held.close()
+            self.assertEqual(r.returncode, 1, r.stderr)
+            with open(os.path.join(state, "events.jsonl"), encoding="utf-8") as f:
+                self.assertIn('"already-running"', f.read())
+            self.assertFalse(os.path.exists(os.path.join(state, "bridge.json")))
+
+    def test_claude_code_does_not_inherit_the_lock(self):
+        with tempfile.TemporaryDirectory() as d:
+            held = bridge.chat_lock(d)
+            assert held is not None
+            self.assertFalse(os.get_inheritable(held.fileno()))
+            held.close()
+
+
 # Live output of a running Bash command, as seen 2026-12-01 (Claude Code 2.1.333): a foreground
 # command that runs past ~3 s becomes a task (system/task_started, task_type local_bash), and
 # control_request get_task_output {task_id} answers with everything so far; task_notification ends it.

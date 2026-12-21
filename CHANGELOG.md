@@ -3,6 +3,15 @@
 All notable changes to herdr-chat. Dated sections (the mod has no version numbers); newest first.
 Items carry the finding ID of the audit they fix (2026-12-01's, or 2026-12-03's where marked).
 
+## 2026-12-21
+
+### Fixed
+- A double-clicked Resume could start two bridges on one conversation. The chat then followed the
+  one that ended, showed "Claude Code isn't running", and every Resume was refused with "This
+  conversation is open in another chat or Claude Code run" by the other, which nothing showed.
+  Now a chat runs one bridge at a time (a lock in its state folder), and Resume does nothing while
+  a start is under way or the chat's bridge still runs.
+
 ## 2026-12-18
 
 ### Added

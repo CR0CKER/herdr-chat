@@ -31,6 +31,7 @@ Also one-shot subcommands, called by the mod: --sessions <cwd> (/resume's list) 
 Standard library only. Ends when claude ends, or on SIGTERM/SIGHUP (it ends claude first).
 """
 import argparse
+import fcntl
 import hashlib
 import json
 import os
@@ -1201,6 +1202,20 @@ def claude_alive(pid: int, proc_start: Any = None, ps: Callable[[int], Optional[
     return any(n in comm.lower() for n in ("claude", "node"))
 
 
+def chat_lock(state: str) -> Optional[IO[str]]:
+    """The chat's lock (<state>/bridge.lock), held while its bridge runs; None when another bridge
+    of the chat holds it. Two bridges started at once both passed the session registry check before
+    either Claude Code registered, and both ran the session (2026-12-21). Keep the file open: closing
+    it, or the bridge ending, frees the chat. Not inherited by Claude Code (Python's default)."""
+    f = open(os.path.join(state, "bridge.lock"), "a", encoding="utf-8")
+    try:
+        fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        f.close()
+        return None
+    return f
+
+
 def own_claude(state: str, pid: int) -> bool:
     """Whether `pid` is the Claude Code this chat's own bridge started (its bridge.json's
     claude_pid): then a second bridge on the chat must leave it be."""
@@ -2035,6 +2050,11 @@ def main() -> int:
     secure_dirs(a.state)
     prune_raw_logs(os.path.dirname(os.path.abspath(a.state)))
     events = RawLog(os.path.join(a.state, "events.jsonl"))
+    # One bridge per chat: a second start (a double-clicked Resume) leaves the running one be.
+    chat_held = chat_lock(a.state)
+    if chat_held is None:
+        events.write(json.dumps({"type": "bridge", "event": "already-running"}))
+        return 1
 
     view = View(a.state)
     STATUS["path"] = os.path.join(a.state, "status.json")
