@@ -2603,10 +2603,20 @@ export default class Chat extends View {
 
   async resume(cx) {
     const m = this.meta;
-    if (!m) return;
-    // The chat goes on with the model and effort it had.
-    try { m.bridge = await startBridge(cx, { ...m, resume: true, mode: this.mode, model: this.currentModel, effort: this.currentEffort }); await saveMeta(m); }
-    catch (e) { notify({ title: "Couldn't resume the chat", body: String(e?.message ?? e), level: "error" }); }
+    // One start at a time, and none while the chat's bridge runs: a double click started two
+    // bridges on one session (2026-12-21).
+    if (!m || this.resuming) return;
+    this.resuming = true;
+    try {
+      if (await bridgeAlive(m.bridge)) return;
+      // The chat goes on with the model and effort it had.
+      m.bridge = await startBridge(cx, { ...m, resume: true, mode: this.mode, model: this.currentModel, effort: this.currentEffort });
+      await saveMeta(m);
+    } catch (e) {
+      notify({ title: "Couldn't resume the chat", body: String(e?.message ?? e), level: "error" });
+    } finally {
+      this.resuming = false;
+    }
   }
 
   // ---- drawing ------------------------------------------------------------------------------
