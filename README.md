@@ -93,7 +93,9 @@ Claude Chat View is unofficial. It is not affiliated with Anthropic or Herdr.
   straight into the composer of the chat shown beside it, as a chip.
 - **Modes, model and effort.** The mode button (or Shift+Tab) switches between Ask first, Accept
   edits, Auto and Plan. The model button shows the model and effort in use ("Opus 5.5 · High") and
-  changes either for this chat. New chats start with your last choices.
+  changes either for this chat. New chats start with your last choices. The models are the ones
+  Claude Code itself offers, asked for each time a chat starts or resumes, so new versions need no
+  update of this mod; a chat left running while Claude Code updates shows them once it is resumed.
 - **Usage.** The composer shows how much of your 5-hour and 7-day usage windows is used, as Claude
   Code reports it for the chat's account.
 - **Since you left.** Back on a chat after five minutes or more, a card says how long you were

@@ -3,6 +3,13 @@
 All notable changes to herdr-chat. Dated sections (the mod has no version numbers); newest first.
 Items carry the finding ID of the audit they fix (2026-12-01's, or 2026-12-03's where marked).
 
+## 2026-12-22
+
+### Fixed
+- A resumed chat could keep showing the models and slash commands of its last run (Opus 5.5, say,
+  after Claude Code had moved to 5.6) for as long as its tab stayed open: it read the lists once,
+  before Claude Code had sent the new ones. It now takes them whenever they change.
+
 ## 2026-12-21
 
 ### Fixed
