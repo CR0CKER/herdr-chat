@@ -62,7 +62,7 @@ const cx = { notify() {} };
 
 function chat() {
   const c = Object.create(Chat.prototype);
-  Object.assign(c, { dir: DIR, cwd: "/work/demo", chunks: [], recs: [], parsed: [], version: 0, bridges: 0, live: {}, stick: true });
+  Object.assign(c, { dir: DIR, cwd: "/work/demo", chunks: [], recs: [], parsed: [], version: 0, listTexts: {}, live: {}, stick: true });
   return c;
 }
 const line = (r) => JSON.stringify(r) + "\n";
@@ -81,7 +81,6 @@ test("records read in pieces equal one full read", async () => {
   files.set(view(2), line(all[2]) + line(all[3]));
   await c.load(cx);
   assert.deepEqual(c.recs, all);
-  assert.equal(c.bridges, 1);
 });
 
 test("a line caught half-written appears once, when complete", async () => {
@@ -506,6 +505,43 @@ test("model and effort come from the records, the latest winning", async () => {
   assert.equal(c.currentModel, "claude-sonnet-5-5");
   assert.equal(c.currentEffort, "low");
 });
+
+// A resumed chat's start record comes before Claude Code's new lists (0.2-0.7 s): until then the
+// files still hold the run before's.
+for (const [file, key] of [["models.json", "models"], ["commands.json", "commands"]]) {
+  test(`a resumed chat takes the new ${file} when it comes, after the start record`, async () => {
+    reset();
+    const c = chat();
+    const path = `${c.dir}/${file}`, start = line({ k: "bridge", event: "start" });
+    const before = [{ name: "old", value: "old", label: "Old" }], after = [{ name: "new", value: "new", label: "New" }];
+    files.set(path, JSON.stringify(before));
+    files.set(view(1), start);
+    await c.load(cx);
+    assert.deepEqual(c[key], before);
+    files.set(view(1), start + start);
+    await c.load(cx);
+    assert.deepEqual(c[key], before);
+    files.set(path, JSON.stringify(after));
+    await c.load(cx);
+    assert.deepEqual(c[key], after);
+  });
+
+  test(`a missing, empty or broken ${file} leaves the last list`, async () => {
+    reset();
+    const c = chat();
+    const path = `${c.dir}/${file}`, list = [{ name: "a", value: "a", label: "A" }];
+    files.set(path, JSON.stringify(list));
+    await c.load(cx);
+    for (const text of ["", "[]", "[{", "null"]) {
+      files.set(path, text);
+      await c.load(cx);
+      assert.deepEqual(c[key], list);
+    }
+    files.delete(path);
+    await c.load(cx);
+    assert.deepEqual(c[key], list);
+  });
+}
 
 test("choosing a model or effort asks Claude Code and shows it at once", async () => {
   reset();

@@ -1205,7 +1205,8 @@ export default class Chat extends View {
     this.recs = [];
     this.parsed = [];        // per view file: how far its complete lines have been parsed
     this.version = 0;
-    this.bridges = 0;        // bridge starts seen (the slash commands are asked for again after one)
+    /** @type {Record<string, string>} */
+    this.listTexts = {};     // models.json and commands.json as last read (readList)
     this.shown = WINDOW;     // rows drawn, counted from the end ("Show earlier messages" adds more)
     this.live = {};
     this.open = new Set();   // expanded tool rows
@@ -1545,7 +1546,7 @@ export default class Chat extends View {
     let gen = null;
     try { gen = JSON.parse((await readTextFile(`${this.dir}/view.json`)) || "null")?.generation ?? null; } catch { /* none yet */ }
     if (this.generation !== undefined && gen !== this.generation) {
-      this.chunks = []; this.parsed = []; this.recs = []; this.bridges = 0; this.version++;
+      this.chunks = []; this.parsed = []; this.recs = []; this.version++;
     }
     this.generation = gen;
     // Finished chunks never change: read only the last one again, and any new ones.
@@ -1555,7 +1556,7 @@ export default class Chat extends View {
       const i = n - 1;
       if (text.length < (this.chunks[i]?.length ?? 0)) {
         // Rewritten (a transcript import starts the view over): read everything again.
-        this.chunks = []; this.parsed = []; this.recs = []; this.bridges = 0; this.version++;
+        this.chunks = []; this.parsed = []; this.recs = []; this.version++;
         return this.load(cx);
       }
       this.chunks[i] = text;
@@ -1566,7 +1567,6 @@ export default class Chat extends View {
         try {
           const r = JSON.parse(text.slice(at, end));
           this.recs.push(r);
-          if (r.k === "bridge" && r.event === "start") this.bridges++;
           this.version++;
         } catch { /* not a record */ }
       }
@@ -1578,20 +1578,11 @@ export default class Chat extends View {
     try { this.usage = JSON.parse((await readTextFile(`${this.dir}/usage.json`)) || "null"); } catch { /* keep */ }
     // Running commands' live output (replaced whole by the bridge about once a second).
     try { this.tasks = JSON.parse((await readTextFile(`${this.dir}/tasks.json`)) || "null"); } catch { /* keep */ }
-    // The session's slash commands (the bridge asks Claude Code at start; a restart may change them).
-    const bridges = this.bridges;
-    if (!this.models?.length || bridges !== this.modelsFor) {
-      try {
-        const list = JSON.parse((await readTextFile(`${this.dir}/models.json`)) || "[]");
-        if (Array.isArray(list) && list.length) { this.models = list; this.modelsFor = bridges; }
-      } catch { /* being written, or not yet there */ }
-    }
-    if (!this.commands?.length || bridges !== this.commandsFor) {
-      try {
-        const list = JSON.parse((await readTextFile(`${this.dir}/commands.json`)) || "[]");
-        if (Array.isArray(list) && list.length) { this.commands = list; this.commandsFor = bridges; }
-      } catch { /* being written, or not yet there */ }
-    }
+    // The session's models and slash commands (the bridge asks Claude Code at start). Read every
+    // time: after a restart the files hold the last run's lists until Claude Code has answered.
+    const models = await this.readList("models.json"), commands = await this.readList("commands.json");
+    if (models) this.models = models;
+    if (commands) this.commands = commands;
     this.loaded = true;
     const count = this.chunks.reduce((n, c) => n + c.length, 0) + JSON.stringify(this.live).length;
     if (count !== this.seen) { this.seen = count; if (this.stick) this.follow = true; }
@@ -1655,6 +1646,20 @@ export default class Chat extends View {
     this.currentModel = this.pendingModel ?? modelId;
     this.currentEffort = this.pendingEffort ?? effort;
     return { items, working, running, init, ended, remote: this.built.remote };
+  }
+
+  // A list the bridge writes whole, when its file changed since the last read; else null (also when
+  // it is missing, empty or broken: the chat keeps the list it has).
+  /** @param {string} name @returns {Promise<any[] | null>} */
+  async readList(name) {
+    try {
+      const text = await readTextFile(`${this.dir}/${name}`);
+      if (!text || text === this.listTexts[name]) return null;
+      const list = JSON.parse(text);
+      if (!Array.isArray(list) || !list.length) return null;
+      this.listTexts[name] = text;
+      return list;
+    } catch { return null; }
   }
 
   // Turns the records into rows, in order.
