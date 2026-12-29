@@ -380,6 +380,35 @@ function elsewhere(recs) {
   return out;
 }
 
+// What fits in the composer's button row at `width` (the field's, px; 0 = not measured yet: all of
+// it). Tight, the labels of Terminal, Clear and Remote go first (their icons and tooltips stay), then
+// the usage line, then the model's name is cut to `model` px (0: no model button); in a sliver of a chat
+// Terminal, Clear and Remote go too (`tools`), then the mic, so Send always fits. Sizes as drawn:
+// text at 12.5px about 7px a character, 8px between buttons.
+/** @param {number} width */
+function toolbarFit(width, { mode = "", model = "", terminal = false, clear = "", remote = false, usage = "", mic = false } = {}) {
+  const text = (/** @type {string} */ s) => s.length * 7, GAP = 8;
+  const row = (/** @type {boolean} */ labels, /** @type {boolean} */ line) => [
+    text(mode) + 38, // padding, chevron
+    terminal ? 34 + (labels ? 6 + text("Terminal") : 0) : 0,
+    // "Clear chat?" keeps its label: it asks for a second click.
+    clear ? 34 + (labels || clear !== "Clear" ? 6 + text(clear) : 0) : 0,
+    remote ? 30 + (labels ? 6 + text("Remote") : 0) : 0,
+    line && usage ? 12 + text(usage) : 0,
+    mic ? 32 : 0,
+    32, // Send or Stop
+  ].filter(Boolean).reduce((n, w) => n + w + GAP, 0);
+  const MODEL = 38 + GAP, full = model ? text(model) + MODEL : 0;
+  if (!(width > 0)) return { labels: true, usage: true, model: null, tools: true, mic: true };
+  if (row(true, true) + full <= width) return { labels: true, usage: true, model: null, tools: true, mic: true };
+  if (row(false, true) + full <= width) return { labels: false, usage: true, model: null, tools: true, mic: true };
+  if (row(false, false) + full <= width) return { labels: false, usage: false, model: null, tools: true, mic: true };
+  const left = width - row(false, false) - MODEL;
+  const bare = text(mode) + 38 + GAP + 32 + GAP; // the mode and Send
+  return { labels: false, usage: false, model: left >= 40 ? Math.floor(left) : 0,
+    tools: row(false, false) <= width, mic: bare + 32 + GAP <= width };
+}
+
 // The composer's 1 px border: the theme's accent while its field has the cursor or holds a !
 // command (shell mode), its plain border otherwise.
 function composerBorder(t, { shell, focused } = {}) {
@@ -1193,7 +1222,7 @@ function runSummary(run) {
     run.failed ? `${run.failed} failed` : null].filter(Boolean).join(" · ");
 }
 
-export { thinkingShown, handedOver, turnErrorText, mentionText, composerBorder, dictationOn, isDictationKey, insertDictation, voiceItems, slashMatches, remoteCards, elsewhere, chatCommand, withOwnCommands, resumeItems, terminalArgv, toolLine, liveOutput, mcpLabel, inputDiffs, foldRows, runSummary, groupLine, liveTitle, namedByPerson, firstTitle, panelDrop, mentionAt, fileMatches, editLines, chatRules, ruleText, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, sinceRow, sinceShown, awayText, usageLine, sessionFor, blockOutline, plainText, chipMarkdown, fitLabel, fitColumns, keyBindings, tableCell, tableText, cellWords, markTurnEnds, memo };
+export { thinkingShown, handedOver, turnErrorText, mentionText, composerBorder, toolbarFit, dictationOn, isDictationKey, insertDictation, voiceItems, slashMatches, remoteCards, elsewhere, chatCommand, withOwnCommands, resumeItems, terminalArgv, toolLine, liveOutput, mcpLabel, inputDiffs, foldRows, runSummary, groupLine, liveTitle, namedByPerson, firstTitle, panelDrop, mentionAt, fileMatches, editLines, chatRules, ruleText, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, sinceRow, sinceShown, awayText, usageLine, sessionFor, blockOutline, plainText, chipMarkdown, fitLabel, fitColumns, keyBindings, tableCell, tableText, cellWords, markTurnEnds, memo };
 export default class Chat extends View {
   init(_props, cx) {
     const p = props() ?? {};
@@ -2647,7 +2676,7 @@ export default class Chat extends View {
     if (this.follow) { this.follow = false; this.toEnd(); }
     // After a wheel turn: still at the end? (Read here, once the scroll has moved.)
     if (this.wheeled) { this.wheeled = false; this.stick = this.atEnd(); }
-    const column = (el) => h_flex().w_full().justify_center().child(el.w_full().max_w(MAX_WIDTH));
+    const column = (el) => h_flex().w_full().justify_center().child(el.w_full().min_w(0).max_w(MAX_WIDTH));
     this.waitingItem = [...items].reverse().find((x) => x.kind === "permission" && !x.answer) ?? null;
     this.waiting = this.waitingItem?.request ?? null;
     if (!this.waiting) this.asking = null;
@@ -2771,6 +2800,13 @@ export default class Chat extends View {
             .hover((s) => s.bg(tint(t.foreground, 0.1))).on_click((_e, cx) => this.setEffort(level, cx))
             .child(EFFORT_LABELS[level] ?? level);
         }))));
+    const usage = usageLine(this.usage, Date.now());
+    const clearLabel = this.clearArmed ? "Clear chat?" : "Clear";
+    const modelName = modelLabel(this.models, this.currentModel, this.currentEffort);
+    const micShown = Boolean(this.voice?.ready) && dictationOn(window()?.platform);
+    const fit = toolbarFit(this.fieldWidth ?? 0, { mode: current.label, model: this.currentModel ? modelName : "",
+      terminal: Boolean(agentNames(this.backend).terminal), clear: backendOf(this.backend) === "claude" ? clearLabel : "",
+      remote: Boolean(this.model().remote?.on), usage: usage?.text ?? "", mic: micShown });
     const modelButton = Popover.new("chat-model-menu").anchor("bottom_left")
       .open(Boolean(this.modelMenuOpen)).on_open_change((open, cx) => { this.modelMenuOpen = open; cx.notify(); })
       .trigger(div().id("chat-model").flex_none().h(28).px(10).gap(6).flex().items_center().rounded(8).cursor_pointer()
@@ -2778,9 +2814,8 @@ export default class Chat extends View {
         // As the mode button: the press stops here, this click alone opens and closes the menu.
         .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
         .on_click((_e, cx) => { this.modelMenuOpen = !this.modelMenuOpen; cx.notify(); })
-        .child(modelLabel(this.models, this.currentModel, this.currentEffort)).child(svg(`${ICONS}/chevron-down.svg`).size(12)))
+        .child(div().whitespace_nowrap().when(fit.model !== null, (el) => el.max_w(fit.model).truncate()).child(modelName)).child(svg(`${ICONS}/chevron-down.svg`).size(12)))
       .content(modelMenu);
-    const usage = usageLine(this.usage, Date.now());
     // Shell mode (the text starts with "!"), as in Claude Code's terminal app: an accent edge and a line
     // saying where the command runs and what Claude gets.
     const shellMode = (this.slashText ?? "").startsWith("!");
@@ -2822,38 +2857,38 @@ export default class Chat extends View {
           .on_drop((e, cx) => this.dropFiles(e.paths, cx))))
       .child(h_flex().items_center().gap(8)
         .child(modeButton)
-        .when(Boolean(this.currentModel), (el) => el.child(modelButton))
-        .when(agentNames(this.backend).terminal, (el) => el.child(div().id("chat-to-terminal").flex_none().h(28).px(10).gap(6).flex().items_center().rounded(8).cursor_pointer()
+        .when(Boolean(this.currentModel) && fit.model !== 0, (el) => el.child(modelButton))
+        .when(agentNames(this.backend).terminal && fit.tools, (el) => el.child(div().id("chat-to-terminal").flex_none().h(28).px(10).gap(6).flex().items_center().rounded(8).cursor_pointer()
           .text_size(12.5).text_color(t.muted).hover((s) => s.bg(tint(t.foreground, 0.08)).text_color(t.foreground))
-          .tooltip("Continue this conversation in Claude Code's terminal app")
+          .tooltip("Terminal: continue this conversation in Claude Code's terminal app")
           .when(!working && Boolean(this.meta?.tab), (el) => el.on_click(() => openOverlay(SWITCHER(this.meta.tab))))
           .when(working, (el) => el.opacity(0.4))
-          .child(svg(`${ICONS}/terminal.svg`).size(14)).child("Terminal")))
+          .child(svg(`${ICONS}/terminal.svg`).size(14)).when(fit.labels, (el) => el.child("Terminal"))))
         // Clear: /clear in a click, beside Terminal and away from Send (Claude chats only: Antigravity
         // has no /clear). The first click asks, a second within 3 s clears.
-        .when(backendOf(this.backend) === "claude", (el) => el.child(div().id("chat-clear").flex_none().h(28).px(10).gap(6).flex().items_center().rounded(8).cursor_pointer()
+        .when(backendOf(this.backend) === "claude" && fit.tools, (el) => el.child(div().id("chat-clear").flex_none().h(28).px(10).gap(6).flex().items_center().rounded(8).cursor_pointer()
           .text_size(12.5).text_color(t.muted)
           .hover((s) => s.bg(/** @type {any} */ (tint(t.foreground, 0.08))).text_color(t.foreground))
           .when(Boolean(this.clearArmed), (el) => el.text_color(t.accent).bg(/** @type {any} */ (tint(t.accent, 0.12))).hover((s) => s.text_color(t.accent)))
-          .tooltip(this.clearArmed ? "Click again to clear" : "Start fresh: clear Claude's context (the conversation stays in /resume)")
+          .tooltip(this.clearArmed ? "Click again to clear" : "Clear: start fresh without Claude's context (the conversation stays in /resume)")
           .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
           .when(!working, (el) => el.on_click((_e, cx) => this.clearChat(cx)))
           .when(working, (el) => el.opacity(0.4))
-          .child(svg(`${OWN_ICONS}/eraser.svg`).size(14)).child(this.clearArmed ? "Clear chat?" : "Clear")))
+          .child(svg(`${OWN_ICONS}/eraser.svg`).size(14)).when(fit.labels || Boolean(this.clearArmed), (el) => el.child(clearLabel))))
         // Remote Control on: a phone and "Remote"; a click turns it off (Nils, 2026-12-02; the card
         // has the link).
-        .when(Boolean(this.model().remote?.on), (el) => el.child(h_flex().id("chat-remote").flex_none().h(28).px(8).gap(6).items_center()
+        .when(Boolean(this.model().remote?.on) && fit.tools, (el) => el.child(h_flex().id("chat-remote").flex_none().h(28).px(8).gap(6).items_center()
           .rounded(8).cursor_pointer().text_size(12.5).text_color(t.accent)
           .hover((s) => s.bg(tint(t.foreground, 0.08)))
           .tooltip("Remote Control is on: click to turn it off")
           .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
           .on_click((_e, cx) => this.setRemote(false, cx))
           .child(svg(`${OWN_ICONS}/smartphone.svg`).size(14))
-          .child("Remote")))
-        .when(Boolean(usage), (el) => el.child(div().id("chat-usage").flex_none().px(6).text_size(12.5)
+          .when(fit.labels, (el) => el.child("Remote"))))
+        .when(Boolean(usage) && fit.usage, (el) => el.child(div().id("chat-usage").flex_none().px(6).text_size(12.5)
           .text_color(usage.warn ? t.blocked : t.dim).tooltip(usage.tip).child(usage.text)))
         .child(div().flex_1()) // keeps Send / Stop at the right (the keys are in the README)
-        .when(Boolean(this.voice?.ready) && dictationOn(window()?.platform), (el) => el.child(this.micButton(t)))
+        .when(micShown && fit.mic, (el) => el.child(this.micButton(t)))
         .child(working
           ? window()?.platform === "macos"
             // macOS: the send button's circle, with a white stop square.
