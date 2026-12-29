@@ -3,6 +3,14 @@
 All notable changes to herdr-chat. Dated sections (the mod has no version numbers); newest first.
 Items carry the finding ID of the audit they fix (2026-12-01's, or 2026-12-03's where marked).
 
+## 2026-12-29
+
+### Fixed
+- While a plan waited for your approval, its step ("ExitPlanMode") and the folded line above it
+  ("Used 4 tools") kept spinning, as if Claude were still working. A step whose card waits for you
+  (a plan, a permission, a question) now shows its icon, still, until you answer; steps that
+  really run beside it spin on.
+
 ## 2026-12-22
 
 ### Fixed

@@ -2570,6 +2570,39 @@ test("Thinking… shows while a turn runs with nothing streaming, and not while 
   assert.equal(thinkingShown(true, 0, { kind: "permission", tool: "Bash" }), false);
 });
 
+// The step a card asks about has no result yet, so its row and its folded run kept spinning while
+// the plan waited for approval (2026-12-29). A step still running beside it spins on.
+const spinners = (node) => !node || typeof node !== "object" ? 0
+  : (node.calls ?? []).filter(([name]) => name === "spin").length + (node.kids ?? []).reduce((n, k) => n + spinners(k), 0);
+function drawnSteps(extra) {
+  const c = chat();
+  c.recs = [{ k: "bridge", event: "start" }, { k: "user", text: "plan it" },
+    { k: "assistant", id: "m1", blocks: [{ type: "tool_use", id: "w", name: "Write", input: { file_path: "/p.md", content: "x" } }] },
+    { k: "tool_result", id: "w", text: "ok" }, ...extra];
+  const { rows, working } = c.history();
+  const row = foldRows(rows, working).find((r) => r.kind === "run");
+  c.open = new Set([`run-${row.id}`]);
+  return { row, spins: spinners(c.workRun(row, "r", {})) };
+}
+const exitPlan = { k: "assistant", id: "m2", blocks: [{ type: "tool_use", id: "p", name: "ExitPlanMode", input: { plan: "do it" } }] };
+const planAsked = { k: "permission", request: "q", tool: "ExitPlanMode", tool_use: "p", input: { plan: "do it" } };
+
+test("no step spins while its plan waits for approval; it does again once answered", () => {
+  const waiting = drawnSteps([exitPlan, planAsked]);
+  assert.equal(waiting.row.running, false);
+  assert.equal(waiting.spins, 0);
+  const answered = drawnSteps([exitPlan, planAsked, { k: "answer", request: "q", behavior: "allow" }]);
+  assert.equal(answered.row.running, true);
+  assert.equal(answered.spins, 2); // the run's line and the step
+});
+
+test("a step running beside the one that waits still spins, also in a group", () => {
+  const bash = (id) => ({ k: "assistant", id: `m-${id}`, blocks: [{ type: "tool_use", id, name: "Bash", input: { command: id } }] });
+  const asked = (id) => ({ k: "permission", request: `q-${id}`, tool: "Bash", tool_use: id, input: { command: id } });
+  assert.equal(drawnSteps([bash("a"), bash("b"), asked("b")]).spins, 2); // "a" runs: the run and its group
+  assert.equal(drawnSteps([bash("a"), bash("b"), asked("a"), asked("b")]).spins, 0); // both wait
+});
+
 // ---- Resume ---------------------------------------------------------------------------------------
 // A double-clicked Resume started two bridges on one session 130 ms apart; the chat then tracked the
 // one that ended while the other held the session ("open in another chat", 2026-12-21).
