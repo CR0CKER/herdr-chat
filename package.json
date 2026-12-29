@@ -4,6 +4,6 @@
   "description": "Development tools only (the mod itself has no npm dependencies): TypeScript for scripts/typecheck.sh.",
   "license": "Apache-2.0",
   "devDependencies": {
-    "typescript": "7.0.2"
+    "typescript": "7.1.2"
   }
 }
