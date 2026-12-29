@@ -6,6 +6,10 @@ Items carry the finding ID of the audit they fix (2026-12-01's, or 2026-12-03's 
 ## 2026-12-29
 
 ### Fixed
+- In a narrow chat (a wide side panel, a split) the message box ran to the chat's edges, or past them. It
+  now always keeps its margin, and its buttons adapt: Terminal, Clear and Remote show only their
+  icons, then the usage line goes, then the model's name is shortened;
+  the narrowest chats keep the mode, the mic and Send.
 - While a plan waited for your approval, its step ("ExitPlanMode") and the folded line above it
   ("Used 4 tools") kept spinning, as if Claude were still working. A step whose card waits for you
   (a plan, a permission, a question) now shows its icon, still, until you answer; steps that

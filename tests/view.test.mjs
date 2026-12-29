@@ -54,7 +54,7 @@ const extra = missing.map((name) => `const ${name} = () => {};`).join("\n");
 const dir = mkdtempSync(join(tmpdir(), "herdr-chat-view-"));
 const modPath = join(dir, "main.mjs");
 writeFileSync(modPath, `${stubs}\n${extra}\n${body}`);
-const { default: Chat, thinkingShown, handedOver, mcpLabel, inputDiffs, foldRows, runSummary, groupLine, liveTitle, namedByPerson, firstTitle, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, sinceRow, sinceShown, awayText, usageLine, sessionFor, chatRules, ruleText, editLines, mentionAt, fileMatches, mentionText, blockOutline, plainText, chipMarkdown, fitLabel, fitColumns, keyBindings, tableCell, tableText, cellWords, markTurnEnds, memo, codeFence, bridgeToStop, panelDrop, bridgeArgs, agentNames, settingKey, switchPlan, agyTerminal, conversationInLog, runsAgy, takeInsert, liveOutput, toolLine, chatCommand, withOwnCommands, resumeItems, terminalArgv, turnErrorText, remoteCards, elsewhere, slashMatches, composerBorder, isDictationKey, insertDictation, dictationOn, voiceItems } = await import(modPath);
+const { default: Chat, thinkingShown, handedOver, mcpLabel, inputDiffs, foldRows, runSummary, groupLine, liveTitle, namedByPerson, firstTitle, splitFileRefs, questionAnswers, modelLabel, menuModels, splitBlocks, sinceFacts, sinceRow, sinceShown, awayText, usageLine, sessionFor, chatRules, ruleText, editLines, mentionAt, fileMatches, mentionText, blockOutline, plainText, chipMarkdown, fitLabel, fitColumns, keyBindings, tableCell, tableText, cellWords, markTurnEnds, memo, codeFence, bridgeToStop, panelDrop, bridgeArgs, agentNames, settingKey, switchPlan, agyTerminal, conversationInLog, runsAgy, takeInsert, liveOutput, toolLine, chatCommand, withOwnCommands, resumeItems, terminalArgv, turnErrorText, remoteCards, elsewhere, slashMatches, composerBorder, toolbarFit, isDictationKey, insertDictation, dictationOn, voiceItems } = await import(modPath);
 rmSync(dir, { recursive: true });
 
 const DIR = "/state/s1";
@@ -2639,4 +2639,23 @@ test("Resume works again once a start has finished", async () => {
     : { code: 0, stdout: JSON.stringify({ state: "exited" }), stderr: "" });
   try { await c.resume(cx); } finally { delete globalThis.__hc; }
   assert.equal(c.meta.bridge, "t9");
+});
+
+// ---- the composer's buttons in a narrow chat (2026-12-29): they never push it over its margins ----
+
+test("the button row gives up labels, then the usage line, then the model's name, as it narrows", () => {
+  const all = { mode: "Auto", model: "Opus 5.6 · Medium", terminal: true, clear: "Clear", remote: true, usage: "5h 29% · 7d 32%", mic: true };
+  assert.deepEqual(toolbarFit(0, all), { labels: true, usage: true, model: null, tools: true, mic: true }); // not measured yet
+  assert.deepEqual(toolbarFit(900, all), { labels: true, usage: true, model: null, tools: true, mic: true });
+  assert.deepEqual(toolbarFit(600, all), { labels: false, usage: true, model: null, tools: true, mic: true });
+  assert.deepEqual(toolbarFit(480, all), { labels: false, usage: false, model: null, tools: true, mic: true });
+  const cut = toolbarFit(380, all);
+  assert.equal(cut.usage, false);
+  assert.ok(cut.model >= 40 && cut.model < 119, String(cut.model));
+  assert.deepEqual(toolbarFit(200, all), { labels: false, usage: false, model: 0, tools: false, mic: true });
+  assert.equal(toolbarFit(120, all).mic, false);
+  // What is not shown takes no room.
+  assert.deepEqual(toolbarFit(480, { ...all, remote: false, usage: "", mic: false }), { labels: true, usage: true, model: null, tools: true, mic: true });
+  // The question before clearing keeps its words, and their room is counted.
+  assert.ok(toolbarFit(380, { ...all, clear: "Clear chat?" }).model < cut.model);
 });
