@@ -1082,6 +1082,11 @@ function inputDiffs(inputs, keys = 3, width = 40) {
     .map((k) => `${k}: ${cut(value(x[k]).replace(/\s+/g, " "))}`).join(" · "));
 }
 
+// Whether a call still runs (its row spins): no result yet, and no card about it waits for the
+// person (a plan to approve, a permission, a question), as then nothing runs until they answer.
+/** @param {any} call @returns {boolean} */
+const stepRuns = (call) => !call.result && !call.waiting;
+
 // The rows as drawn: thoughts in a row become one, calls of one tool in a row one group ("tools"),
 // and the steps between two of Claude's replies (calls, groups, thoughts) fold into one "run".
 // While Claude works, the last `keep` steps stay unfolded, so what it's doing stays in view.
@@ -1109,7 +1114,7 @@ function foldRows(items, working, keep = 3) {
       rows.push({ kind: "run", id: steps[0].id, rows: steps, tools: calls.length,
         thoughts: steps.filter((x) => x.kind === "thinking").length,
         failed: calls.filter((c) => c.result?.error).length,
-        running: calls.some((c) => !c.result) });
+        running: calls.some(stepRuns) });
       rows.push(...grouped.slice(end, j));
       i = j;
     } else if (j > i) { rows.push(...grouped.slice(i, j)); i = j; }
@@ -1713,6 +1718,9 @@ export default class Chat extends View {
         if (r.reason === "aborted_streaming") items.push({ kind: "note", text: "Stopped" });
       }
     }
+    // Calls whose card has no answer yet wait for the person (stepRuns).
+    const asked = new Set(items.filter((x) => x.kind === "permission" && !x.answer && x.tool_use).map((x) => x.tool_use));
+    for (const x of items) if (x.kind === "tool" && asked.has(x.id)) x.waiting = true;
     const initCommands = (init?.commands ?? []).filter((n) => typeof n === "string").map((name) => ({ name, description: "", hint: "" }));
     const remote = [...cards.values()].at(-1) ?? null; // the latest card: Remote Control as it is now
     return { rows: items, working, running, init, ended, mode, userCount, initCommands, modelId, effort, shellOk, remote };
@@ -3373,7 +3381,7 @@ export default class Chat extends View {
   toolGroup(it, id, t) {
     const key = `group-${it.id}`, open = this.open.has(key);
     const [line, icon] = toolLine(it.name, it.calls[0]?.input, this.cwd);
-    const failed = it.calls.filter((c) => c.result?.error).length, done = it.calls.every((c) => c.result);
+    const failed = it.calls.filter((c) => c.result?.error).length, still = !it.calls.some(stepRuns);
     // Calls whose own line says what they did keep it; the others (MCP and unknown tools, whose
     // line is only their name) show the inputs that set them apart.
     const plain = line === it.name || line === mcpLabel(it.name);
@@ -3382,7 +3390,7 @@ export default class Chat extends View {
       .child(h_flex().id(`${id}-head`).gap(8).items_center().cursor_pointer().text_size(13.5).text_color(failed ? t.ansi1 : t.muted)
         .when(it.name.startsWith("mcp__"), (el) => el.tooltip(it.name))
         .on_click((_e, cx) => { open ? this.open.delete(key) : this.open.add(key); cx.notify(); })
-        .child(done ? svg(icon.includes("/") ? icon : `${ICONS}/${icon}.svg`).size(14).flex_none() : svg(`${ICONS}/spinner.svg`).size(14).flex_none().text_color(t.working).spin(900))
+        .child(still ? svg(icon.includes("/") ? icon : `${ICONS}/${icon}.svg`).size(14).flex_none() : svg(`${ICONS}/spinner.svg`).size(14).flex_none().text_color(t.working).spin(900))
         .child(div().min_w(0).truncate().child(groupLine(it.name, it.calls.length, line)))
         .when(failed > 0, (el) => el.child(div().flex_none().text_size(12.5).child(`${failed} failed`)))
         .child(div().flex_1())
@@ -3394,7 +3402,7 @@ export default class Chat extends View {
   tool(it, id, t, label) {
     const [toolText, icon] = toolLine(it.name, it.input, this.cwd);
     const line = label ?? toolText;
-    const open = this.open.has(it.id), done = Boolean(it.result), failed = it.result?.error;
+    const open = this.open.has(it.id), still = !stepRuns(it), failed = it.result?.error;
     // Selectable, as a code fence (see codeFence); `key` keeps input and output apart.
     const block = (text, key) => div().w_full().rounded(8).overflow_hidden()
       .child(TextView.markdown(`${id}-${key}`, codeFence(text)).selectable(true));
@@ -3405,7 +3413,7 @@ export default class Chat extends View {
       .child(h_flex().id(`${id}-head`).gap(8).items_center().cursor_pointer().text_size(13.5).text_color(failed ? t.ansi1 : t.muted)
         .when(!label && String(it.name).startsWith("mcp__"), (el) => el.tooltip(it.name))
         .on_click((_e, cx) => { open ? this.open.delete(it.id) : this.open.add(it.id); cx.notify(); })
-        .child(done ? svg(icon.includes("/") ? icon : `${ICONS}/${icon}.svg`).size(14).flex_none() : svg(`${ICONS}/spinner.svg`).size(14).flex_none().text_color(t.working).spin(900))
+        .child(still ? svg(icon.includes("/") ? icon : `${ICONS}/${icon}.svg`).size(14).flex_none() : svg(`${ICONS}/spinner.svg`).size(14).flex_none().text_color(t.working).spin(900))
         .child(div().flex_1().min_w(0).truncate().child(line))
         // How much an edit changes, as Claude's apps show it.
         .when(Boolean(edit) && edit.added + edit.removed > 0, (el) => el.child(h_flex().flex_none().gap(4).text_size(12.5)
